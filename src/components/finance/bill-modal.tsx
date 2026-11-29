@@ -13,6 +13,7 @@ import { amountInput, formatQuoteDay, parseAmount } from "@/lib/quotations";
 import { sameName } from "./company-folders";
 import { DuplicateNotice } from "./duplicate-notice";
 import { useFee } from "./fee-fields";
+import { usePcv } from "./pcv-field";
 import { ScanBox, scanAmount, useAttachScan, type Scan } from "./scan-fill";
 import { locked } from "./locked";
 import type { BillSummary, DuplicateMatch, ExpenseCategory, FeeRule, MoneyAccountSummary, PayeeOption, UnbilledReceipt } from "@/types";
@@ -75,6 +76,7 @@ export function BillModal({
   const attachScan = useAttachScan();
   const [pending, startTransition] = useTransition();
   const fee = useFee(feeRules, parseAmount(amount) || 0, "out");
+  const pcv = usePcv(accounts.find((account) => account.ref === paidFrom), !bill && paidNow);
 
   const supplier = payees.find((entry) => sameName(entry.name, payee)) ?? null;
   const supplierRef =
@@ -129,12 +131,12 @@ export function BillModal({
       category,
       responsiblePerson: person,
       remarks,
-      paidFrom: !bill && paidNow ? { accountRef: paidFrom, paidOn, fee: fee.fee } : null,
+      paidFrom: !bill && paidNow ? { accountRef: paidFrom, paidOn, fee: fee.fee, pcvNo: pcv.pcvNo } : null,
       confirmedDuplicates,
     };
     const problem =
       billInputProblem(input, today) ??
-      (input.paidFrom ? fee.problem : null) ??
+      (input.paidFrom ? (pcv.problem ?? fee.problem) : null) ??
       (bill && reason.trim().length < MIN_CORRECTION_REASON ? "Say why this bill is being corrected." : null);
     if (problem) {
       setError(problem);
@@ -302,6 +304,7 @@ export function BillModal({
               <Field label="Paid on" required>
                 <input style={INPUT} type="date" value={paidOn} min={billDate} max={today} onChange={(event) => setPaidOn(event.target.value)} />
               </Field>
+              {pcv.field}
             </div>
           )}
           {paidNow && fee.fields}

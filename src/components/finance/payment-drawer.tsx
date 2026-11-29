@@ -47,6 +47,7 @@ export function PaymentDrawer({
     payment.kind === "transfer"
       ? { label: "From → to", value: `${payment.accountName} → ${payment.toAccountName ?? ""}` }
       : { label: payment.direction === "in" ? "Into" : "From", value: payment.accountName },
+    ...(payment.pcvNo ? [{ label: "PCV No.", value: payment.pcvNo }] : []),
     ...(payment.party ? [{ label: "Who", value: payment.party }] : []),
     ...(payment.note ? [{ label: "Description", value: payment.note }] : []),
     ...(payment.kind === "transfer" || payment.kind === "other"

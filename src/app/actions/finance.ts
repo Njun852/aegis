@@ -10,6 +10,7 @@ import { addIntake, discardIntake, postIntake, readIntake, scanForEntry } from "
 import { recordMoney, type MoneyEntryResult } from "@/lib/dal/finance-money";
 import {
   createAccount,
+  nextPcvNumber,
   recordCount,
   recordTransfer,
   resolveCount,
@@ -34,6 +35,7 @@ import {
 } from "@/lib/dal/finance-invoices";
 import { InputError } from "@/lib/dal/refs";
 import { EXPENSE_CATEGORIES, FEE_KINDS, MONEY_NATURES } from "@/lib/finance";
+import { PCV_MAX_LENGTH } from "@/lib/pcv";
 import type {
   AiFailure,
   ArFollowUp,
@@ -235,7 +237,12 @@ export async function createBillAction(raw: BillInput): Promise<Result<{ ref: st
     const actor = await financeActor();
     const paidFrom =
       raw.paidFrom && typeof raw.paidFrom === "object"
-        ? { accountRef: text(raw.paidFrom.accountRef, 20), paidOn: text(raw.paidFrom.paidOn, 10), fee: readFee(raw.paidFrom.fee) }
+        ? {
+            accountRef: text(raw.paidFrom.accountRef, 20),
+            paidOn: text(raw.paidFrom.paidOn, 10),
+            fee: readFee(raw.paidFrom.fee),
+            pcvNo: text(raw.paidFrom.pcvNo, PCV_MAX_LENGTH),
+          }
         : null;
     const ref = await createBill(
       {
@@ -275,12 +282,19 @@ export async function payBillAction(ref: string, raw: BillPaymentInput): Promise
         fee: readFee(raw.fee),
         paidOn: text(raw.paidOn, 10),
         note: text(raw.note, 200),
+        pcvNo: text(raw.pcvNo, PCV_MAX_LENGTH),
       },
       actor,
     );
     refresh();
     return { ok: true, ref: paymentRef };
   });
+}
+
+/** The petty cash voucher to suggest next: the one after the highest used, or null before the first. */
+export async function nextPcvAction(): Promise<Result<{ pcvNo: string | null }>> {
+  await requireModule("finance");
+  return guard(async () => ({ ok: true, pcvNo: await nextPcvNumber() }));
 }
 
 /** Administrators only: a void bill leaves the month's costs. */
@@ -503,6 +517,7 @@ export async function recordMoneyAction(raw: MoneyEntryInput): Promise<Result<Mo
         reference: text(raw.reference, 80),
         description: text(raw.description, 600),
         category: CATEGORIES.includes(raw.category as ExpenseCategory) ? raw.category : null,
+        pcvNo: text(raw.pcvNo, PCV_MAX_LENGTH),
         confirmedDuplicates: refs(raw.confirmedDuplicates),
       },
       actor,
@@ -573,6 +588,7 @@ export async function postIntakeAction(ref: string, raw: IntakePostInput): Promi
         paid: raw.paid === true,
         accountRef: raw.paid === true ? text(raw.accountRef, 20) || null : null,
         fee: raw.paid === true ? readFee(raw.fee) : null,
+        pcvNo: raw.paid === true ? text(raw.pcvNo, PCV_MAX_LENGTH) : "",
         description: text(raw.description, 400),
         confirmedDuplicates: refs(raw.confirmedDuplicates),
       },

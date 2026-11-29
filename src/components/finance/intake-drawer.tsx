@@ -13,6 +13,7 @@ import { formatMoney } from "@/lib/format";
 import { amountInput, parseAmount } from "@/lib/quotations";
 import { DuplicateNotice } from "./duplicate-notice";
 import { useFee } from "./fee-fields";
+import { usePcv } from "./pcv-field";
 import { StatusBadge } from "./intake-badge";
 import { formatStamp } from "./record-trail";
 import type { DuplicateMatch, ExpenseCategory, FeeRule, IntakeItem, IntakeRatedField, MoneyAccountSummary } from "@/types";
@@ -71,6 +72,7 @@ export function IntakeDrawer({
     direction,
     read?.feeCents ? { kind: feeKindForMethod(read.paymentMethod), cents: read.feeCents } : null,
   );
+  const pcv = usePcv(accounts.find((account) => account.ref === accountRef), paid && direction === "out");
   const fileUrl = item.posted?.attachmentRef
     ? `/api/finance/attachments/${encodeURIComponent(item.posted.attachmentRef)}`
     : `/api/finance/intake/${encodeURIComponent(item.ref)}`;
@@ -92,10 +94,11 @@ export function IntakeDrawer({
       paid,
       accountRef: paid ? accountRef : null,
       fee: paid ? fee.fee : null,
+      pcvNo: pcv.pcvNo,
       description,
       confirmedDuplicates,
     };
-    const problem = intakePostProblem(input, today) ?? (paid ? fee.problem : null);
+    const problem = intakePostProblem(input, today) ?? (paid ? (pcv.problem ?? fee.problem) : null);
     if (problem) {
       setError(problem);
       return;
@@ -313,6 +316,7 @@ export function IntakeDrawer({
                       </select>
                     </Field>
                   )}
+                  {paid && pcv.field}
                   {paid && fee.fields}
                   {!paid && (
                     <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>

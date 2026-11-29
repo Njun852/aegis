@@ -234,6 +234,11 @@ export interface PaymentDocument {
   party?: string;
   /** The deposit slip, receipt or transfer reference, on an `other` payment. */
   reference?: string;
+  /**
+   * The petty cash voucher, "PCV.N0.0000896", on money out of a cash account.
+   * Each is used once among recorded payments. Absent before 28 Nov 2026.
+   */
+  pcvNo?: string;
   note: string;
   status: "recorded" | "void";
   voidReason?: string;
@@ -450,6 +455,8 @@ export interface IntakePostInput {
   paid: boolean;
   accountRef: string | null;
   fee: PaymentFeeInput | null;
+  /** The petty cash voucher, when a bill is paid out of a cash account. */
+  pcvNo?: string;
   description: string;
   confirmedDuplicates: string[];
 }
@@ -543,6 +550,8 @@ export interface MoneyEntryInput {
   description: string;
   /** Only for an expense. */
   category: ExpenseCategory | null;
+  /** The petty cash voucher; required for money out of a cash account, ignored otherwise. */
+  pcvNo: string;
   confirmedDuplicates: string[];
 }
 
@@ -589,7 +598,7 @@ export interface BillInput {
   responsiblePerson: string;
   remarks: string;
   /** Paid in full when it was entered: a cash expense. */
-  paidFrom: { accountRef: string; paidOn: DateKey; fee: PaymentFeeInput | null } | null;
+  paidFrom: { accountRef: string; paidOn: DateKey; fee: PaymentFeeInput | null; pcvNo?: string } | null;
   /**
    * The refs of the possible duplicates the person was shown and saved past.
    * A new bill that looks like one on record is refused until they have.
@@ -604,6 +613,8 @@ export interface BillPaymentInput {
   fee: PaymentFeeInput | null;
   paidOn: DateKey;
   note: string;
+  /** The petty cash voucher; required when paid from a cash account, ignored otherwise. */
+  pcvNo?: string;
 }
 
 /** "Unpaid", "Part paid", "Paid", or "Void". */
@@ -758,8 +769,12 @@ export interface AccountHistoryLine {
   title: string;
   /** The customer, supplier, lender or other account. Empty when none. */
   party: string;
-  /** "Invoice OR-1043", "Ref. 88213", "Count RC-1002"… Empty when none. */
+  /** "Invoice OR-1043", "Ref. 88213", "PCV.N0.0000896", "Count RC-1002"… Empty when none. */
   reference: string;
+  /** The petty cash voucher on money out of a cash account. */
+  pcvNo: string | null;
+  /** What it was for, as a petty cash sheet's particulars: "SF Snacks", "Payment for alternator (Navara / NES-7089)". */
+  particulars: string;
   note: string;
   /** The invoice or bill it settles, to open. */
   linkedRef: string | null;

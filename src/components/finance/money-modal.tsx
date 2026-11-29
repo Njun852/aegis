@@ -12,6 +12,7 @@ import { formatMoney } from "@/lib/format";
 import { parseAmount } from "@/lib/quotations";
 import { DuplicateNotice } from "./duplicate-notice";
 import { useFee } from "./fee-fields";
+import { usePcv } from "./pcv-field";
 import { prepareUpload } from "./record-trail";
 import { ScanBox, scanAmount, useAttachScan, type Scan, type ScannedFile } from "./scan-fill";
 import type { DuplicateMatch, ExpenseCategory, FeeRule, MoneyAccountSummary, MoneyNature } from "@/types";
@@ -105,6 +106,8 @@ export function MoneyModal({
   const amountCents = parseAmount(amount) || 0;
   const fee = useFee(feeRules, amountCents, direction);
   const chosen = accounts.find((item) => item.ref === account);
+  // Money out of petty cash goes by its voucher instead of an invoice or reference number.
+  const pcv = usePcv(chosen, direction === "out");
   const month = /^\d{4}-\d{2}-\d{2}$/.test(paidOn) ? monthLabel(paidOn.slice(0, 7)) : "the month";
 
   const turn = (next: "in" | "out") => {
@@ -139,9 +142,10 @@ export function MoneyModal({
       reference,
       description,
       category: nature === "expense" ? category : null,
+      pcvNo: pcv.pcvNo,
       confirmedDuplicates,
     };
-    const problem = moneyEntryProblem(input, today) ?? fee.problem;
+    const problem = moneyEntryProblem(input, today) ?? pcv.problem ?? fee.problem;
     if (problem) {
       setError(problem);
       return;
@@ -269,13 +273,15 @@ export function MoneyModal({
         <Field label={entry.partyLabel} required={entry.effect !== "none" || nature.startsWith("loan")}>
           <input style={INPUT} value={party} maxLength={120} onChange={(event) => setParty(event.target.value)} />
         </Field>
-        <Field
-          label={nature === "sale" ? "Official receipt / invoice no." : "Reference no."}
-          required={nature === "sale"}
-          hint={nature === "sale" ? "Becomes the invoice number; each is used once." : "Receipt, deposit slip or transfer reference."}
-        >
-          <input style={INPUT} value={reference} maxLength={80} onChange={(event) => setReference(event.target.value)} />
-        </Field>
+        {pcv.field ?? (
+          <Field
+            label={nature === "sale" ? "Official receipt / invoice no." : "Reference no."}
+            required={nature === "sale"}
+            hint={nature === "sale" ? "Becomes the invoice number; each is used once." : "Receipt, deposit slip or transfer reference."}
+          >
+            <input style={INPUT} value={reference} maxLength={80} onChange={(event) => setReference(event.target.value)} />
+          </Field>
+        )}
         {nature === "expense" && (
           <Field label="Category" required>
             <select style={SELECT} value={category} onChange={(event) => setCategory(event.target.value as ExpenseCategory)}>

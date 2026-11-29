@@ -24,7 +24,7 @@ import { listInvoices } from "./finance-invoices";
 import { listInventory, purchasesByMonth } from "./inventory";
 import { revenueByMonth } from "./ledger";
 import { listVehicles } from "./fleet";
-import { costOnlyReceiptTotals, listOrders } from "./purchasing";
+import { costOnlyReceiptTotals } from "./purchasing";
 import { listQuotationSummaries } from "./quotations";
 import { listCostChanges } from "./suppliers";
 import type { AdSummary, AlertRow, Business, DashboardRangeData, DateRange, MailMessage } from "@/types";
@@ -185,7 +185,7 @@ async function buildAlerts(
   }
 
   if (has("suppliers")) {
-    const [changes, orders] = await Promise.all([listCostChanges(30, today), listOrders()]);
+    const changes = await listCostChanges(30, today);
     const rises = changes.filter((change) => (change.changePercent ?? 0) > 0);
     if (rises.length > 0) {
       const biggest = [...rises].sort((a, b) => (b.changePercent ?? 0) - (a.changePercent ?? 0))[0];
@@ -200,22 +200,8 @@ async function buildAlerts(
         iconColor: ALERT_COLORS.attention,
       });
     }
-    const todayKey = today.toISOString().slice(0, 10);
-    const late = orders.filter(
-      (order) => (order.status === "Ordered" || order.status === "Partly received") && order.expectedDate && order.expectedDate < todayKey,
-    );
-    if (late.length > 0) {
-      alerts.push({
-        weight: 2,
-        title: `${plural(late.length, "delivery", "deliveries")} past the expected date`,
-        meta: late.slice(0, 2).map((order) => `${order.ref} · ${order.supplierName}`).join(", "),
-        amount: String(late.length),
-        amountTone: "negative",
-        tag: "Suppliers",
-        icon: "truck",
-        iconColor: ALERT_COLORS.urgent,
-      });
-    }
+    // No late-delivery alert since 28 Nov 2026: orders are recorded once they
+    // arrive, so there is no expected date to be past.
   }
 
   if (has("quotes")) {

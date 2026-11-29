@@ -1,7 +1,10 @@
 /**
- * A purchase order is record-only: AEGIS keeps track of what was ordered, from
- * whom and when, but the order itself goes out by phone, Messenger or in
- * person. Nothing here sends anything to a supplier.
+ * A purchase order is recorded once the goods have arrived (since 28 Nov
+ * 2026): what was asked for, from whom, when it was requested and when it was
+ * delivered. Recording the delivery puts the parts into Inventory and the
+ * supplier's price book in the same step, through a receipt made for it.
+ * Draft, Ordered and Partly received remain for orders made before then and
+ * for low-stock drafts. Nothing here sends anything to a supplier.
  */
 export type PurchaseOrderStatus = "Draft" | "Ordered" | "Partly received" | "Received" | "Cancelled";
 
@@ -32,8 +35,12 @@ export interface PurchaseOrderDocument {
   notes: string;
   orderedAt?: Date;
   orderedVia?: OrderChannel;
-  /** "2026-10-08", when the supplier said it would arrive. */
-  expectedDate?: string;
+  /** "2026-10-02", when the parts were asked for. Absent on orders made before 28 Nov 2026, which have `orderedAt`. */
+  requestDate?: string | null;
+  /** "2026-10-04", when the parts arrived. Absent on orders made before 28 Nov 2026, which have their receipts' dates. */
+  deliveryDate?: string | null;
+  /** Retired 28 Nov 2026: when the supplier said it would arrive. Kept on old orders, no longer shown. */
+  expectedDate?: string | null;
   /** True when the rest was given up on after a partial delivery. */
   closedShort?: boolean;
   /** How the order was started, for the audit trail. */
@@ -53,8 +60,14 @@ export interface PurchaseOrder {
   /** "Oct 04, 2026" */
   orderedDay: string | null;
   orderedVia: OrderChannel | null;
-  expectedDate: string | null;
-  expectedDay: string | null;
+  /** "2026-10-02"; on older orders, the day it was marked ordered. */
+  requestDate: string | null;
+  /** "Oct 02, 2026" */
+  requestDay: string | null;
+  /** "2026-10-04"; on older orders, the day of its latest receipt. */
+  deliveryDate: string | null;
+  /** "Oct 04, 2026" */
+  deliveryDay: string | null;
   closedShort: boolean;
   origin: "typed" | "low-stock";
   /** Ordered quantity × expected cost, all lines. */
@@ -70,8 +83,21 @@ export interface PurchaseOrder {
 export interface PurchaseOrderInput {
   supplierRef: string;
   notes: string;
-  expectedDate: string;
+  /** "2026-10-02", or empty. */
+  requestDate: string;
+  /** "2026-10-04", or empty on a draft. */
+  deliveryDate: string;
   lines: Omit<PurchaseOrderLine, "qtyReceived">[];
+}
+
+/** What recording a delivery needs beyond the order itself: the numbers on the paperwork. */
+export interface DeliveryInput {
+  /** The shop's PO No. from the PO booklet. Required when the parts go into Inventory. */
+  poNumber: string;
+  /** The supplier's own invoice or delivery receipt number. */
+  receiptNo: string;
+  /** The person saw the warning that this receipt number was already recorded, and went ahead. */
+  confirmDuplicate?: boolean;
 }
 
 /**

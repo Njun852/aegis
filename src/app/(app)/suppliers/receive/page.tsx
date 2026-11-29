@@ -1,14 +1,11 @@
-import { notFound } from "next/navigation";
-import { ModulePage } from "@/components/modules/module-page";
-import { ReceiveForm } from "@/components/suppliers/receive-form";
-import { findOrder } from "@/lib/dal/purchasing";
-import { loadPurchasing } from "../load-purchasing";
+import { redirect } from "next/navigation";
 
+/**
+ * Receiving goods was its own step until 28 Nov 2026. Orders are now recorded
+ * once the parts have arrived, and recording the delivery puts them into
+ * stock, so old links go to the order instead.
+ */
 export default async function ReceivePage(props: PageProps<"/suppliers/receive">) {
-  const { data } = await loadPurchasing();
-  if (!data) return <ModulePage moduleKey="suppliers" />;
   const po = (await props.searchParams).po;
-  const order = typeof po === "string" ? await findOrder(po) : null;
-  if (typeof po === "string" && !order) notFound();
-  return <ReceiveForm order={order} {...data} />;
+  redirect(typeof po === "string" ? `/suppliers/orders/${encodeURIComponent(po)}` : "/suppliers/orders/new");
 }

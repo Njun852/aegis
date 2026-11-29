@@ -20,7 +20,7 @@ import { addDaysToKey } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
 import { tenantScope } from "./tenant";
-import { assertCanPayOut, voidPayment } from "./finance-accounts";
+import { assertCanPayOut, pettyCashVoucher, voidPayment } from "./finance-accounts";
 import { DuplicateError, bills, logFinanceEvent, moneyAccounts, payments, recordAudit, toPaymentView, unconfirmed } from "./finance";
 import { checkFee } from "./finance-fees";
 import { InputError, insertWithRef, isDuplicateKey } from "./refs";
@@ -203,6 +203,7 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
 
   // A bill paid when entered is checked in full before anything is written,
   // so a refused payment never leaves an unpaid bill behind.
+  let pcvNo: string | undefined;
   if (input.paidFrom) {
     const paid = billPaymentProblem(
       { amountCents: input.amountCents, paidOn: input.paidFrom.paidOn },
@@ -211,7 +212,8 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
     );
     if (paid) throw new InputError(paid);
     const fee = await checkFee(input.paidFrom.fee, input.amountCents, "out");
-    await assertCanPayOut(input.paidFrom.accountRef, input.amountCents + (fee?.cents ?? 0), input.paidFrom.paidOn);
+    const account = await assertCanPayOut(input.paidFrom.accountRef, input.amountCents + (fee?.cents ?? 0), input.paidFrom.paidOn);
+    pcvNo = await pettyCashVoucher(account, input.paidFrom.pcvNo);
   }
 
   const now = new Date();
@@ -219,7 +221,8 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
     payee: input.payee.trim(),
     ...(supplierRef ? { supplierRef } : {}),
     ...(input.receiptRef ? { receiptRef: input.receiptRef } : {}),
-    reference: input.reference.trim(),
+    // Paid out of petty cash with no invoice of its own, the bill goes by its voucher.
+    reference: input.reference.trim() || pcvNo || "",
     billDate: input.billDate,
     dueDate: input.dueDate,
     amountCents: input.amountCents,
@@ -252,7 +255,7 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
   if (input.paidFrom) {
     await recordBillPayment(
       ref,
-      { accountRef: input.paidFrom.accountRef, amountCents: input.amountCents, fee: input.paidFrom.fee, paidOn: input.paidFrom.paidOn, note: "" },
+      { accountRef: input.paidFrom.accountRef, amountCents: input.amountCents, fee: input.paidFrom.fee, paidOn: input.paidFrom.paidOn, note: "", pcvNo },
       actor,
     );
   }
@@ -270,6 +273,7 @@ export async function recordBillPayment(ref: string, input: BillPaymentInput, ac
   if (problem) throw new InputError(problem);
   const fee = await checkFee(input.fee, input.amountCents, "out");
   const account = await assertCanPayOut(input.accountRef, input.amountCents + (fee?.cents ?? 0), input.paidOn);
+  const pcvNo = await pettyCashVoucher(account, input.pcvNo);
 
   const collection = await payments();
   const paymentRef = await insertWithRef(collection, "PY-", 1001, (next) =>
@@ -282,6 +286,7 @@ export async function recordBillPayment(ref: string, input: BillPaymentInput, ac
       ...(fee ? { fee } : {}),
       paidOn: input.paidOn,
       billRef: ref,
+      ...(pcvNo ? { pcvNo } : {}),
       note: paymentNote(bill, input.note),
       status: "recorded",
       createdBy: actor.name,
@@ -292,7 +297,7 @@ export async function recordBillPayment(ref: string, input: BillPaymentInput, ac
     actor,
     "bill.paid",
     paymentRef,
-    `${formatMoney(input.amountCents)} on ${ref} from ${account.name}, ${formatQuoteDay(input.paidOn)}${
+    `${formatMoney(input.amountCents)} on ${ref} from ${account.name}, ${formatQuoteDay(input.paidOn)}${pcvNo ? `, ${pcvNo}` : ""}${
       fee ? `, plus ${feeKindLabel(fee.kind).toLowerCase()} ${formatMoney(fee.cents)}` : ""
     }`,
   );

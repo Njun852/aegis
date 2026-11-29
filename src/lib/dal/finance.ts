@@ -128,6 +128,7 @@ export function toPaymentView(payment: PaymentDocument, accountNames: Map<string
     ...(payment.nature ? { nature: payment.nature } : {}),
     ...(payment.party ? { party: payment.party } : {}),
     ...(payment.reference ? { reference: payment.reference } : {}),
+    ...(payment.pcvNo ? { pcvNo: payment.pcvNo } : {}),
     note: payment.note,
     status: payment.status,
     ...(payment.voidReason ? { voidReason: payment.voidReason } : {}),

@@ -6,16 +6,17 @@ import { useMemo, useState, useTransition } from "react";
 import {
   cancelOrderAction,
   closeOrderShortAction,
-  markOrderedAction,
+  recordDeliveryAction,
   saveOrderAction,
 } from "@/app/actions/purchasing";
-import { CELL, ColumnLabel, Field, INPUT, Modal, NUMBER_CELL, Notice, Panel, SELECT } from "@/components/forms/form-kit";
+import { CELL, ColumnLabel, Field, INPUT, NUMBER_CELL, Notice, Panel, SELECT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Icon } from "@/components/ui";
-import { ORDER_CHANNELS, addDaysToKey, outstanding } from "@/lib/purchasing";
+import { PO_NUMBER_MAX } from "@/lib/inventory";
+import { outstanding } from "@/lib/purchasing";
 import { amountInput, descriptionKey, formatAmount, formatPeso, newLineId, parseAmount } from "@/lib/quotations";
 import { ORDER_TONE } from "./orders-panel";
-import type { InventoryOption, OrderChannel, PurchaseOrder, Supplier, SupplierItem } from "@/types";
+import type { InventoryOption, PurchaseOrder, PurchaseOrderInput, Supplier, SupplierItem } from "@/types";
 
 export interface OrderEditorProps {
   order: PurchaseOrder | null;
@@ -59,7 +60,11 @@ export function OrderEditor({
   const toast = useToast();
   const [supplierRef, setSupplierRef] = useState(order?.supplierRef ?? defaultSupplierRef ?? "");
   const [notes, setNotes] = useState(order?.notes ?? "");
-  const [expectedDate, setExpectedDate] = useState(order?.expectedDate ?? "");
+  const [requestDate, setRequestDate] = useState(order?.requestDate ?? "");
+  // A new order is recorded once its parts arrive, so delivery defaults to today.
+  const [deliveryDate, setDeliveryDate] = useState(order?.deliveryDate ?? (order ? "" : todayKey));
+  const [poNumber, setPoNumber] = useState("");
+  const [receiptNo, setReceiptNo] = useState("");
   const [lines, setLines] = useState<DraftLine[]>(() =>
     order
       ? order.lines.map((line) => ({
@@ -76,7 +81,6 @@ export function OrderEditor({
   );
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [placing, setPlacing] = useState(false);
   const [pending, startTransition] = useTransition();
 
   const status = order?.status ?? "Draft";
@@ -123,27 +127,69 @@ export function OrderEditor({
     return Number.isInteger(qty) && typeof cost === "number" ? sum + qty * cost : sum;
   }, 0);
 
+  /** The order as typed, or null (with the reason shown) when a quantity is not a whole number. */
+  const readInput = (): PurchaseOrderInput | null => {
+    setError(null);
+    const parsed = lines
+      .filter((line) => line.description.trim() || line.sku)
+      .map((line) => ({
+        id: line.id,
+        description: line.description,
+        sku: line.sku || null,
+        unit: line.unit,
+        qtyOrdered: Number(line.qtyText),
+        expectedCostCents: parseAmount(line.costText) ?? 0,
+      }));
+    const bad = parsed.find((line) => !Number.isInteger(line.qtyOrdered) || line.qtyOrdered < 1);
+    if (bad) {
+      setError(`${bad.description || "A line"}: the quantity must be a whole number of units.`);
+      return null;
+    }
+    return { supplierRef, notes, requestDate, deliveryDate, lines: parsed };
+  };
+
+  /**
+   * Saves the order and records its delivery: the parts go into Inventory and
+   * the supplier's costs, and the order is done. A receipt number already
+   * recorded for this supplier is asked about before going ahead.
+   */
+  const recordDelivery = (confirmDuplicate = false) => {
+    const input = readInput();
+    if (!input) return;
+    startTransition(async () => {
+      const result = await recordDeliveryAction(order?.ref ?? null, input, { poNumber, receiptNo, confirmDuplicate });
+      if (!result.ok) {
+        if ("duplicateOf" in result) {
+          if (window.confirm(`${result.error} Record it again anyway?`)) recordDelivery(true);
+          return;
+        }
+        setError(result.error);
+        toast({ tone: "error", title: "Delivery not recorded", description: result.error, key: "order-save" });
+        return;
+      }
+      setDirty(false);
+      toast({
+        tone: "success",
+        title: `${result.ref} delivered`,
+        description: inventoryEnabled
+          ? `The parts are in Inventory as new batches (${result.receiptRef}), and the supplier's costs are updated.`
+          : `The supplier's costs are updated (${result.receiptRef}).`,
+        key: "order-save",
+      });
+      if (order) router.refresh();
+      else router.replace(`/suppliers/orders/${result.ref}`);
+    });
+  };
+
   const save = (): Promise<string | null> =>
     new Promise((resolve) => {
-      setError(null);
-      const parsed = lines
-        .filter((line) => line.description.trim() || line.sku)
-        .map((line) => ({
-          id: line.id,
-          description: line.description,
-          sku: line.sku || null,
-          unit: line.unit,
-          qtyOrdered: Number(line.qtyText),
-          expectedCostCents: parseAmount(line.costText) ?? 0,
-        }));
-      const bad = parsed.find((line) => !Number.isInteger(line.qtyOrdered) || line.qtyOrdered < 1);
-      if (bad) {
-        setError(`${bad.description || "A line"}: the quantity must be a whole number of units.`);
+      const input = readInput();
+      if (!input) {
         resolve(null);
         return;
       }
       startTransition(async () => {
-        const result = await saveOrderAction(order?.ref ?? null, { supplierRef, notes, expectedDate, lines: parsed });
+        const result = await saveOrderAction(order?.ref ?? null, input);
         if (!result.ok) {
           setError(result.error);
           toast({ tone: "error", title: "Order not saved", description: result.error, key: "order-save" });
@@ -207,36 +253,40 @@ export function OrderEditor({
               Close the rest
             </Button>
           )}
-          {order && status === "Draft" && (
-            <Button variant="secondary" icon="send" onClick={async () => {
-              if (dirty && !(await save())) return;
-              setPlacing(true);
-            }} disabled={pending}>
-              Mark as ordered
-            </Button>
-          )}
-          {order && (status === "Ordered" || status === "Partly received") && (
-            <Button variant="secondary" icon="arrow-down" onClick={() => router.push(`/suppliers/receive?po=${encodeURIComponent(order.ref)}`)}>
-              Receive goods
-            </Button>
-          )}
           {!finished && (order && !dirty && !pending ? (
             <Button variant="secondary" icon="check" disabled>
               Saved
             </Button>
           ) : (
-            <Button icon="check" onClick={() => void save()} disabled={pending}>
-              {pending ? "Saving…" : "Save"}
+            <Button variant="secondary" icon="check" onClick={() => void save()} disabled={pending}>
+              {pending ? "Saving…" : "Save draft"}
             </Button>
           ))}
+          {!finished && (
+            <Button
+              icon="package"
+              onClick={() => recordDelivery()}
+              disabled={pending || !supplierRef || !deliveryDate || (inventoryEnabled && !poNumber.trim())}
+              title={
+                !deliveryDate
+                  ? "Enter the delivery date first"
+                  : inventoryEnabled && !poNumber.trim()
+                    ? "Enter the PO No. first"
+                    : undefined
+              }
+            >
+              {pending ? "Recording…" : "Record delivery"}
+            </Button>
+          )}
         </div>
       </div>
 
       {error && <Notice tone="error">{error}</Notice>}
-      {status === "Draft" && order && (
+      {!finished && (
         <Notice tone="info">
-          A draft is a record only. Place the order with {order.supplierName} by phone, Messenger or in person, then
-          mark it ordered here.
+          Record the order once the parts have arrived. <strong>Record delivery</strong> puts them into{" "}
+          {inventoryEnabled ? "Inventory as new batches and updates" : "the records and updates"} the supplier&apos;s
+          costs in one step.{status === "Partly received" ? " Only the parts still to come are added." : ""}
         </Notice>
       )}
 
@@ -252,9 +302,9 @@ export function OrderEditor({
               <div className={GRID} style={{ padding: "0 2px 6px", borderBottom: "1px solid var(--border-subtle)" }}>
                 <ColumnLabel>Description</ColumnLabel>
                 <ColumnLabel>{inventoryEnabled ? "Inventory item" : ""}</ColumnLabel>
-                <ColumnLabel align="right">{status === "Draft" ? "Qty" : "Got / Qty"}</ColumnLabel>
+                <ColumnLabel align="right">{received || status === "Received" ? "Got / Qty" : "Qty"}</ColumnLabel>
                 <ColumnLabel>Unit</ColumnLabel>
-                <ColumnLabel align="right">Expected cost</ColumnLabel>
+                <ColumnLabel align="right">Cost</ColumnLabel>
                 <ColumnLabel align="right">Line total</ColumnLabel>
                 <span />
               </div>
@@ -286,7 +336,7 @@ export function OrderEditor({
                       <input aria-label="Quantity" style={NUMBER_CELL} inputMode="numeric" value={line.qtyText} disabled={linesLocked} onChange={(event) => change(line.id, { qtyText: event.target.value })} />
                     )}
                     <input aria-label="Unit" style={CELL} value={line.unit} disabled={linesLocked} maxLength={20} onChange={(event) => change(line.id, { unit: event.target.value })} />
-                    <input aria-label="Expected cost" style={NUMBER_CELL} inputMode="decimal" value={line.costText} disabled={linesLocked} placeholder="0.00" onChange={(event) => change(line.id, { costText: event.target.value })} />
+                    <input aria-label="Cost" style={NUMBER_CELL} inputMode="decimal" value={line.costText} disabled={linesLocked} placeholder="0.00" onChange={(event) => change(line.id, { costText: event.target.value })} />
                     <span style={{ ...NUMBER_CELL, border: "1px solid transparent", background: "var(--surface-inset)" }}>
                       {lineTotal === null ? "-" : formatAmount(lineTotal)}
                     </span>
@@ -344,18 +394,38 @@ export function OrderEditor({
             )}
           </Panel>
           <Panel title="Details" icon="calendar">
-            {order?.orderedDay && (
-              <span style={{ fontSize: "12.5px" }}>
-                Ordered {order.orderedDay}
-                {order.orderedVia ? ` by ${order.orderedVia.toLowerCase()}` : ""}
-              </span>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Request date" hint="When the parts were asked for.">
+                <input style={INPUT} type="date" max={deliveryDate || todayKey} value={requestDate} disabled={finished} onChange={(event) => {
+                  setRequestDate(event.target.value);
+                  setDirty(true);
+                }} />
+              </Field>
+              <Field label="Delivery date" required={!finished} hint="When the parts arrived.">
+                {finished || received ? (
+                  <span style={{ ...INPUT, display: "block", background: "var(--surface-inset)" }}>{order?.deliveryDay ?? "—"}</span>
+                ) : (
+                  <input style={INPUT} type="date" min={requestDate || undefined} max={todayKey} value={deliveryDate} onChange={(event) => {
+                    setDeliveryDate(event.target.value);
+                    setDirty(true);
+                  }} />
+                )}
+              </Field>
+            </div>
+            {!finished && (
+              <>
+                <Field
+                  label="PO No."
+                  required={inventoryEnabled}
+                  hint={inventoryEnabled ? "From the PO booklet. Every batch these parts open carries it." : "From the PO booklet."}
+                >
+                  <input style={INPUT} value={poNumber} maxLength={PO_NUMBER_MAX} placeholder="37345" onChange={(event) => setPoNumber(event.target.value)} />
+                </Field>
+                <Field label="Their receipt or invoice No." hint="Used to warn if the same receipt is entered twice.">
+                  <input style={INPUT} value={receiptNo} maxLength={40} onChange={(event) => setReceiptNo(event.target.value)} />
+                </Field>
+              </>
             )}
-            <Field label="Expected delivery">
-              <input style={INPUT} type="date" value={expectedDate} disabled={finished} onChange={(event) => {
-                setExpectedDate(event.target.value);
-                setDirty(true);
-              }} />
-            </Field>
             <Field label="Notes">
               <textarea rows={3} maxLength={600} style={{ ...INPUT, resize: "vertical" }} value={notes} disabled={finished} onChange={(event) => {
                 setNotes(event.target.value);
@@ -364,7 +434,7 @@ export function OrderEditor({
             </Field>
             {order && order.receipts.length > 0 && (
               <div className="flex flex-col gap-1">
-                <span style={{ fontSize: "11.5px", fontWeight: 600 }}>Received on</span>
+                <span style={{ fontSize: "11.5px", fontWeight: 600 }}>Into stock on</span>
                 {order.receipts.map((receipt) => (
                   <Link key={receipt.ref} href={`/suppliers/receipts/${receipt.ref}`} style={{ fontSize: "12px", color: "var(--text-accent)" }}>
                     {receipt.ref} · {receipt.day}
@@ -376,90 +446,6 @@ export function OrderEditor({
           </Panel>
         </div>
       </div>
-
-      {placing && order && (
-        <PlaceOrderModal
-          order={order}
-          todayKey={todayKey}
-          defaultExpected={supplier?.leadTimeDays != null ? addDaysToKey(todayKey, supplier.leadTimeDays) : expectedDate}
-          onClose={() => setPlacing(false)}
-          onPlaced={() => {
-            setPlacing(false);
-            router.refresh();
-          }}
-        />
-      )}
     </div>
-  );
-}
-
-function PlaceOrderModal({
-  order,
-  todayKey,
-  defaultExpected,
-  onClose,
-  onPlaced,
-}: {
-  order: PurchaseOrder;
-  todayKey: string;
-  defaultExpected: string;
-  onClose: () => void;
-  onPlaced: () => void;
-}) {
-  const toast = useToast();
-  const [via, setVia] = useState<OrderChannel>("Phone");
-  const [orderedDate, setOrderedDate] = useState(todayKey);
-  const [expected, setExpected] = useState(defaultExpected);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
-
-  const confirm = () =>
-    startTransition(async () => {
-      const result = await markOrderedAction(order.ref, { via, orderedDate, expectedDate: expected });
-      if (!result.ok) {
-        setError(result.error);
-        toast({ tone: "error", title: "Not marked ordered", description: result.error });
-        return;
-      }
-      toast({ tone: "success", title: `${order.ref} marked as ordered`, description: `With ${order.supplierName} by ${via.toLowerCase()}.` });
-      onPlaced();
-    });
-
-  return (
-    <Modal
-      title={`Mark ${order.ref} as ordered`}
-      icon="send"
-      onClose={onClose}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={pending}>
-            Cancel
-          </Button>
-          <Button icon="check" onClick={confirm} disabled={pending}>
-            {pending ? "Saving…" : "Mark as ordered"}
-          </Button>
-        </>
-      }
-    >
-      {error && <Notice tone="error">{error}</Notice>}
-      <span style={{ fontSize: "12.5px", color: "var(--text-secondary)" }}>
-        Record how and when the order was placed with {order.supplierName}. AEGIS does not send it.
-      </span>
-      <Field label="Placed by">
-        <select style={SELECT} value={via} onChange={(event) => setVia(event.target.value as OrderChannel)}>
-          {ORDER_CHANNELS.map((channel) => (
-            <option key={channel}>{channel}</option>
-          ))}
-        </select>
-      </Field>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Ordered on">
-          <input style={INPUT} type="date" max={todayKey} value={orderedDate} onChange={(event) => setOrderedDate(event.target.value)} />
-        </Field>
-        <Field label="Expected delivery">
-          <input style={INPUT} type="date" value={expected} onChange={(event) => setExpected(event.target.value)} />
-        </Field>
-      </div>
-    </Modal>
   );
 }

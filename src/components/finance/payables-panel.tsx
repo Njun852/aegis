@@ -3,13 +3,13 @@
 import { useRouter } from "next/navigation";
 import { Fragment, useMemo, useState, useTransition } from "react";
 import { Modal, Notice } from "@/components/forms/form-kit";
-import { Button } from "@/components/ui";
+import { Button, SearchInput } from "@/components/ui";
 import { AP_STATUS_GROUPS, dueLabel, expenseCategoryLabel } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
 import { BillDrawer } from "./bill-drawer";
 import { BillModal } from "./bill-modal";
-import { buildFolders, FolderBar, folderKey, FolderRow, LayoutToggle, matchFolders, useFolderToggle, type CompanyFolder, type FolderLayout } from "./company-folders";
+import { buildFolders, FolderBar, folderKey, FolderRow, LayoutToggle, recordMatches, useFolderToggle, type CompanyFolder, type FolderLayout } from "./company-folders";
 import { groupTone, StateBadge } from "./bill-badges";
 import { PayBillModal } from "./pay-bill-modal";
 import { StatTiles, type StatTile } from "./stat-tiles";
@@ -46,6 +46,26 @@ const TD = { padding: "9px 10px", fontSize: "12.5px", borderBottom: "1px solid v
 const MONEY = { ...TD, textAlign: "right" as const, fontVariantNumeric: "tabular-nums" as const, whiteSpace: "nowrap" as const };
 
 const companyOf = (bill: BillSummary) => folderKey(bill.supplierRef, bill.payee);
+
+/** What the search finds a bill by: who, its numbers, what it is for, who handles it, the dates and the amounts. */
+const billMatches = (bill: BillSummary, query: string) =>
+  recordMatches(
+    [
+      bill.payee,
+      bill.ref,
+      bill.reference,
+      bill.receiptRef,
+      expenseCategoryLabel(bill.category),
+      bill.responsiblePerson,
+      bill.remarks,
+      bill.state,
+      formatQuoteDay(bill.billDate),
+      formatQuoteDay(bill.dueDate),
+      formatMoney(bill.amountCents),
+      formatMoney(bill.outstandingCents),
+    ],
+    query,
+  );
 
 /**
  * The Accounts Payable screen. Every bill with something still owed is shown,
@@ -91,11 +111,18 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
     { label: `Not yet due · ${notDue.length}`, value: formatMoney(sum(notDue)), icon: "calendar" },
   ];
 
+  const searching = query.trim() !== "";
   const shown = useMemo(() => {
-    if (view === "paid") return bills.filter((bill) => bill.state === "Paid");
-    if (view === "void") return bills.filter((bill) => bill.state === "Void");
-    return outstanding;
-  }, [bills, outstanding, view]);
+    const inView =
+      view === "paid"
+        ? bills.filter((bill) => bill.state === "Paid")
+        : view === "void"
+          ? bills.filter((bill) => bill.state === "Void")
+          : outstanding;
+    return inView.filter((bill) => billMatches(bill, query));
+  }, [bills, outstanding, view, query]);
+  /** While searching, every folder with a match is open, so the matches show. */
+  const isOpen = (key: string) => searching || expanded.isOpen(key);
 
   const byDue =
     view === "outstanding"
@@ -112,7 +139,7 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
   const urgent = byDue.flatMap((group) => group.bills);
   const groups: { key: string; label: string; folder?: CompanyFolder; bills: BillSummary[] }[] =
     layout === "folders"
-      ? matchFolders(folders, query).map((folder) => ({
+      ? folders.map((folder) => ({
           key: folder.key,
           label: "",
           folder,
@@ -159,6 +186,7 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
             })}
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
+            <SearchInput placeholder="Search payee, invoice no., category..." value={query} onChange={setQuery} width={260} />
             <LayoutToggle layout={layout} onChange={setLayout} />
             {receipts.length > 0 && (
               <Button variant="secondary" icon="truck" onClick={() => setChoosingReceipt(true)}>
@@ -202,8 +230,6 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
           {layout === "folders" && (
             <FolderBar
               total={folders.length}
-              query={query}
-              onQuery={setQuery}
               onExpandAll={() => expanded.setAll(folders.map((folder) => folder.key))}
               onCollapseAll={() => expanded.setAll([])}
             />
@@ -232,7 +258,7 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
                     {group.folder && (
                       <FolderRow
                         folder={group.folder}
-                        open={expanded.isOpen(group.key)}
+                        open={isOpen(group.key)}
                         noun="bill"
                         alertLabel="overdue"
                         colSpan={12}
@@ -265,7 +291,7 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
                         </td>
                       </tr>
                     )}
-                    {(!group.folder || expanded.isOpen(group.key)) &&
+                    {(!group.folder || isOpen(group.key)) &&
                       group.bills.map((bill) => (
                       <tr
                         key={bill.ref}
@@ -312,17 +338,12 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
                     ))}
                   </Fragment>
                 ))}
-                {shown.length > 0 && groups.length === 0 && (
-                  <tr>
-                    <td colSpan={12} style={{ padding: "30px 10px", textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)" }}>
-                      No company matches “{query.trim()}”.
-                    </td>
-                  </tr>
-                )}
                 {shown.length === 0 && (
                   <tr>
                     <td colSpan={12} style={{ padding: "30px 10px", textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)" }}>
-                      {view === "outstanding"
+                      {searching
+                        ? `No ${view === "outstanding" ? "outstanding" : view} bills match “${query.trim()}”.`
+                        : view === "outstanding"
                         ? bills.length === 0
                           ? "No bills yet. Enter each supplier invoice, utility bill, rent and payroll as a bill: that is how costs and payables are recorded."
                           : "Nothing is owed. Every bill is paid."

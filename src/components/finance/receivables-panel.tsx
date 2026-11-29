@@ -3,12 +3,12 @@
 import { useRouter } from "next/navigation";
 import { Fragment, useMemo, useState, useTransition } from "react";
 import { Modal, Notice } from "@/components/forms/form-kit";
-import { Badge, Button } from "@/components/ui";
+import { Badge, Button, SearchInput } from "@/components/ui";
 import { AR_AGING_BUCKETS } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
 import { CollectModal } from "./collect-modal";
-import { buildFolders, FolderBar, folderKey, FolderRow, LayoutToggle, matchFolders, useFolderToggle, type CompanyFolder, type FolderLayout } from "./company-folders";
+import { buildFolders, FolderBar, folderKey, FolderRow, LayoutToggle, recordMatches, useFolderToggle, type CompanyFolder, type FolderLayout } from "./company-folders";
 import { InvoiceDrawer } from "./invoice-drawer";
 import { InvoiceModal } from "./invoice-modal";
 import { StateBadge } from "./bill-badges";
@@ -50,6 +50,27 @@ const MONEY = { ...TD, textAlign: "right" as const, fontVariantNumeric: "tabular
 const BUCKET_ORDER: ArAgingBucket[] = ["90+", "61-90", "31-60", "0-30"];
 
 const companyOf = (invoice: InvoiceSummary) => folderKey(invoice.customerRef, invoice.customerName);
+
+/** What the search finds an invoice by: who, its numbers and job order, the follow-up, the dates and the amounts. */
+const invoiceMatches = (invoice: InvoiceSummary, query: string) =>
+  recordMatches(
+    [
+      invoice.customerName,
+      invoice.number,
+      invoice.ref,
+      invoice.jobOrderRef,
+      invoice.state === "Paid" ? "Collected" : invoice.state,
+      invoice.followUp.responsiblePerson,
+      invoice.followUp.remarks,
+      invoice.followUp.reasonUnpaid,
+      invoice.followUp.nextAction,
+      formatQuoteDay(invoice.invoiceDate),
+      formatQuoteDay(invoice.dueDate),
+      formatMoney(invoice.amountCents),
+      formatMoney(invoice.outstandingCents),
+    ],
+    query,
+  );
 
 /**
  * The Accounts Receivable screen: every invoice with money still owed, with
@@ -108,11 +129,18 @@ export function ReceivablesPanel({
     { label: "90+ without required follow-up", value: String(needFollowUp.length), icon: "circle-alert", tone: needFollowUp.length > 0 ? "alert" : "plain" },
   ];
 
+  const searching = query.trim() !== "";
   const shown = useMemo(() => {
-    if (view === "paid") return invoices.filter((invoice) => invoice.state === "Paid");
-    if (view === "void") return invoices.filter((invoice) => invoice.state === "Void");
-    return outstanding;
-  }, [invoices, outstanding, view]);
+    const inView =
+      view === "paid"
+        ? invoices.filter((invoice) => invoice.state === "Paid")
+        : view === "void"
+          ? invoices.filter((invoice) => invoice.state === "Void")
+          : outstanding;
+    return inView.filter((invoice) => invoiceMatches(invoice, query));
+  }, [invoices, outstanding, view, query]);
+  /** While searching, every folder with a match is open, so the matches show. */
+  const isOpen = (key: string) => searching || expanded.isOpen(key);
 
   const byAge =
     view === "outstanding"
@@ -133,7 +161,7 @@ export function ReceivablesPanel({
   const oldest = byAge.flatMap((group) => group.invoices);
   const groups: { key: string; label: string; folder?: CompanyFolder; invoices: InvoiceSummary[] }[] =
     layout === "folders"
-      ? matchFolders(folders, query).map((folder) => ({
+      ? folders.map((folder) => ({
           key: folder.key,
           label: "",
           folder,
@@ -180,6 +208,7 @@ export function ReceivablesPanel({
             })}
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
+            <SearchInput placeholder="Search customer, invoice no., job order..." value={query} onChange={setQuery} width={260} />
             <LayoutToggle layout={layout} onChange={setLayout} />
             {jobs.length > 0 && (
               <Button variant="secondary" icon="wrench" onClick={() => setChoosingJob(true)}>
@@ -233,8 +262,6 @@ export function ReceivablesPanel({
           {layout === "folders" && (
             <FolderBar
               total={folders.length}
-              query={query}
-              onQuery={setQuery}
               onExpandAll={() => expanded.setAll(folders.map((folder) => folder.key))}
               onCollapseAll={() => expanded.setAll([])}
             />
@@ -263,7 +290,7 @@ export function ReceivablesPanel({
                     {group.folder && (
                       <FolderRow
                         folder={group.folder}
-                        open={expanded.isOpen(group.key)}
+                        open={isOpen(group.key)}
                         noun="invoice"
                         alertLabel="over 90 days"
                         colSpan={12}
@@ -291,7 +318,7 @@ export function ReceivablesPanel({
                         </td>
                       </tr>
                     )}
-                    {(!group.folder || expanded.isOpen(group.key)) &&
+                    {(!group.folder || isOpen(group.key)) &&
                       group.invoices.map((invoice) => {
                       const followUpDue = invoice.outstandingCents > 0 && invoice.followUp.nextFollowUpDate && invoice.followUp.nextFollowUpDate <= today;
                       return (
@@ -350,17 +377,12 @@ export function ReceivablesPanel({
                     })}
                   </Fragment>
                 ))}
-                {shown.length > 0 && groups.length === 0 && (
-                  <tr>
-                    <td colSpan={12} style={{ padding: "30px 10px", textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)" }}>
-                      No company matches “{query.trim()}”.
-                    </td>
-                  </tr>
-                )}
                 {shown.length === 0 && (
                   <tr>
                     <td colSpan={12} style={{ padding: "30px 10px", textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)" }}>
-                      {view === "outstanding"
+                      {searching
+                        ? `No ${view === "outstanding" ? "outstanding" : view === "paid" ? "collected" : "void"} invoices match “${query.trim()}”.`
+                        : view === "outstanding"
                         ? invoices.length === 0
                           ? "No invoices yet. Every sale is an invoice: invoice completed job orders, and enter cash sales as invoices collected in full."
                           : "Nothing is owed. Every invoice is collected."

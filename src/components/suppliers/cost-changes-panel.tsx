@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { ColumnLabel } from "@/components/forms/form-kit";
+import { SearchInput } from "@/components/ui";
 import { formatPeso } from "@/lib/quotations";
 import type { SupplierCostChange } from "@/types";
 
@@ -14,7 +15,18 @@ const SOURCE: Record<SupplierCostChange["source"], string> = {
   photo: "Receipt photo",
 };
 
-/** Every cost change in the last four months, newest first. Increases are what eat into margins. */
+/** What a search finds a change by: the part, the supplier, the stock code, the document, where it came from and the day. */
+function matches(change: SupplierCostChange, term: string): boolean {
+  if (!term) return true;
+  return [change.description, change.supplierName, change.sku ?? "", change.documentRef, SOURCE[change.source], change.day].some(
+    (value) => value.toLowerCase().includes(term),
+  );
+}
+
+/**
+ * Every cost change in the last four months, newest first, narrowed by the
+ * search box and to increases. Increases are what eat into margins.
+ */
 export function CostChangesPanel({
   changes,
   onOpenSupplier,
@@ -23,9 +35,11 @@ export function CostChangesPanel({
   onOpenSupplier: (ref: string) => void;
 }) {
   const [risesOnly, setRisesOnly] = useState(false);
+  const [search, setSearch] = useState("");
+  const term = search.trim().toLowerCase();
   const visible = useMemo(
-    () => (risesOnly ? changes.filter((change) => (change.changePercent ?? 0) > 0) : changes),
-    [changes, risesOnly],
+    () => changes.filter((change) => (!risesOnly || (change.changePercent ?? 0) > 0) && matches(change, term)),
+    [changes, risesOnly, term],
   );
 
   return (
@@ -43,6 +57,7 @@ export function CostChangesPanel({
       }}
     >
       <div className="flex flex-wrap items-center gap-3">
+        <SearchInput placeholder="Search parts, suppliers, receipts..." value={search} onChange={setSearch} width={260} />
         <label className="flex items-center gap-2" style={{ fontSize: "12px", cursor: "pointer" }}>
           <input type="checkbox" checked={risesOnly} onChange={(event) => setRisesOnly(event.target.checked)} />
           Only increases
@@ -107,7 +122,11 @@ export function CostChangesPanel({
           })}
           {visible.length === 0 && (
             <div style={{ padding: "26px 10px", textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)" }}>
-              {changes.length === 0 ? "No cost changes recorded yet." : "No increases in the last four months."}
+              {changes.length === 0
+                ? "No cost changes recorded yet."
+                : term
+                  ? "No cost changes match this search."
+                  : "No increases in the last four months."}
             </div>
           )}
         </div>

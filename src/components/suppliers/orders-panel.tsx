@@ -45,12 +45,13 @@ export function OrdersPanel({
 }) {
   const router = useRouter();
   const [search, setSearch] = useState("");
-  const [status, setStatus] = useState<PurchaseOrderStatusFilter>("Open");
+  // Orders are recorded once delivered (28 Nov 2026), so most are Received: all of them show first.
+  const [status, setStatus] = useState<PurchaseOrderStatusFilter>("All");
   const [restocking, setRestocking] = useState(false);
   const visible = useMemo(() => filterOrders(orders, { status, search }), [orders, status, search]);
   const lowStock = restock.filter((entry) => !entry.skipped).length;
 
-  const filters: PurchaseOrderStatusFilter[] = ["Open", "All", "Draft", "Ordered", "Partly received", "Received", "Cancelled"];
+  const filters: PurchaseOrderStatusFilter[] = ["All", "Received", "Open", "Draft", "Ordered", "Partly received", "Cancelled"];
   const count = (filter: PurchaseOrderStatusFilter) =>
     filter === "All"
       ? orders.length
@@ -69,11 +70,8 @@ export function OrdersPanel({
                 Low stock{lowStock > 0 ? ` (${lowStock})` : ""}
               </Button>
             )}
-            <Button variant="secondary" icon="arrow-down" onClick={() => router.push("/suppliers/receive")}>
-              Receive without order
-            </Button>
             <Button icon="plus" onClick={() => router.push("/suppliers/orders/new")}>
-              New order
+              Record order
             </Button>
           </span>
         </div>
@@ -81,6 +79,8 @@ export function OrdersPanel({
         <div className="flex flex-wrap items-center gap-2">
           {filters.map((filter) => {
             const active = status === filter;
+            // The old ordering stages rarely hold anything now: a chip with nothing in it is not offered.
+            if (filter !== "All" && count(filter) === 0 && !active) return null;
             return (
               <button
                 key={filter}
@@ -113,10 +113,10 @@ export function OrdersPanel({
           <ColumnLabel>Order</ColumnLabel>
           <ColumnLabel>Supplier</ColumnLabel>
           <ColumnLabel className="hidden wide:block">Parts</ColumnLabel>
-          <ColumnLabel className="hidden wide:block">Ordered</ColumnLabel>
+          <ColumnLabel className="hidden wide:block">Delivered</ColumnLabel>
           <ColumnLabel>Status</ColumnLabel>
           <ColumnLabel align="right" className="hidden wide:block">
-            Expected cost
+            Total
           </ColumnLabel>
           <span />
         </div>
@@ -149,9 +149,9 @@ export function OrdersPanel({
                   {parts}
                 </span>
                 <span className="hidden flex-col leading-tight wide:flex">
-                  <span style={{ fontSize: "12.5px" }}>{order.orderedDay ?? "Not yet"}</span>
-                  {order.expectedDay && order.status !== "Received" && (
-                    <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>due {order.expectedDay}</span>
+                  <span style={{ fontSize: "12.5px" }}>{order.deliveryDay ?? "Not yet"}</span>
+                  {order.requestDay && (
+                    <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>requested {order.requestDay}</span>
                   )}
                 </span>
                 <span>
@@ -187,12 +187,8 @@ export function ReceiptsPanel({ receipts }: { receipts: Receipt[] }) {
     <section style={SECTION}>
       <div className="flex items-center gap-2">
         <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-          Goods received, newest first. Each line went into Inventory as a batch and updated the supplier&apos;s cost.
-        </span>
-        <span className="ml-auto">
-          <Button variant="secondary" icon="arrow-down" onClick={() => router.push("/suppliers/receive")}>
-            Receive goods
-          </Button>
+          Goods received, newest first: one for each purchase order recorded as delivered. Each line went into
+          Inventory as a batch and updated the supplier&apos;s cost.
         </span>
       </div>
       <div className={RECEIPT_GRID} style={{ padding: "0 10px 8px", borderBottom: "1px solid var(--border-subtle)" }}>

@@ -122,7 +122,7 @@ export function AccountDrawer({
             </span>
           </div>
 
-          <AccountHistory lines={history} balanceCents={account.balanceCents} isAdmin={isAdmin} onOpenPayment={onOpenPayment} />
+          <AccountHistory accountRef={account.ref} accountType={account.type} lines={history} balanceCents={account.balanceCents} isAdmin={isAdmin} onOpenPayment={onOpenPayment} />
 
           <section style={SECTION}>
             <h3 style={HEADING}>Counts</h3>

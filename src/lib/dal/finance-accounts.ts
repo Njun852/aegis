@@ -20,6 +20,7 @@ import {
   transferProblem,
 } from "@/lib/finance";
 import { formatMoney, formatSignedMoney } from "@/lib/format";
+import { nextPcv, normalizePcv, pcvProblem } from "@/lib/pcv";
 import { formatQuoteDay } from "@/lib/quotations";
 import { bills, invoices, logFinanceEvent, moneyAccounts, payments, reconciliations, recordAudit } from "./finance";
 import { listAttachmentsFor } from "./finance-attachments";
@@ -97,6 +98,32 @@ async function readAll() {
   };
 }
 
+// ---- Petty cash vouchers -------------------------------------------------------------
+
+/** The voucher after the highest PCV No. used, void ones included (their paper is spent), or null before the first. */
+export async function nextPcvNumber(): Promise<string | null> {
+  const collection = await payments();
+  const used = await collection.find({ pcvNo: { $type: "string" } }).project<{ pcvNo: string }>({ pcvNo: 1 }).toArray();
+  return nextPcv(used.map((doc) => doc.pcvNo));
+}
+
+/**
+ * The PCV No. a payment out of this account carries: required, in the
+ * sheet's format and not on another recorded payment when the account is
+ * cash (petty cash); none for a bank or e-wallet, which have their own
+ * references. Checked before anything is written.
+ */
+export async function pettyCashVoucher(account: Pick<MoneyAccount, "type" | "name">, typed: string | undefined): Promise<string | undefined> {
+  if (account.type !== "cash") return undefined;
+  const problem = pcvProblem(typed ?? "");
+  if (problem) throw new InputError(`${account.name} is petty cash: ${problem.charAt(0).toLowerCase()}${problem.slice(1)}`);
+  const pcvNo = normalizePcv(typed ?? "") as string;
+  const collection = await payments();
+  const taken = await collection.findOne({ pcvNo, status: "recorded" });
+  if (taken) throw new InputError(`${pcvNo} is already used on ${taken.ref}. Each voucher is used once.`);
+  return pcvNo;
+}
+
 async function findAccount(ref: string): Promise<MoneyAccount | null> {
   const collection = await moneyAccounts();
   const doc = await collection.findOne({ ref });
@@ -166,6 +193,8 @@ export async function loadAccountHistory(accountRef: string, asOf: DateKey = tod
       title: "Opening balance",
       party: "",
       reference: "",
+      pcvNo: null,
+      particulars: "Opening balance",
       note: "",
       linkedRef: null,
       amountCents: account.openingBalanceCents,
@@ -212,6 +241,13 @@ export async function loadAccountHistory(accountRef: string, asOf: DateKey = tod
       party = payment.party ?? "";
       reference = payment.reference ? `Ref. ${payment.reference}` : "";
     }
+    // Money out of petty cash goes by its voucher, as on the petty cash sheet.
+    if (payment.pcvNo) reference = payment.pcvNo;
+    // The sheet's particulars: who, then what for, each said once.
+    const said = [party, bill?.remarks, invoice?.followUp.remarks, payment.note]
+      .map((text) => (text ?? "").trim())
+      .filter((text, index, all) => text && all.findIndex((other) => other.toLowerCase() === text.toLowerCase()) === index);
+    const particulars = said.length ? said.join(" — ") : title;
 
     lines.push({
       ref: payment.ref,
@@ -220,6 +256,8 @@ export async function loadAccountHistory(accountRef: string, asOf: DateKey = tod
       title,
       party,
       reference,
+      pcvNo: payment.pcvNo ?? null,
+      particulars,
       // A bill payment's note is often just the payee; said once is enough.
       note:
         payment.reconciliationRef || [party, reference, bill?.payee, invoice?.customerName].some((said) => said && said.trim() === payment.note.trim())

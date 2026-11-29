@@ -9,7 +9,7 @@ import {
   receiptVariance,
   receivedStatus,
 } from "@/lib/purchasing";
-import { formatQuoteDay, newLineId } from "@/lib/quotations";
+import { formatQuoteDay, manilaDateKey, newLineId } from "@/lib/quotations";
 import { compareParts, planningCost } from "@/lib/suppliers";
 import { listInventory, recordStockMove } from "./inventory";
 import { InputError, insertWithRef } from "./refs";
@@ -17,7 +17,6 @@ import { verifySession } from "./session";
 import { findSupplier, listSupplierItems, recordCost } from "./suppliers";
 import { tenantScope } from "./tenant";
 import type {
-  OrderChannel,
   PurchaseOrder,
   PurchaseOrderDocument,
   PurchaseOrderInput,
@@ -29,7 +28,8 @@ import type {
 } from "@/types";
 
 /**
- * Purchase orders and goods receipts. Orders are records only; receipts are
+ * Purchase orders and goods receipts. An order is recorded once its parts
+ * have arrived (`recordDelivery`), which makes a receipt for it; receipts are
  * where stock and costs change. Posting a receipt drives Inventory
  * (`recordStockMove`, which opens the batch) and the price book
  * (`recordCost`, which writes the history), so neither can be updated around
@@ -50,6 +50,11 @@ function toOrder(
   names: Map<string, string>,
   linked: { ref: string; receivedDate: string; receiptNo: string }[],
 ): PurchaseOrder {
+  // Orders made before 28 Nov 2026 have no request or delivery date of their
+  // own: the day they were marked ordered and their latest receipt stand in.
+  const requestDate = doc.requestDate ?? (doc.orderedAt ? manilaDateKey(doc.orderedAt) : null);
+  const latestReceipt = linked.map((receipt) => receipt.receivedDate).sort().pop() ?? null;
+  const deliveryDate = doc.deliveryDate ?? latestReceipt;
   return {
     ref: doc.ref,
     supplierRef: doc.supplierRef,
@@ -59,8 +64,10 @@ function toOrder(
     notes: doc.notes,
     orderedDay: doc.orderedAt ? formatDate(doc.orderedAt) : null,
     orderedVia: doc.orderedVia ?? null,
-    expectedDate: doc.expectedDate ?? null,
-    expectedDay: doc.expectedDate ? formatQuoteDay(doc.expectedDate) : null,
+    requestDate,
+    requestDay: requestDate ? formatQuoteDay(requestDate) : null,
+    deliveryDate,
+    deliveryDay: deliveryDate ? formatQuoteDay(deliveryDate) : null,
     closedShort: doc.closedShort ?? false,
     origin: doc.origin,
     expectedTotalCents: expectedTotal(doc.lines),
@@ -144,7 +151,8 @@ export async function createOrder(input: PurchaseOrderInput, origin: "typed" | "
       status: "Draft",
       lines: input.lines.map((line) => ({ ...line, qtyReceived: 0 })),
       notes: input.notes,
-      ...(input.expectedDate ? { expectedDate: input.expectedDate } : {}),
+      requestDate: input.requestDate || null,
+      deliveryDate: input.deliveryDate || null,
       origin,
       createdBy: userId,
       createdAt: now,
@@ -156,7 +164,7 @@ export async function createOrder(input: PurchaseOrderInput, origin: "typed" | "
 /**
  * Lines can change until the first delivery against them. After that the
  * order is the record of what arrived against what was asked for, and only
- * its notes and expected date move.
+ * its notes and request date move.
  */
 export async function updateOrder(ref: string, input: PurchaseOrderInput): Promise<void> {
   const collection = await orders();
@@ -169,7 +177,7 @@ export async function updateOrder(ref: string, input: PurchaseOrderInput): Promi
   if (anyReceived) {
     await collection.updateOne(
       { ref },
-      { $set: { notes: input.notes, expectedDate: input.expectedDate || null, updatedAt: new Date() } },
+      { $set: { notes: input.notes, requestDate: input.requestDate || null, updatedAt: new Date() } },
     );
     return;
   }
@@ -181,33 +189,73 @@ export async function updateOrder(ref: string, input: PurchaseOrderInput): Promi
         supplierRef: input.supplierRef,
         lines: input.lines.map((line) => ({ ...line, qtyReceived: 0 })),
         notes: input.notes,
-        expectedDate: input.expectedDate || null,
+        requestDate: input.requestDate || null,
+        deliveryDate: input.deliveryDate || null,
         updatedAt: new Date(),
       },
     },
   );
 }
 
-export async function markOrdered(
+/**
+ * Records that an order has arrived: every part still to come is received on
+ * the delivery date, through a receipt made for the order, so the parts go
+ * into Inventory and the supplier's price book exactly as receiving did. The
+ * order ends Received. One step: there is no separate ordering or receiving.
+ */
+export async function recordDelivery(
   ref: string,
-  details: { via: OrderChannel; orderedDate: string; expectedDate: string },
-): Promise<void> {
+  delivery: { deliveryDate: string; poNumber: string; receiptNo: string; notes: string },
+  stocked: boolean,
+): Promise<string> {
   const collection = await orders();
   const doc = await collection.findOne({ ref });
   if (!doc) throw new InputError(`${ref} is no longer on file.`);
-  if (doc.status !== "Draft") throw new InputError(`${ref} is already ${doc.status.toLowerCase()}.`);
-  if (doc.lines.length === 0) throw new InputError("Add at least one line before marking it ordered.");
+  if (doc.status === "Cancelled" || doc.status === "Received") {
+    throw new InputError(`${ref} is ${doc.status.toLowerCase()} already.`);
+  }
+  await assertSupplierInUse(doc.supplierRef);
+  // Checked before anything is written, so a refusal leaves the order as it was.
+  if (stocked && !delivery.poNumber.trim()) throw new InputError("Enter the PO No. these parts were bought on.");
+  const toCome = doc.lines.filter((line) => outstanding(line) > 0);
+  if (toCome.length === 0) throw new InputError(`Every part on ${ref} has arrived already.`);
+  const unpriced = toCome.find((line) => line.expectedCostCents <= 0);
+  if (unpriced) throw new InputError(`${unpriced.description}: enter what it cost before recording the delivery.`);
+
+  // Receiving needs an order that has been placed; a delivery recorded
+  // straight away was placed on its request date.
+  const placedOn = doc.requestDate || delivery.deliveryDate;
   await collection.updateOne(
-    { ref, status: "Draft" },
+    { ref },
     {
       $set: {
-        status: "Ordered",
-        orderedVia: details.via,
-        orderedAt: new Date(`${details.orderedDate}T12:00:00+08:00`),
-        expectedDate: details.expectedDate || null,
+        ...(doc.status === "Draft" ? { status: "Ordered" as const, orderedAt: new Date(`${placedOn}T12:00:00+08:00`) } : {}),
+        deliveryDate: delivery.deliveryDate,
         updatedAt: new Date(),
       },
     },
+  );
+
+  return receiveGoods(
+    {
+      supplierRef: doc.supplierRef,
+      purchaseOrderRef: ref,
+      receiptNo: delivery.receiptNo,
+      poNumber: delivery.poNumber,
+      receivedDate: delivery.deliveryDate,
+      notes: delivery.notes,
+      lines: toCome.map((line) => ({
+        id: newLineId(),
+        orderLineId: line.id,
+        description: line.description,
+        sku: line.sku,
+        unit: line.unit,
+        qty: outstanding(line),
+        unitCostCents: line.expectedCostCents,
+        expectedCostCents: line.expectedCostCents,
+      })),
+    },
+    stocked,
   );
 }
 
@@ -458,7 +506,8 @@ export async function listRestockSuggestions(): Promise<RestockSuggestion[]> {
 
 /**
  * Drafts one order per supplier for the chosen low-stock items. Drafts only:
- * a person reviews each and marks it ordered once it has actually been placed.
+ * a person places each with the supplier and records the delivery once the
+ * parts arrive.
  */
 export async function draftRestockOrders(skus: string[]): Promise<string[]> {
   const suggestions = (await listRestockSuggestions()).filter(
@@ -475,7 +524,8 @@ export async function draftRestockOrders(skus: string[]): Promise<string[]> {
         {
           supplierRef,
           notes: "Drafted from low stock.",
-          expectedDate: "",
+          requestDate: "",
+          deliveryDate: "",
           lines: entries.map((entry) => ({
             id: newLineId(),
             description: entry.description,

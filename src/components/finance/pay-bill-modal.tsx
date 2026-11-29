@@ -9,6 +9,7 @@ import { Button } from "@/components/ui";
 import { formatMoney } from "@/lib/format";
 import { amountInput, parseAmount } from "@/lib/quotations";
 import { useFee } from "./fee-fields";
+import { usePcv } from "./pcv-field";
 import type { BillSummary, FeeRule, MoneyAccountSummary } from "@/types";
 
 /**
@@ -39,6 +40,7 @@ export function PayBillModal({
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const fee = useFee(feeRules, parseAmount(amount) || 0, "out");
+  const pcv = usePcv(accounts.find((account) => account.ref === accountRef), true);
 
   const save = () => {
     const amountCents = parseAmount(amount);
@@ -50,13 +52,13 @@ export function PayBillModal({
       setError(`That is more than the ${formatMoney(bill.outstandingCents)} still owed.`);
       return;
     }
-    if (fee.problem) {
-      setError(fee.problem);
+    if (pcv.problem ?? fee.problem) {
+      setError(pcv.problem ?? fee.problem);
       return;
     }
     setError(null);
     startTransition(async () => {
-      const result = await payBillAction(bill.ref, { accountRef, amountCents, fee: fee.fee, paidOn, note });
+      const result = await payBillAction(bill.ref, { accountRef, amountCents, fee: fee.fee, paidOn, note, pcvNo: pcv.pcvNo });
       if (!result.ok) {
         setError(result.error);
         toast({ tone: "error", title: "Payment not recorded", description: result.error, key: "finance-pay" });
@@ -112,7 +114,8 @@ export function PayBillModal({
         <Field label="Paid on" required>
           <input style={INPUT} type="date" value={paidOn} min={bill.billDate} max={today} onChange={(event) => setPaidOn(event.target.value)} />
         </Field>
-        <Field label="Note" hint="Cheque number, reference, who paid.">
+        {pcv.field}
+        <Field label="Note" hint={pcv.isCash ? "Who received it, what it was for." : "Cheque number, reference, who paid."}>
           <input style={INPUT} value={note} maxLength={200} onChange={(event) => setNote(event.target.value)} />
         </Field>
       </div>

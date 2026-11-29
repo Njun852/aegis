@@ -2,16 +2,17 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import type { CSSProperties } from "react";
 import { attachFileAction, voidPaymentAction } from "@/app/actions/finance";
 import { INPUT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button, Icon } from "@/components/ui";
+import { historyByPeriod, weekStart, type HistoryPeriod } from "@/lib/account-periods";
 import { formatMoney, formatSignedMoney } from "@/lib/format";
-import { formatQuoteDay } from "@/lib/quotations";
+import { formatQuoteDay, manilaDateKey } from "@/lib/quotations";
 import { formatStamp, prepareUpload } from "./record-trail";
-import type { AccountHistoryLine } from "@/types";
+import type { AccountHistoryLine, MoneyAccountType } from "@/types";
 
 const KIND_STYLE: Record<AccountHistoryLine["kind"], { icon: string; fg: string; bg: string }> = {
   opening: { icon: "wallet", fg: "var(--text-secondary)", bg: "var(--surface-inset)" },
@@ -36,11 +37,15 @@ function linkedHref(ref: string): string {
  * a sale or expense it goes on the invoice or bill, where its other papers are.
  */
 export function AccountHistory({
+  accountRef,
+  accountType,
   lines,
   balanceCents,
   isAdmin,
   onOpenPayment,
 }: {
+  accountRef: string;
+  accountType: MoneyAccountType;
   lines: AccountHistoryLine[];
   balanceCents: number;
   isAdmin: boolean;
@@ -48,16 +53,126 @@ export function AccountHistory({
 }) {
   const movements = lines.filter((line) => line.kind !== "opening");
   const documents = lines.reduce((sum, line) => sum + line.attachments.length, 0);
+  const [view, setView] = useState<"all" | HistoryPeriod>("all");
+  const [open, setOpen] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const periods = useMemo(() => (view === "all" ? [] : historyByPeriod(lines, view)), [lines, view]);
 
   return (
     <section className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "13.5px", fontWeight: 700 }}>Account history</h3>
-        <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-          {movements.length} {movements.length === 1 ? "transaction" : "transactions"} · {documents}{" "}
-          {documents === 1 ? "document" : "documents"} · newest first
-        </span>
+        <Button size="sm" variant={exporting ? "primary" : "secondary"} icon="file-text" onClick={() => setExporting((now) => !now)}>
+          Export PDF
+        </Button>
       </div>
+      {exporting && <SheetExport accountRef={accountRef} cash={accountType === "cash"} onClose={() => setExporting(false)} />}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div role="tablist" aria-label="Show history" className="flex items-center" style={TOGGLE}>
+          {VIEWS.map((option) => {
+            const on = view === option.key;
+            return (
+              <button
+                key={option.key}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                onClick={() => {
+                  setView(option.key);
+                  setOpen(null);
+                }}
+                style={{
+                  ...TOGGLE_BUTTON,
+                  fontWeight: on ? 700 : 500,
+                  color: on ? "var(--text-accent)" : "var(--text-secondary)",
+                  background: on ? "var(--accent-soft)" : "transparent",
+                }}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+        {view === "all"
+          ? `${movements.length} ${movements.length === 1 ? "transaction" : "transactions"} · ${documents} ${documents === 1 ? "document" : "documents"} · newest first`
+          : `Money in and out ${view === "day" ? "each day" : view === "week" ? "each week, Monday to Sunday" : "each month"}, newest first. Click a ${view} to see its transactions.`}
+      </span>
+
+      {view !== "all" && (
+        <div style={{ border: "1px solid var(--border-default)", borderRadius: 12, overflow: "hidden" }}>
+          <div className={PERIOD_GRID} style={{ padding: "7px 12px", background: "var(--gray-25)", borderBottom: "1px solid var(--border-subtle)" }}>
+            {["Period", "Money in", "Money out", "Net", "Balance at end"].map((label, index) => (
+              <span key={label} style={{ ...HEAD, textAlign: index === 0 ? "left" : "right" }}>
+                {label}
+              </span>
+            ))}
+          </div>
+          {periods.map((period) => {
+            const expanded = open === period.key;
+            return (
+              <div key={period.key} style={{ borderBottom: "1px solid var(--gray-50)" }}>
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => setOpen(expanded ? null : period.key)}
+                  className={`${PERIOD_GRID} w-full hover:bg-[var(--surface-hover)]`}
+                  style={{
+                    padding: "9px 12px",
+                    border: "none",
+                    background: expanded ? "var(--accent-soft)" : "transparent",
+                    cursor: "pointer",
+                    textAlign: "left",
+                    fontFamily: "var(--font-body)",
+                    color: "var(--text-primary)",
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <Icon
+                      name="chevron-right"
+                      size={13}
+                      color="var(--text-muted)"
+                      style={{ flex: "0 0 auto", transform: expanded ? "rotate(90deg)" : "none", transition: "transform var(--dur-fast) var(--ease-standard)" }}
+                    />
+                    <span className="flex min-w-0 flex-col leading-tight">
+                      <span style={{ fontSize: "12.5px", fontWeight: 600 }}>{period.label}</span>
+                      <span style={{ fontSize: "10.5px", color: "var(--text-muted)" }}>
+                        {period.lines.length} {period.lines.length === 1 ? "transaction" : "transactions"}
+                      </span>
+                    </span>
+                  </span>
+                  <span style={{ ...FIGURE, color: period.inCents ? "var(--status-positive)" : "var(--text-muted)" }}>
+                    {period.inCents ? formatMoney(period.inCents) : "—"}
+                  </span>
+                  <span style={{ ...FIGURE, color: period.outCents ? "var(--status-negative)" : "var(--text-muted)" }}>
+                    {period.outCents ? formatMoney(period.outCents) : "—"}
+                  </span>
+                  <span style={{ ...FIGURE, fontWeight: 600 }}>{formatSignedMoney(period.netCents)}</span>
+                  <span style={{ ...FIGURE, fontWeight: 700 }}>{formatMoney(period.closingCents)}</span>
+                </button>
+                {expanded && (
+                  <div style={{ borderTop: "1px solid var(--border-subtle)", background: "var(--surface-card)", paddingLeft: 14 }}>
+                    {period.lines.map((line) => (
+                      <HistoryLine key={`${line.kind}-${line.ref}`} line={line} isAdmin={isAdmin} onOpenPayment={onOpenPayment} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {periods.length === 0 && (
+            <div style={{ padding: "16px 12px", fontSize: "12px", color: "var(--text-muted)" }}>Nothing has moved through this account yet.</div>
+          )}
+          <div className="flex items-center justify-between gap-3" style={{ padding: "9px 12px", background: "var(--gray-25)" }}>
+            <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>Balance today</span>
+            <span style={{ fontSize: "13px", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatMoney(balanceCents)}</span>
+          </div>
+        </div>
+      )}
+
+      {view === "all" && (
       <div style={{ border: "1px solid var(--border-default)", borderRadius: 12, overflow: "hidden" }}>
         {lines.map((line) => (
           <HistoryLine key={`${line.kind}-${line.ref}`} line={line} isAdmin={isAdmin} onOpenPayment={onOpenPayment} />
@@ -67,11 +182,86 @@ export function AccountHistory({
           <span style={{ fontSize: "13px", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatMoney(balanceCents)}</span>
         </div>
       </div>
-      {movements.length === 0 && (
+      )}
+      {view === "all" && movements.length === 0 && (
         <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>Nothing has moved through this account since it was opened.</span>
       )}
     </section>
   );
+}
+
+/**
+ * The petty cash sheet for a range of days, as a PDF: quick ranges or any two
+ * dates, viewed in a new tab or downloaded. Manila days, as the history is.
+ */
+function SheetExport({ accountRef, cash, onClose }: { accountRef: string; cash: boolean; onClose: () => void }) {
+  const today = manilaDateKey(new Date());
+  const ranges = quickRanges(today);
+  const [from, setFrom] = useState(ranges[2].from);
+  const [to, setTo] = useState(today);
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && from <= to;
+  const href = (download: boolean) =>
+    `/api/finance/accounts/${encodeURIComponent(accountRef)}/sheet?from=${from}&to=${to}${download ? "&download=1" : ""}`;
+
+  return (
+    <div className="flex flex-col gap-2.5" style={{ padding: "10px 12px", border: "1px solid var(--border-default)", borderRadius: 12, background: "var(--gray-25)" }}>
+      <span style={{ fontSize: "11.5px", color: "var(--text-secondary)", textWrap: "pretty" }}>
+        {cash ? "The petty cash sheet" : "Daily money in and out"}: the balance going in, each day&apos;s
+        {cash ? " vouchers (PCV No.)" : " transactions"} with the day&apos;s total, and the balance after it.
+      </span>
+      <div className="flex flex-wrap gap-1.5">
+        {ranges.map((range) => {
+          const on = range.from === from && range.to === to;
+          return (
+            <button
+              key={range.label}
+              type="button"
+              onClick={() => {
+                setFrom(range.from);
+                setTo(range.to);
+              }}
+              style={{ ...TOGGLE_BUTTON, border: `1px solid ${on ? "var(--accent-primary)" : "var(--border-default)"}`, background: on ? "var(--accent-soft)" : "var(--surface-card)", color: on ? "var(--text-accent)" : "var(--text-secondary)", fontWeight: on ? 700 : 500 }}
+            >
+              {range.label}
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex flex-col gap-1" style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+          From
+          <input style={{ ...INPUT, width: 150 }} type="date" value={from} max={to || today} onChange={(event) => setFrom(event.target.value)} />
+        </label>
+        <label className="flex flex-col gap-1" style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+          To
+          <input style={{ ...INPUT, width: 150 }} type="date" value={to} min={from} max={today} onChange={(event) => setTo(event.target.value)} />
+        </label>
+        <span className="ml-auto flex flex-wrap gap-2">
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+          <Button size="sm" variant="secondary" icon="eye" disabled={!valid} onClick={() => window.open(href(false), "_blank", "noopener")}>
+            View
+          </Button>
+          <Button size="sm" icon="arrow-down" disabled={!valid} onClick={() => window.location.assign(href(true))}>
+            Download
+          </Button>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Today, this week (from Monday), this month and last month, as Manila days. */
+function quickRanges(today: string): { label: string; from: string; to: string }[] {
+  const [year, month] = today.split("-").map(Number);
+  const lastMonthEnd = new Date(Date.UTC(year, month - 1, 0)).toISOString().slice(0, 10);
+  return [
+    { label: "Today", from: today, to: today },
+    { label: "This week", from: weekStart(today), to: today },
+    { label: "This month", from: `${today.slice(0, 7)}-01`, to: today },
+    { label: "Last month", from: `${lastMonthEnd.slice(0, 7)}-01`, to: lastMonthEnd },
+  ];
 }
 
 function HistoryLine({
@@ -260,6 +450,44 @@ function HistoryLine({
     </div>
   );
 }
+
+/** Every transaction, or money in and out totalled by day, week or month. */
+const VIEWS: { key: "all" | HistoryPeriod; label: string }[] = [
+  { key: "all", label: "Transactions" },
+  { key: "day", label: "Daily" },
+  { key: "week", label: "Weekly" },
+  { key: "month", label: "Monthly" },
+];
+
+const PERIOD_GRID = "grid items-center gap-2 grid-cols-[minmax(130px,1.4fr)_minmax(76px,1fr)_minmax(76px,1fr)_minmax(76px,1fr)_minmax(86px,1fr)]";
+
+const HEAD: CSSProperties = {
+  fontSize: "10.5px",
+  fontWeight: 600,
+  letterSpacing: ".04em",
+  textTransform: "uppercase",
+  color: "var(--text-muted)",
+};
+
+const FIGURE: CSSProperties = { fontSize: "12.5px", textAlign: "right", whiteSpace: "nowrap" };
+
+const TOGGLE: CSSProperties = {
+  padding: 2,
+  gap: 2,
+  border: "1px solid var(--border-default)",
+  borderRadius: 999,
+  background: "var(--surface-card)",
+};
+
+const TOGGLE_BUTTON: CSSProperties = {
+  height: 24,
+  padding: "0 10px",
+  border: "none",
+  borderRadius: 999,
+  cursor: "pointer",
+  fontFamily: "var(--font-body)",
+  fontSize: "12px",
+};
 
 const BADGE: CSSProperties = {
   width: 28,

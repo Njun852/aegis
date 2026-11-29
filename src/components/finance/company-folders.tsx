@@ -74,10 +74,17 @@ export function useFolderToggle(openKey: string | null) {
 }
 
 /** Narrows folders to the companies whose name contains `query`. */
-export function matchFolders(folders: CompanyFolder[], query: string) {
+/**
+ * Whether a record holds the search text in any of its fields, ignoring
+ * case. An empty search matches everything. Payables and Receivables search
+ * their records with it, so a folder shows only when one of its records matches.
+ */
+export function recordMatches(values: (string | number | null | undefined)[], query: string): boolean {
   const needle = query.trim().toLowerCase();
-  return needle ? folders.filter((folder) => folder.name.toLowerCase().includes(needle)) : folders;
+  if (!needle) return true;
+  return values.some((value) => value !== null && value !== undefined && String(value).toLowerCase().includes(needle));
 }
+
 
 /** Folders or the one long list: how Payables and Receivables are laid out. */
 export function LayoutToggle({ layout, onChange }: { layout: FolderLayout; onChange: (layout: FolderLayout) => void }) {
@@ -137,8 +144,9 @@ const LINK = {
 
 export interface FolderBarProps {
   total: number;
-  query: string;
-  onQuery: (query: string) => void;
+  /** A company search inside the bar; left out where the screen has its own search. */
+  query?: string;
+  onQuery?: (query: string) => void;
   onExpandAll: () => void;
   onCollapseAll: () => void;
 }
@@ -162,7 +170,7 @@ export function FolderBar({ total, query, onQuery, onExpandAll, onCollapseAll }:
           </>
         )}
       </span>
-      {total > 6 && <SearchInput placeholder="Find a company..." value={query} onChange={onQuery} width={240} />}
+      {onQuery && total > 6 && <SearchInput placeholder="Find a company..." value={query ?? ""} onChange={onQuery} width={240} />}
     </div>
   );
 }

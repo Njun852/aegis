@@ -8,16 +8,16 @@ import {
   createOrder,
   draftRestockOrders,
   findDuplicateReceipt,
-  markOrdered,
   postReceipt,
-  receiveGoods,
+
+  recordDelivery,
   updateOrder,
 } from "@/lib/dal/purchasing";
 import { InputError } from "@/lib/dal/refs";
 import { cleanPoNumber, poNumberProblem } from "@/lib/inventory";
-import { MAX_ORDER_LINES, MAX_UNITS, ORDER_CHANNELS } from "@/lib/purchasing";
+import { MAX_ORDER_LINES, MAX_UNITS } from "@/lib/purchasing";
 import { MAX_AMOUNT_CENTS, isDateKey, manilaDateKey, newLineId } from "@/lib/quotations";
-import type { OrderChannel, PurchaseOrderInput, ReceiptInput } from "@/types";
+import type { DeliveryInput, PurchaseOrderInput } from "@/types";
 
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -58,8 +58,16 @@ async function guard<T>(work: () => Promise<Result<T>>): Promise<Result<T>> {
 function readOrder(raw: PurchaseOrderInput, inventory: boolean): PurchaseOrderInput {
   const supplierRef = text(raw.supplierRef, 20);
   if (!supplierRef) throw new InputError("Pick the supplier this order is with.");
-  const expectedDate = text(raw.expectedDate, 10);
-  if (expectedDate && !isDateKey(expectedDate)) throw new InputError("The expected date is not a date.");
+  const today = manilaDateKey(new Date());
+  const requestDate = text(raw.requestDate, 10);
+  if (requestDate && !isDateKey(requestDate)) throw new InputError("The request date is not a date.");
+  if (requestDate > today) throw new InputError("The request date cannot be in the future.");
+  const deliveryDate = text(raw.deliveryDate, 10);
+  if (deliveryDate && !isDateKey(deliveryDate)) throw new InputError("The delivery date is not a date.");
+  if (deliveryDate > today) throw new InputError("The delivery date cannot be in the future.");
+  if (requestDate && deliveryDate && deliveryDate < requestDate) {
+    throw new InputError("The delivery date is before the request date.");
+  }
   if (!Array.isArray(raw.lines)) throw new InputError("The order lines could not be read.");
 
   const lines = raw.lines
@@ -79,7 +87,7 @@ function readOrder(raw: PurchaseOrderInput, inventory: boolean): PurchaseOrderIn
     line.qtyOrdered = wholeUnits(line.qtyOrdered, line.description);
     line.expectedCostCents = cents(line.expectedCostCents, line.description, true);
   }
-  return { supplierRef, notes: text(raw.notes, 600), expectedDate, lines };
+  return { supplierRef, notes: text(raw.notes, 600), requestDate, deliveryDate, lines };
 }
 
 /** Creates the order when `ref` is null, otherwise saves over it. */
@@ -93,23 +101,55 @@ export async function saveOrderAction(ref: string | null, raw: PurchaseOrderInpu
   });
 }
 
-export async function markOrderedAction(
-  ref: string,
-  raw: { via: OrderChannel; orderedDate: string; expectedDate: string },
-): Promise<Result> {
-  await requireModule("suppliers");
-  return guard(async () => {
-    const via = ORDER_CHANNELS.find((channel) => channel === raw.via);
-    if (!via) throw new InputError("Say how the order was placed.");
-    const orderedDate = text(raw.orderedDate, 10);
-    if (!isDateKey(orderedDate)) throw new InputError("The order date is not a date.");
-    if (orderedDate > manilaDateKey(new Date())) throw new InputError("The order date cannot be in the future.");
-    const expectedDate = text(raw.expectedDate, 10);
-    if (expectedDate && !isDateKey(expectedDate)) throw new InputError("The expected date is not a date.");
-    await markOrdered(ref, { via, orderedDate, expectedDate });
+/**
+ * Saves the order and records its delivery in one step: the parts go into
+ * Inventory and the supplier's price book through a receipt made for it, and
+ * the order ends Received. Orders are recorded once the goods have arrived,
+ * so there is no separate ordering or receiving (28 Nov 2026).
+ *
+ * A supplier receipt number already recorded comes back as `duplicateOf` for
+ * the person to confirm, as when receiving: some suppliers reuse numbers.
+ */
+export async function recordDeliveryAction(
+  ref: string | null,
+  raw: PurchaseOrderInput,
+  paperwork: DeliveryInput,
+): Promise<Result<{ ref: string; receiptRef: string }> | { ok: false; error: string; duplicateOf: string }> {
+  const business = await requireModule("suppliers");
+  const inventory = business.modules.includes("inventory");
+  try {
+    const input = readOrder(raw, inventory);
+    if (!input.deliveryDate) throw new InputError("Enter the date the parts were delivered.");
+    const unpriced = input.lines.find((line) => line.expectedCostCents <= 0);
+    if (unpriced) throw new InputError(`${unpriced.description}: enter what it cost.`);
+    // Parts going into stock must name their PO, like a stock in typed on Inventory.
+    const poNumber = cleanPoNumber(typeof paperwork?.poNumber === "string" ? paperwork.poNumber : "");
+    const poProblem = poNumberProblem(poNumber);
+    if (poProblem && (inventory || poNumber)) throw new InputError(poProblem);
+    const receiptNo = text(paperwork?.receiptNo, 40);
+    if (!paperwork?.confirmDuplicate) {
+      const duplicate = await findDuplicateReceipt(input.supplierRef, receiptNo);
+      if (duplicate) {
+        return {
+          ok: false,
+          error: `Receipt No. ${receiptNo} from this supplier is already recorded as ${duplicate}.`,
+          duplicateOf: duplicate,
+        };
+      }
+    }
+
+    const saved = ref ? (await updateOrder(ref, input), ref) : await createOrder(input);
+    const receiptRef = await recordDelivery(
+      saved,
+      { deliveryDate: input.deliveryDate, poNumber, receiptNo, notes: input.notes },
+      inventory,
+    );
     refresh();
-    return { ok: true };
-  });
+    return { ok: true, ref: saved, receiptRef };
+  } catch (error) {
+    if (error instanceof InputError) return { ok: false, error: error.message };
+    throw error;
+  }
 }
 
 export async function cancelOrderAction(ref: string): Promise<Result> {
@@ -128,84 +168,6 @@ export async function closeOrderShortAction(ref: string): Promise<Result> {
     refresh();
     return { ok: true };
   });
-}
-
-/**
- * Receives goods. A receipt number already recorded for this supplier comes
- * back as `duplicateOf` for the person to confirm, rather than as a refusal:
- * some suppliers reuse numbers.
- */
-export async function receiveGoodsAction(
-  raw: ReceiptInput,
-): Promise<Result<{ ref: string }> | { ok: false; error: string; duplicateOf: string }> {
-  const business = await requireModule("suppliers");
-  const inventory = business.modules.includes("inventory");
-  try {
-    const supplierRef = text(raw.supplierRef, 20);
-    if (!supplierRef) throw new InputError("Pick the supplier the goods came from.");
-    // Goods going into stock must name their PO, like a stock in typed on Inventory.
-    const poNumber = cleanPoNumber(typeof raw.poNumber === "string" ? raw.poNumber : "");
-    const poProblem = poNumberProblem(poNumber);
-    if (poProblem && (inventory || poNumber)) throw new InputError(poProblem);
-    const receivedDate = text(raw.receivedDate, 10);
-    if (!isDateKey(receivedDate)) throw new InputError("The date received is not a date.");
-    if (receivedDate > manilaDateKey(new Date())) throw new InputError("Goods cannot be received in the future.");
-    if (!Array.isArray(raw.lines)) throw new InputError("The receipt lines could not be read.");
-
-    const lines = raw.lines
-      .map((line) => ({
-        id: text(line?.id, 40) || newLineId(),
-        orderLineId: text(line?.orderLineId, 40) || null,
-        description: text(line?.description, 160),
-        sku: inventory ? text(line?.sku, 40) || null : null,
-        unit: text(line?.unit, 20),
-        qty: line?.qty as number,
-        unitCostCents: line?.unitCostCents as number,
-        expectedCostCents:
-          typeof line?.expectedCostCents === "number" && Number.isInteger(line.expectedCostCents)
-            ? line.expectedCostCents
-            : null,
-      }))
-      // An order line left at zero simply did not arrive this time.
-      .filter((line) => line.qty !== 0);
-    if (lines.length === 0) throw new InputError("Nothing has been entered as received.");
-    if (lines.length > MAX_ORDER_LINES) throw new InputError(`A receipt holds ${MAX_ORDER_LINES} lines at most.`);
-    for (const line of lines) {
-      if (!line.description) throw new InputError("Every line needs a description.");
-      line.qty = wholeUnits(line.qty, line.description);
-      line.unitCostCents = cents(line.unitCostCents, line.description, false);
-    }
-
-    const receiptNo = text(raw.receiptNo, 40);
-    if (!raw.confirmDuplicate) {
-      const duplicate = await findDuplicateReceipt(supplierRef, receiptNo);
-      if (duplicate) {
-        return {
-          ok: false,
-          error: `Receipt No. ${receiptNo} from this supplier is already recorded as ${duplicate}.`,
-          duplicateOf: duplicate,
-        };
-      }
-    }
-
-    const ref = await receiveGoods(
-      {
-        supplierRef,
-        purchaseOrderRef: text(raw.purchaseOrderRef, 20) || null,
-        receiptNo,
-        poNumber,
-        receivedDate,
-        notes: text(raw.notes, 600),
-        lines,
-      },
-      inventory,
-    );
-    refresh();
-    return { ok: true, ref };
-  } catch (error) {
-    if (error instanceof InputError) return { ok: false, error: error.message };
-    throw error;
-  }
 }
 
 /** Finishes posting a receipt that was interrupted. Lines already in stock are skipped. */

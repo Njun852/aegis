@@ -5,7 +5,7 @@ import { MONEY_NATURES, feeKindLabel, findDuplicates, moneyEntryProblem, moneyNa
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
 import { DuplicateError, logFinanceEvent, moneyAccounts, payments, recordAudit, toPaymentView, unconfirmed } from "./finance";
-import { assertCanPayIn, assertCanPayOut } from "./finance-accounts";
+import { assertCanPayIn, assertCanPayOut, pettyCashVoucher } from "./finance-accounts";
 import { createBill } from "./finance-bills";
 import { checkFee } from "./finance-fees";
 import { createInvoice } from "./finance-invoices";
@@ -67,7 +67,7 @@ export async function recordMoney(input: MoneyEntryInput, actor: FinanceActor): 
         category: input.category!,
         responsiblePerson: actor.name,
         remarks: description,
-        paidFrom: { accountRef: input.accountRef, paidOn: input.paidOn, fee: input.fee },
+        paidFrom: { accountRef: input.accountRef, paidOn: input.paidOn, fee: input.fee, pcvNo: input.pcvNo },
         confirmedDuplicates: input.confirmedDuplicates,
       },
       actor,
@@ -81,6 +81,8 @@ export async function recordMoney(input: MoneyEntryInput, actor: FinanceActor): 
     input.direction === "in"
       ? await assertCanPayIn(input.accountRef, input.paidOn)
       : await assertCanPayOut(input.accountRef, input.amountCents + (fee?.cents ?? 0), input.paidOn);
+  // Money out of petty cash carries its voucher; money in has none.
+  const pcvNo = input.direction === "out" ? await pettyCashVoucher(account, input.pcvNo) : undefined;
 
   const collection = await payments();
   const party = input.party.trim();
@@ -113,6 +115,7 @@ export async function recordMoney(input: MoneyEntryInput, actor: FinanceActor): 
       nature: nature.key,
       ...(party ? { party } : {}),
       ...(reference ? { reference } : {}),
+      ...(pcvNo ? { pcvNo } : {}),
       note: description,
       status: "recorded",
       createdBy: actor.name,
@@ -126,6 +129,7 @@ export async function recordMoney(input: MoneyEntryInput, actor: FinanceActor): 
     [
       `${nature.label}: ${formatMoney(input.amountCents)} ${input.direction === "in" ? "into" : "from"} ${account.name} on ${formatQuoteDay(input.paidOn)}`,
       party,
+      pcvNo,
       reference && `ref. ${reference}`,
       fee && `${feeKindLabel(fee.kind).toLowerCase()} ${formatMoney(fee.cents)}`,
       matches.length > 0 && `saved past the duplicate warning for ${matches.map((match) => match.ref).join(", ")}`,
