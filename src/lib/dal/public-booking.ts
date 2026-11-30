@@ -1,10 +1,7 @@
 import "server-only";
 
-import { randomInt } from "node:crypto";
 import { cache } from "react";
 import {
-  CODE_ALPHABET,
-  CODE_LENGTH,
   SLOT_CAPACITY,
   SLOT_MINUTES,
   formatManila,
@@ -13,6 +10,8 @@ import {
 } from "@/lib/booking-slots";
 import { phoneKey } from "@/lib/crm";
 import { vehicleLabel } from "@/lib/fleet";
+import { ensureBookingIndexes, newBookingCode } from "./booking-codes";
+import { logCustomerRequest } from "./booking-history";
 import { businessesCollection, getDb } from "./db";
 import { postEntryFor } from "./ledger";
 import { isDuplicateKey } from "./refs";
@@ -75,14 +74,6 @@ export async function readOpenDays(businessId: string, now = new Date()): Promis
   return openDays(now, docs);
 }
 
-function newCode(): string {
-  let code = "";
-  for (let index = 0; index < CODE_LENGTH; index += 1) {
-    code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
-  }
-  return code;
-}
-
 export interface RequestInput {
   name: string;
   mobile: string;
@@ -122,6 +113,7 @@ export async function createRequest(
   });
   if (inSlot >= SLOT_CAPACITY) return { ok: false, reason: "slot-full" };
 
+  await ensureBookingIndexes();
   for (let attempt = 0; attempt < 6; attempt += 1) {
     // The same max-plus-one allocation as `nextRef` in ./bookings.ts, scoped by
     // the explicit id instead of a session.
@@ -131,13 +123,14 @@ export async function createRequest(
       .limit(1)
       .toArray();
     const ref = `BK-${(latest ? Number(latest.ref.replace(/\D/g, "")) : 8240) + 1}`;
-    const code = newCode();
+    const code = newBookingCode();
     const now = new Date();
 
     try {
       await collection.insertOne({
         businessId,
         ref,
+        code,
         customer: input.name,
         company: "",
         email: "",
@@ -178,6 +171,7 @@ export async function createRequest(
       amountCents: 0,
       description: `${input.service} · ${input.name}`,
     });
+    await logCustomerRequest(businessId, ref, now);
     return { ok: true, code, ref };
   }
 

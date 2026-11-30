@@ -1,8 +1,11 @@
 import "server-only";
 
-import { CONFIRMED_STATUSES, formatDay, formatDuration, formatTimeRange } from "@/lib/bookings";
+import { CONFIRMED_STATUSES, formatDay, formatDuration, formatMoney, formatTimeRange } from "@/lib/bookings";
 import { dateKeyOf } from "@/lib/booking-calendar";
-import { syncBookingService } from "./fleet";
+import { assignMissingCodes, ensureBookingIndexes, newBookingCode } from "./booking-codes";
+import { logBookingEvent } from "./booking-history";
+import { findCustomer } from "./customers";
+import { findVehicleOption, syncBookingService } from "./fleet";
 import { postEntry, setEntryStatus } from "./ledger";
 import { tenantScope } from "./tenant";
 import { verifySession } from "./session";
@@ -35,6 +38,7 @@ async function bookings() {
 function toBooking(doc: BookingDocument): Booking {
   return {
     ref: doc.ref,
+    code: doc.code ?? doc.request?.code ?? "",
     businessId: doc.businessId,
     customer: doc.customer,
     company: doc.company,
@@ -73,11 +77,12 @@ function toBooking(doc: BookingDocument): Booking {
  * The whole book for the active business. Filtering by range, status and search
  * happens in the client so typing in the search box does not round-trip; the
  * tenant boundary is enforced here, which is the part that must not be client
- * side.
+ * side. Bookings made before codes are given theirs here, so every one listed
+ * has a code to be found by.
  */
 export async function listBookings(): Promise<Booking[]> {
   const collection = await bookings();
-  const docs = await collection.find().sort({ startsAt: 1 }).toArray();
+  const docs = await assignMissingCodes(await collection.find().sort({ startsAt: 1 }).toArray());
   return docs.map(toBooking);
 }
 
@@ -127,12 +132,14 @@ async function nextRef(): Promise<string> {
 
 export async function createBooking(input: BookingInput): Promise<Booking> {
   const collection = await bookings();
+  await ensureBookingIndexes();
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const ref = await nextRef();
     try {
       await collection.insertOne({
         ref,
+        code: newBookingCode(),
         customer: input.customer,
         company: input.company,
         email: input.email,
@@ -162,6 +169,7 @@ export async function createBooking(input: BookingInput): Promise<Booking> {
       }
 
       await syncLedger(created);
+      await logBookingEvent(ref, "created", `Booking made via ${created.channel} for ${slotLabel(created)}.`);
       return created;
     } catch (error) {
       const duplicate =
@@ -169,7 +177,7 @@ export async function createBooking(input: BookingInput): Promise<Booking> {
         error !== null &&
         (error as { code?: number }).code === 11000;
       if (!duplicate) throw error;
-      // Someone else took this ref — loop and take the next one.
+      // Someone else took this ref (or, very rarely, this code) — take the next one.
     }
   }
 
@@ -246,20 +254,42 @@ export async function totalBookingsByCustomer(): Promise<Map<string, CustomerBoo
   );
 }
 
+/** "Aug 24, 2026 · 09:00 – 09:45", how a history line names an appointment. */
+function slotLabel(booking: Booking): string {
+  return `${booking.day}, ${new Date(booking.startsAt).getFullYear()} · ${booking.time}`;
+}
+
 /**
  * Who does the work, what it is worth and how long it takes. Online requests
  * arrive unassigned at zero, so staff set these when they review one; the
- * ledger entry follows the new value.
+ * ledger entry follows the new value. `why` is added to the history line when
+ * the change came from another record, such as an approved quotation.
  */
 export async function updateBookingDetails(
   ref: string,
   details: { staff: string; valueCents: number; durationMinutes: number },
+  why?: string,
 ): Promise<void> {
   const collection = await bookings();
+  const before = await getBooking(ref);
   const result = await collection.updateOne({ ref }, { $set: details });
   if (result.matchedCount === 0) throw new Error(`Booking ${ref} is no longer on file.`);
   const updated = await getBooking(ref);
-  if (updated) await syncLedger(updated);
+  if (!updated) return;
+  await syncLedger(updated);
+
+  const changes = before
+    ? [
+        before.staff !== updated.staff && `Assigned to changed from ${before.staff} to ${updated.staff}`,
+        before.valueCents !== updated.valueCents &&
+          `Value changed from ${formatMoney(before.valueCents)} to ${formatMoney(updated.valueCents)}`,
+        before.durationMinutes !== updated.durationMinutes &&
+          `Duration changed from ${before.duration} to ${updated.duration}`,
+      ].filter(Boolean)
+    : [];
+  if (changes.length > 0) {
+    await logBookingEvent(ref, "details", `${changes.join("; ")}${why ? ` (${why})` : ""}.`);
+  }
 }
 
 /**
@@ -273,6 +303,12 @@ export async function linkBookingVehicle(ref: string, vehicleRef: string): Promi
   if (result.matchedCount === 0) throw new Error(`Booking ${ref} is no longer on file.`);
   const linked = await getBooking(ref);
   if (linked) await syncBookingService(linked);
+  const vehicle = await findVehicleOption(vehicleRef);
+  await logBookingEvent(
+    ref,
+    "vehicle",
+    `Vehicle attached: ${vehicle ? `${vehicle.plate} · ${vehicle.label}` : vehicleRef}.`,
+  );
 }
 
 /** Sets or clears which customer a booking belongs to. */
@@ -281,11 +317,22 @@ export async function linkBookingCustomer(
   customerRef: string | null,
 ): Promise<void> {
   const collection = await bookings();
+  const before = await getBooking(ref);
   const result = await collection.updateOne(
     { ref },
     customerRef ? { $set: { customerRef } } : { $unset: { customerRef: "" } },
   );
   if (result.matchedCount === 0) throw new Error(`Booking ${ref} is no longer on file.`);
+  if (before?.customerRef === customerRef) return;
+
+  const named = customerRef ?? before?.customerRef;
+  const customer = named ? await findCustomer(named) : null;
+  const label = customer ? `${customer.name} (${customer.ref})` : named;
+  await logBookingEvent(
+    ref,
+    "customer",
+    customerRef ? `Linked to customer ${label}.` : `Unlinked from customer ${label}.`,
+  );
 }
 
 export async function setBookingStatus(
@@ -293,6 +340,7 @@ export async function setBookingStatus(
   status: BookingStatus,
 ): Promise<void> {
   const collection = await bookings();
+  const before = await getBooking(ref);
   await collection.updateOne({ ref }, { $set: { status } });
 
   // Cancelling voids the sale; every other status still counts as recognised.
@@ -306,6 +354,9 @@ export async function setBookingStatus(
   // moving it off Completed takes the line away again.
   const changed = await getBooking(ref);
   if (changed) await syncBookingService(changed);
+  if (before && before.status !== status) {
+    await logBookingEvent(ref, "status", `Status changed from ${before.status} to ${status}.`);
+  }
 }
 
 export async function rescheduleBooking(
@@ -314,6 +365,7 @@ export async function rescheduleBooking(
   durationMinutes: number,
 ): Promise<void> {
   const collection = await bookings();
+  const before = await getBooking(ref);
   await collection.updateOne(
     { ref },
     { $set: { startsAt: new Date(startsAt), durationMinutes } },
@@ -325,6 +377,9 @@ export async function rescheduleBooking(
     await syncLedger(moved);
     // A completed booking's history line is dated by the booking, so it moves too.
     await syncBookingService(moved);
+    if (before && slotLabel(before) !== slotLabel(moved)) {
+      await logBookingEvent(ref, "rescheduled", `Moved from ${slotLabel(before)} to ${slotLabel(moved)}.`);
+    }
   }
 }
 
@@ -419,6 +474,13 @@ export async function setManualSource(ref: string, source: BookingSource | null)
     throw new InputError("This booking's campaign came from the Messenger chat and stays as it is.");
   }
   await collection.updateOne({ ref }, source ? { $set: { source } } : { $unset: { source: "" } });
+  if ((doc.source?.campaignId ?? null) !== (source?.campaignId ?? null)) {
+    await logBookingEvent(
+      ref,
+      "source",
+      source ? `Credited to the ad campaign ${source.campaignName}.` : "No longer credited to an ad campaign.",
+    );
+  }
 }
 
 export async function activeBusinessId(): Promise<string> {

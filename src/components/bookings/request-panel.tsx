@@ -50,7 +50,6 @@ export function RequestPanel({ booking, crmEnabled, carsEnabled, matches, pendin
       label: "Vehicle",
       value: [vehicleLabel(request.vehicle), request.vehicle.plate].filter(Boolean).join(" · ") || "—",
     },
-    { icon: "file-text", label: "Code", value: `${request.code.slice(0, 4)}-${request.code.slice(4)}` },
   ];
 
   return (

@@ -114,7 +114,13 @@ try {
   );
   await bookings.insertOne({ ...base, ref: "BK-CHECK-3" });
   await bookings.insertOne({ ...base, ref: "BK-CHECK-4" });
-  console.log("✓ a code is used once per business; bookings made in the app are not held to it");
+  await bookings.insertOne({ ...base, ref: "BK-CHECK-5", code: "BBBB3333" });
+  await assert.rejects(
+    bookings.insertOne({ ...base, ref: "BK-CHECK-6", code: "BBBB3333" }),
+    isDuplicate,
+    "two bookings at one business cannot share a code",
+  );
+  console.log("✓ a code is used once per business; bookings with no code yet are not held to it");
 
   const businesses = db.collection("businesses");
   await businesses.insertOne({ businessId, name: "Check A", onlineBooking: { enabled: false, slug } });

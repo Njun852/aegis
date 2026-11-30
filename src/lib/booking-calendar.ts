@@ -1,3 +1,4 @@
+import { isConfirmed } from "./bookings";
 import type { Booking } from "@/types";
 
 /**
@@ -104,18 +105,20 @@ export function bookingsByDay(bookings: Booking[]): Map<string, Booking[]> {
 
 /**
  * One day's bookings, counted the way the front desk asks about them.
- * "Booked" is every appointment still standing for the day, so a cancellation
- * does not count; "served" is the ones completed. The rest are still to
- * serve: waiting, confirmed or in the bay.
+ * "Booked" is every appointment still standing for the day, confirmed or not,
+ * so only a cancellation does not count. "Confirmed" is the ones staff have
+ * confirmed, and stays counted once the work starts or is done. "Served" is the
+ * ones completed; the rest are still to serve.
  */
 export interface DayTally {
   booked: number;
+  confirmed: number;
   served: number;
   toServe: number;
   cancelled: number;
 }
 
-const EMPTY_TALLY: DayTally = { booked: 0, served: 0, toServe: 0, cancelled: 0 };
+const EMPTY_TALLY: DayTally = { booked: 0, confirmed: 0, served: 0, toServe: 0, cancelled: 0 };
 
 export function dayTally(bookings: Pick<Booking, "dateKey" | "status">[], dateKey: string): DayTally {
   return tallyByDay(bookings.filter((booking) => booking.dateKey === dateKey)).get(dateKey) ?? EMPTY_TALLY;
@@ -125,10 +128,11 @@ export function dayTally(bookings: Pick<Booking, "dateKey" | "status">[], dateKe
 export function tallyByDay(bookings: Pick<Booking, "dateKey" | "status">[]): Map<string, DayTally> {
   const days = new Map<string, DayTally>();
   for (const booking of bookings) {
-    const tally = days.get(booking.dateKey) ?? { booked: 0, served: 0, toServe: 0, cancelled: 0 };
+    const tally = days.get(booking.dateKey) ?? { ...EMPTY_TALLY };
     if (booking.status === "Cancelled") tally.cancelled += 1;
     else {
       tally.booked += 1;
+      if (isConfirmed(booking.status)) tally.confirmed += 1;
       if (booking.status === "Completed") tally.served += 1;
       else tally.toServe += 1;
     }

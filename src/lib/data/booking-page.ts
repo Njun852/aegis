@@ -1,14 +1,14 @@
 /**
- * Indexes the public booking page relies on, kept in one place so
- * `scripts/seed.ts` (a fresh database) and `scripts/booking-page-check.ts` (an
- * existing one) create the same set.
+ * Indexes bookings and the public booking page rely on, kept in one place so
+ * `scripts/seed.ts` (a fresh database), `scripts/booking-page-check.ts` and the
+ * app itself (an existing one) create the same set.
  *
- * Both are unique and partial: only the documents that have the field are held
- * to it, so bookings made in the app and businesses without a page are left
+ * The unique ones are partial: only the documents that have the field are held
+ * to it, so bookings without a code yet and businesses without a page are left
  * alone.
  */
 export interface BookingPageIndex {
-  collection: "bookings" | "businesses";
+  collection: "bookings" | "bookingEvents" | "businesses";
   keys: Record<string, 1 | -1>;
   options?: { unique?: boolean; partialFilterExpression?: Record<string, unknown> };
 }
@@ -21,6 +21,14 @@ export const BOOKING_PAGE_INDEXES: BookingPageIndex[] = [
     keys: { businessId: 1, "request.code": 1 },
     options: { unique: true, partialFilterExpression: { "request.code": { $type: "string" } } },
   },
+  // Every booking's own code, however it was made.
+  {
+    collection: "bookings",
+    keys: { businessId: 1, code: 1 },
+    options: { unique: true, partialFilterExpression: { code: { $type: "string" } } },
+  },
+  // One booking's history, newest first.
+  { collection: "bookingEvents", keys: { businessId: 1, bookingRef: 1, at: -1 } },
   // The Messenger inbox and the one-request-per-chat guard look bookings up by chat.
   { collection: "bookings", keys: { businessId: 1, messengerPsid: 1 } },
   // Confirmed bookings per campaign over a reporting window, for Cost per Booking.

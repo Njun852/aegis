@@ -69,6 +69,8 @@ export interface RequestMatches {
  */
 export interface Booking {
   ref: string;
+  /** "AB7K3Q9P", shown as AB7K-3Q9P. Every booking has one; an online request's is the one its customer was given. */
+  code: string;
   businessId: string;
   customer: string;
   company: string;
@@ -134,6 +136,8 @@ export interface BookingInput {
 export interface BookingDocument {
   businessId: string;
   ref: string;
+  /** Absent on bookings made before codes, until the book is next opened. */
+  code?: string;
   customer: string;
   company: string;
   email: string;
@@ -166,6 +170,42 @@ export interface BookingDocument {
   /** Absent unless the booking was made from a Messenger chat. */
   messengerPsid?: string | null;
   createdAt: Date;
+}
+
+export type BookingEventKind =
+  | "created"
+  | "status"
+  | "rescheduled"
+  | "details"
+  | "customer"
+  | "vehicle"
+  | "source";
+
+/** One stored line of a booking's history. */
+export interface BookingEventDocument {
+  businessId: string;
+  bookingRef: string;
+  kind: BookingEventKind;
+  detail: string;
+  /** `userId` is empty for the customer on the public booking page. */
+  by: { userId: string; name: string };
+  at: Date;
+}
+
+export interface BookingEvent {
+  kind: BookingEventKind;
+  detail: string;
+  /** Empty when nobody was recorded. */
+  by: string;
+  /** "Aug 28, 2026 · 16:40" */
+  at: string;
+}
+
+export interface BookingHistory {
+  /** Newest first. */
+  events: BookingEvent[];
+  /** False for a booking made before history was kept: earlier changes are not in it. */
+  complete: boolean;
 }
 
 export interface BookingStatusStyle {

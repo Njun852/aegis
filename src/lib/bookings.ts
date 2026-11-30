@@ -1,5 +1,5 @@
 import { BOOKING_STATUS_STYLES } from "@/lib/data/bookings";
-import { formatDay } from "./format";
+import { normaliseCode } from "./booking-slots";
 import type {
   Booking,
   BookingRange,
@@ -81,6 +81,20 @@ export function rangeBounds(
   return { from: start, to: addDays(start, 7) };
 }
 
+/** Below this, a term is as likely a name or a service as the start of a code. */
+const CODE_TERM_LENGTH = 4;
+
+/**
+ * Whether what was typed names this booking by its code ("AB7K-3Q9P", with or
+ * without the dash, or its first half) or its ref ("BK-8241" or "8241").
+ */
+export function matchesCode(booking: Pick<Booking, "code" | "ref">, search: string): boolean {
+  const term = normaliseCode(search);
+  if (term.length < CODE_TERM_LENGTH) return false;
+  const ref = normaliseCode(booking.ref);
+  return booking.code.startsWith(term) || ref === term || ref.replace(/\D/g, "") === term;
+}
+
 export interface BookingFilter {
   range: BookingRange;
   today: Date;
@@ -88,6 +102,11 @@ export interface BookingFilter {
   search?: string;
 }
 
+/**
+ * Bookings in the window and status that match the search. One named by its
+ * code or ref is always found, whatever its date or status: someone reading out
+ * a code should not have to know which window the booking falls in.
+ */
 export function filterBookings(
   bookings: Booking[],
   { range, today, status = "All", search = "" }: BookingFilter,
@@ -96,6 +115,7 @@ export function filterBookings(
   const term = search.trim().toLowerCase();
 
   return bookings.filter((booking) => {
+    if (matchesCode(booking, term)) return true;
     if (bounds) {
       const startsAt = new Date(booking.startsAt);
       if (startsAt < bounds.from || startsAt >= bounds.to) return false;
@@ -136,26 +156,3 @@ export function recognisedRevenueCents(bookings: Booking[]) {
     .reduce((total, booking) => total + booking.valueCents, 0);
 }
 
-/** The drawer's activity trail. Derived, not stored, until there is an audit log. */
-export function bookingTimeline(booking: Booking) {
-  const created = new Date(booking.startsAt);
-  created.setDate(created.getDate() - 6);
-
-  return [
-    {
-      label: "Booking requested",
-      meta: `${formatDay(created)} · ${booking.channel}`,
-      dot: "var(--accent-primary)",
-    },
-    {
-      label: "Confirmation email sent",
-      meta: `${formatDay(created)} · automated`,
-      dot: "var(--status-positive)",
-    },
-    {
-      label: "Reminder scheduled",
-      meta: "24 hrs before start · SMS + email",
-      dot: "var(--gray-300)",
-    },
-  ];
-}

@@ -23,7 +23,7 @@ const CHIPS_PER_DAY = 3;
 export interface BookingsCalendarProps {
   /** Already narrowed by the status filter and search; every date. */
   bookings: Booking[];
-  /** Every booking, unfiltered, so a day's booked and served counts never depend on the filter. */
+  /** Every booking, unfiltered, so a day's counts never depend on the filter. */
   allBookings: Booking[];
   month: CalendarMonth;
   onMonthChange: (month: CalendarMonth) => void;
@@ -35,6 +35,8 @@ export interface BookingsCalendarProps {
   openRef: string | null;
   onOpen: (ref: string) => void;
   onNewBooking: (dateKey: string) => void;
+  /** Lists the bookings behind a day's "confirmed / booked" count. */
+  onShowDay: (dateKey: string) => void;
 }
 
 /**
@@ -53,12 +55,13 @@ export function BookingsCalendar({
   openRef,
   onOpen,
   onNewBooking,
+  onShowDay,
 }: BookingsCalendarProps) {
   const weeks = useMemo(() => monthGrid(month), [month]);
   const byDay = useMemo(() => bookingsByDay(bookings), [bookings]);
   const agenda = byDay.get(selectedDay) ?? [];
   const tallies = useMemo(() => tallyByDay(allBookings), [allBookings]);
-  const selectedTally = tallies.get(selectedDay) ?? { booked: 0, served: 0, toServe: 0, cancelled: 0 };
+  const selectedTally = tallies.get(selectedDay) ?? { booked: 0, confirmed: 0, served: 0, toServe: 0, cancelled: 0 };
 
   return (
     <div className="grid gap-3 wide:grid-cols-[minmax(0,1fr)_300px]">
@@ -206,22 +209,36 @@ export function BookingsCalendar({
                     )}
 
                     {(tallies.get(day.dateKey)?.booked ?? 0) > 0 && (
-                      <span
-                        title={`${tallies.get(day.dateKey)!.served} served of ${tallies.get(day.dateKey)!.booked} booked`}
+                      <button
+                        type="button"
+                        title={`${tallies.get(day.dateKey)!.confirmed} confirmed of ${tallies.get(day.dateKey)!.booked} booked. Show them.`}
+                        // The cell behind it only selects the day, by click or by key.
+                        onKeyDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onSelectDay(day.dateKey);
+                          onShowDay(day.dateKey);
+                        }}
+                        className="hover:underline"
                         style={{
                           marginTop: "auto",
+                          alignSelf: "flex-start",
                           padding: "0 4px",
+                          border: "none",
+                          background: "none",
+                          cursor: "pointer",
+                          fontFamily: "inherit",
                           fontSize: "10px",
                           fontWeight: 600,
                           fontVariantNumeric: "tabular-nums",
                           color:
-                            tallies.get(day.dateKey)!.served === tallies.get(day.dateKey)!.booked
+                            tallies.get(day.dateKey)!.confirmed === tallies.get(day.dateKey)!.booked
                               ? "var(--status-positive)"
                               : "var(--text-muted)",
                         }}
                       >
-                        {tallies.get(day.dateKey)!.served}/{tallies.get(day.dateKey)!.booked} served
-                      </span>
+                        {tallies.get(day.dateKey)!.confirmed}/{tallies.get(day.dateKey)!.booked} confirmed
+                      </button>
                     )}
                   </div>
                 );

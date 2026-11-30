@@ -8,6 +8,7 @@ import {
   filterBookings,
   formatMoney,
   getStatusStyle,
+  matchesCode,
   recognisedRevenueCents,
 } from "@/lib/bookings";
 import {
@@ -16,16 +17,19 @@ import {
   DEFAULT_BOOKING_RANGE,
 } from "@/lib/data/bookings";
 import { useToast } from "@/components/layout/toast-provider";
+import { formatCode } from "@/lib/booking-slots";
 import { dayTally, monthOfKey, monthPrefix } from "@/lib/booking-calendar";
 import type { CalendarMonth } from "@/lib/booking-calendar";
 import { activateOnKey } from "@/lib/interaction";
 import { BookingDrawer } from "./booking-drawer";
 import { BookingsCalendar } from "./bookings-calendar";
+import { DayBookingsModal } from "./day-bookings-modal";
 import { NewBookingModal } from "./new-booking-modal";
 import type { BookingJob } from "@/lib/job-orders";
 import type {
   AdCampaignOption,
   Booking,
+  BookingHistory,
   BookingQuoteLink,
   BookingRange,
   BookingStatusFilter,
@@ -64,6 +68,8 @@ export interface BookingsWorkspaceProps {
   quoteLinks: Record<string, BookingQuoteLink[]> | null;
   /** Job orders by booking ref. A booking with an open one has its work moved on there. */
   jobLinks: Record<string, BookingJob[]>;
+  /** What happened to each booking, by ref. */
+  histories: Record<string, BookingHistory>;
 }
 
 type BookingsView = "List" | "Calendar";
@@ -82,6 +88,7 @@ export function BookingsWorkspace({
   initialOpenRef,
   quoteLinks,
   jobLinks,
+  histories,
 }: BookingsWorkspaceProps) {
   const router = useRouter();
   const toast = useToast();
@@ -95,6 +102,8 @@ export function BookingsWorkspace({
   const [view, setView] = useState<BookingsView>("List");
   const [month, setMonth] = useState<CalendarMonth>(() => monthOfKey(todayKey));
   const [selectedDay, setSelectedDay] = useState(todayKey);
+  // The day whose "confirmed / booked" count is opened into its bookings.
+  const [listedDay, setListedDay] = useState<string | null>(null);
 
   const today = useMemo(() => new Date(todayIso), [todayIso]);
   const calendar = view === "Calendar";
@@ -131,15 +140,38 @@ export function BookingsWorkspace({
   // not change because a status chip is selected.
   const todayCount = dayTally(bookings, todayKey);
 
-  const stats = [
+  // A booking found by its code may be outside the dates and status chosen.
+  const foundOutside = visible.some(
+    (booking) => !inWindow.includes(booking) || (status !== "All" && booking.status !== status),
+  );
+
+  const changeSearch = (value: string) => {
+    setSearch(value);
+    // The calendar shows one month, so a booking named by its code brings its own.
+    const named = bookings.filter((booking) => matchesCode(booking, value));
+    if (calendar && named.length === 1) {
+      setMonth(monthOfKey(named[0].dateKey));
+      setSelectedDay(named[0].dateKey);
+    }
+  };
+
+  const stats: {
+    label: string;
+    value: string;
+    icon: string;
+    bg: string;
+    fg: string;
+    onOpen?: () => void;
+  }[] = [
     {
-      label: `Booked today · ${todayCount.served} served`,
+      label: `Confirmed today · ${todayCount.booked} booked`,
       // By the server's calendar day, so the tile and the calendar's "today"
       // cell can never disagree.
-      value: `${todayCount.served} / ${todayCount.booked}`,
+      value: `${todayCount.confirmed} / ${todayCount.booked}`,
       icon: "calendar",
       bg: "var(--accent-soft)",
       fg: "var(--accent-primary)",
+      onOpen: () => setListedDay(todayKey),
     },
     {
       label: "Awaiting confirmation",
@@ -186,9 +218,9 @@ export function BookingsWorkspace({
             </div>
           <div className="flex items-center gap-2.5">
             <SearchInput
-              placeholder="Search customer, service, ref..."
+              placeholder="Search code, customer, service..."
               value={search}
-              onChange={setSearch}
+              onChange={changeSearch}
               width={250}
             />
             <div
@@ -248,7 +280,15 @@ export function BookingsWorkspace({
           {stats.map((stat) => (
             <div
               key={stat.label}
+              {...(stat.onOpen && {
+                role: "button",
+                tabIndex: 0,
+                "aria-label": `${stat.value}, ${stat.label}. Show these bookings`,
+                onClick: stat.onOpen,
+                onKeyDown: activateOnKey(stat.onOpen),
+              })}
               style={{
+                cursor: stat.onOpen ? "pointer" : undefined,
                 background: "var(--surface-card)",
                 border: "1px solid var(--border-default)",
                 borderRadius: "var(--radius-md)",
@@ -306,6 +346,11 @@ export function BookingsWorkspace({
                   {stat.label}
                 </span>
               </span>
+              {stat.onOpen && (
+                <span style={{ marginLeft: "auto", display: "inline-flex", color: "var(--text-muted)" }}>
+                  <Icon name="chevron-right" size={15} />
+                </span>
+              )}
             </div>
           ))}
         </div>
@@ -376,7 +421,9 @@ export function BookingsWorkspace({
             })}
             <span className="ml-auto flex items-center gap-2.5">
               <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-                {visible.length} of {inWindow.length} shown
+                {foundOutside
+                  ? `${visible.length} found, codes matched on any date`
+                  : `${visible.length} of ${inWindow.length} shown`}
               </span>
               {/* The calendar has its own month controls; a range would fight them. */}
               {!calendar && (
@@ -403,6 +450,7 @@ export function BookingsWorkspace({
               openRef={openRef}
               onOpen={setOpenRef}
               onNewBooking={setComposing}
+              onShowDay={setListedDay}
             />
           )}
 
@@ -475,7 +523,7 @@ export function BookingsWorkspace({
                           textOverflow: "ellipsis",
                         }}
                       >
-                        {booking.ref}
+                        {formatCode(booking.code)} · {booking.ref}
                         {booking.request && (
                           <span
                             style={{
@@ -616,6 +664,20 @@ export function BookingsWorkspace({
         </section>
       </div>
 
+      {listedDay && (
+        <DayBookingsModal
+          dateKey={listedDay}
+          today={listedDay === todayKey}
+          bookings={bookings.filter((booking) => booking.dateKey === listedDay)}
+          histories={histories}
+          onOpen={(ref) => {
+            setListedDay(null);
+            setOpenRef(ref);
+          }}
+          onClose={() => setListedDay(null)}
+        />
+      )}
+
       {selected && (
         <BookingDrawer
           key={selected.ref}
@@ -627,6 +689,7 @@ export function BookingsWorkspace({
           campaigns={campaigns}
           quotes={quoteLinks ? (quoteLinks[selected.ref] ?? []) : null}
           jobs={jobLinks[selected.ref] ?? []}
+          history={histories[selected.ref] ?? null}
           onClose={() => setOpenRef(null)}
         />
       )}

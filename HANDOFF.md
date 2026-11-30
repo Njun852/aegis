@@ -339,6 +339,24 @@ booking next to its `day` and `time` strings (`dateKeyOf`,
 server render and the browser agree whatever timezone either is in.
 Check: `npm run calendar:check`.
 
+## Bookings: codes, history and the day's list
+
+- **Code:** every booking has one (`AB7K-3Q9P`), not only online requests.
+  Bookings made before this are given theirs the first time the book is opened
+  (`src/lib/dal/booking-codes.ts`); an online request keeps the code its
+  customer already has. The public status page still answers online requests only.
+- **Search** finds a booking by its code (dash optional, four characters or
+  more) or its ref on any date and in any status.
+- **History:** each change to a booking (made, status, moved, details, customer,
+  vehicle, ad source) is written to `bookingEvents` with who and when, and shown
+  in the booking drawer. It replaces the old Activity list, which was made up.
+  Older bookings show only the date they were made, and say so.
+- **Confirmed / booked** (the "0 / 7" tile, and each day's count in the
+  calendar): confirmed appointments, in progress and completed included, over
+  all of the day's appointments, pending ones included. Cancelled ones are in
+  neither. It opens that day's bookings, each with its history.
+- **Check:** `npm run calendar:check` (search), `npm run booking:check` (indexes).
+
 ## Text Blast: automatic service reminders by SMS
 
 A new optional module (`sms`, "Text Blast", `/text-blast`), outside the frozen

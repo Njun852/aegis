@@ -361,11 +361,15 @@ async function followQuotation(ref: string, jobOrderRef: string, business: Await
   if (quote.bookingRef && business.modules.includes("bookings")) {
     const booking = await getBooking(quote.bookingRef);
     if (booking && booking.status !== "Cancelled" && booking.valueCents !== quote.response.approvedTotalCents) {
-      await updateBookingDetails(quote.bookingRef, {
-        staff: booking.staff,
-        durationMinutes: booking.durationMinutes,
-        valueCents: quote.response.approvedTotalCents,
-      });
+      await updateBookingDetails(
+        quote.bookingRef,
+        {
+          staff: booking.staff,
+          durationMinutes: booking.durationMinutes,
+          valueCents: quote.response.approvedTotalCents,
+        },
+        `approved on ${quote.ref}`,
+      );
       bookingNote = `Booking ${quote.bookingRef} value now ${formatPeso(quote.response.approvedTotalCents)}.`;
       await logJobEvent(jobOrderRef, "quotation-changed", bookingNote);
       revalidatePath("/bookings");
@@ -621,11 +625,15 @@ export async function convertToJobOrderAction(
       } else if (booking.valueCents === approvedTotal) {
         bookingNote = `Booking ${bookingRef} already had the approved value.`;
       } else {
-        await updateBookingDetails(bookingRef, {
-          staff: booking.staff,
-          durationMinutes: booking.durationMinutes,
-          valueCents: approvedTotal,
-        });
+        await updateBookingDetails(
+          bookingRef,
+          {
+            staff: booking.staff,
+            durationMinutes: booking.durationMinutes,
+            valueCents: approvedTotal,
+          },
+          `approved on ${ref}`,
+        );
         bookingNote = `Booking ${bookingRef} value set from ${formatPeso(booking.valueCents)} to the approved ${formatPeso(approvedTotal)}.`;
         revalidatePath("/bookings");
         revalidatePath("/dashboard");

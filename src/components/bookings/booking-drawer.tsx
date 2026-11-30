@@ -12,17 +12,20 @@ import {
 } from "@/app/actions/bookings";
 import { Badge, Avatar, Button, Icon, IconButton, Select } from "@/components/ui";
 import { useToast } from "@/components/layout/toast-provider";
-import { bookingTimeline, formatMoney, getStatusStyle } from "@/lib/bookings";
+import { formatCode } from "@/lib/booking-slots";
+import { formatMoney, getStatusStyle } from "@/lib/bookings";
 import { activeJobs, bookingMoveRefusal, type BookingJob } from "@/lib/job-orders";
 import type {
   AdCampaignOption,
   Booking,
+  BookingHistory,
   BookingQuoteLink,
   BookingStatus,
   Customer,
   RequestMatches,
   VehicleOption,
 } from "@/types";
+import { BookingHistoryList } from "./booking-history-list";
 import { RequestPanel } from "./request-panel";
 
 const NOT_LINKED = "Not linked";
@@ -55,6 +58,7 @@ export interface BookingDrawerProps {
   quotes: BookingQuoteLink[] | null;
   /** Job orders made for this booking. While one is open, the work is moved on there. */
   jobs: BookingJob[];
+  history: BookingHistory | null;
   onClose: () => void;
 }
 
@@ -68,6 +72,7 @@ export function BookingDrawer({
   campaigns,
   quotes,
   jobs,
+  history,
   onClose,
 }: BookingDrawerProps) {
   const router = useRouter();
@@ -214,6 +219,15 @@ export function BookingDrawer({
   const workJob = openJobs.find((job) => job.status !== "Completed") ?? openJobs[0];
 
   const fields = [
+    {
+      icon: "file-text",
+      label: "Booking code",
+      value: (
+        <span style={{ fontFamily: "var(--font-mono)", fontWeight: 600, letterSpacing: ".04em" }}>
+          {formatCode(booking.code)}
+        </span>
+      ) as React.ReactNode,
+    },
     { icon: "briefcase", label: "Company", value: booking.company },
     {
       icon: "sparkles",
@@ -504,42 +518,8 @@ export function BookingDrawer({
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-            <SectionLabel>Activity</SectionLabel>
-            {bookingTimeline(booking).map((entry) => (
-              <div
-                key={entry.label}
-                style={{ display: "flex", alignItems: "flex-start", gap: "10px" }}
-              >
-                <span
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: "var(--radius-pill)",
-                    background: entry.dot,
-                    marginTop: 5,
-                    flex: "0 0 auto",
-                  }}
-                />
-                <span
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    display: "flex",
-                    flexDirection: "column",
-                    lineHeight: 1.3,
-                  }}
-                >
-                  <span style={{ fontSize: "12px", fontWeight: 600 }}>
-                    {entry.label}
-                  </span>
-                  <span
-                    style={{ fontSize: "11px", color: "var(--text-muted)" }}
-                  >
-                    {entry.meta}
-                  </span>
-                </span>
-              </div>
-            ))}
+            <SectionLabel>Booking history</SectionLabel>
+            <BookingHistoryList history={history} />
           </div>
         </div>
 

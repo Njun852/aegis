@@ -3,6 +3,7 @@ import { BookingsWorkspace } from "@/components/bookings/bookings-workspace";
 import { ModulePage } from "@/components/modules/module-page";
 import { readActiveMetaAdsStatus } from "@/lib/dal/ad-account";
 import { listMetaCampaignOptions } from "@/lib/dal/ads";
+import { listBookingHistories } from "@/lib/dal/booking-history";
 import { listBookings } from "@/lib/dal/bookings";
 import { listConversations } from "@/lib/dal/messenger";
 import { getActiveBusiness } from "@/lib/dal/businesses";
@@ -74,10 +75,13 @@ export default async function BookingsPage(props: PageProps<"/bookings">) {
 
   const opened = (await props.searchParams).booking;
   const today = new Date();
-  const requestMatches = await matchRequests(bookings, {
-    crm: business.modules.includes("crm"),
-    fleet: business.modules.includes("crm"),
-  });
+  const [requestMatches, histories] = await Promise.all([
+    matchRequests(bookings, {
+      crm: business.modules.includes("crm"),
+      fleet: business.modules.includes("crm"),
+    }),
+    listBookingHistories(bookings),
+  ]);
 
   return (
     <BookingsWorkspace
@@ -93,6 +97,7 @@ export default async function BookingsPage(props: PageProps<"/bookings">) {
       initialOpenRef={typeof opened === "string" ? opened : null}
       quoteLinks={quoteLinks}
       jobLinks={jobLinks}
+      histories={histories}
     />
   );
 }

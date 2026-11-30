@@ -24,6 +24,7 @@ import {
   shiftMonth,
   startTime,
 } from "@/lib/booking-calendar";
+import { filterBookings, matchesCode } from "@/lib/bookings";
 import type { Booking } from "@/types";
 
 // October 2026 starts on a Thursday and has 31 days: five rows.
@@ -88,8 +89,33 @@ const sept3 = [
   day("2026-09-03", "Cancelled"),
   day("2026-09-04", "Completed"),
 ];
-assert.deepEqual(dayTally(sept3, "2026-09-03"), { booked: 5, served: 2, toServe: 3, cancelled: 1 }, "a cancellation is not a booking; served means completed");
-assert.deepEqual(dayTally(sept3, "2026-09-05"), { booked: 0, served: 0, toServe: 0, cancelled: 0 });
+assert.deepEqual(dayTally(sept3, "2026-09-03"), { booked: 5, confirmed: 4, served: 2, toServe: 3, cancelled: 1 }, "a pending one is booked but not confirmed; a cancellation is neither; work started or done stays confirmed");
+assert.deepEqual(dayTally(sept3, "2026-09-05"), { booked: 0, confirmed: 0, served: 0, toServe: 0, cancelled: 0 });
 assert.equal(tallyByDay(sept3).get("2026-09-04")?.served, 1, "each day counts only its own bookings");
 
 console.log("✓ booked and served per day");
+
+// ---- Finding a booking by its code ------------------------------------------------
+
+const coded = (ref: string, code: string, startsAt: string, status: Booking["status"], customer: string) =>
+  ({ ref, code, startsAt, status, customer, service: "", company: "", staff: "" }) as Booking;
+const book = [
+  coded("BK-8241", "AB7K3Q9P", "2026-01-05T01:00:00.000Z", "Cancelled", "Juan"),
+  coded("BK-8242", "CD8L4R2T", "2026-10-02T01:00:00.000Z", "Confirmed", "Maria"),
+];
+for (const typed of ["AB7K-3Q9P", "ab7k3q9p", " ab7k ", "BK-8241", "bk8241", "8241"]) {
+  assert.ok(matchesCode(book[0], typed), `"${typed}" names the booking`);
+  assert.ok(!matchesCode(book[1], typed), `"${typed}" names only that booking`);
+}
+assert.ok(!matchesCode(book[0], "AB7"), "three characters are too few to be a code");
+assert.ok(!matchesCode(book[0], ""), "an empty search names nothing");
+
+const found = (search: string) =>
+  filterBookings(book, { range: "Next 30 days", today: new Date("2026-10-01T04:00:00Z"), status: "Confirmed", search }).map(
+    (entry) => entry.ref,
+  );
+assert.deepEqual(found("AB7K-3Q9P"), ["BK-8241"], "a code is found whatever its date and status");
+assert.deepEqual(found("juan"), [], "a name still follows the dates and status chosen");
+assert.deepEqual(found("maria"), ["BK-8242"]);
+
+console.log("✓ bookings found by code or ref, on any date");
