@@ -132,6 +132,7 @@ export function vehicleLabel(record: Pick<CostingRecord, "use" | "plate" | "make
 }
 
 export type UseFilter = "all" | PurchaseUse | "no-dr";
+export const USE_FILTERS: UseFilter[] = ["all", "job", "stock", "shop", "no-dr"];
 
 /** A part bought for a job whose DR No. is not written yet. */
 export function waitsForDr(record: Pick<CostingRecord, "use" | "drNos">): boolean {

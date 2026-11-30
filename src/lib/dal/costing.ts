@@ -1,6 +1,7 @@
 import "server-only";
 
 import { isMonthKey, jobCostingRows, jobCostingTotals, matchJobLine, purposeOf, recordsOfJob, tidyPurpose } from "@/lib/costing";
+import { isPurchase, type SheetLayout } from "@/lib/costing-sheets";
 import { lineTotal, netCost, readDiscount } from "@/lib/purchasing";
 import { formatQuoteDay, manilaDateKey, newLineId } from "@/lib/quotations";
 import { chargeTo, logJobEvent, toJobChoice } from "./job-orders";
@@ -10,15 +11,22 @@ import { InputError } from "./refs";
 import { createSupplier, findSupplierByName } from "./suppliers";
 import { tenantScope } from "./tenant";
 import type {
+  BookingDocument,
   CostingData,
   CostingRecord,
+  CostingSheet,
+  DateKey,
+  InventoryItemDocument,
   JobCosting,
   JobOrderDocument,
   JobPurchaseInput,
   PurchasePurpose,
   ReceiptDocument,
   StockBatchDocument,
+  StockMoveDocument,
+  StockSheetRow,
   SupplierDocument,
+  VehicleDocument,
 } from "@/types";
 
 /**
@@ -31,6 +39,8 @@ const receipts = () => tenantScope<ReceiptDocument>("receipts");
 const jobOrders = () => tenantScope<JobOrderDocument>("jobOrders");
 const suppliers = () => tenantScope<SupplierDocument>("suppliers");
 const batches = () => tenantScope<StockBatchDocument>("stockBatches");
+const moves = () => tenantScope<StockMoveDocument>("stockMoves");
+const items = () => tenantScope<InventoryItemDocument>("inventoryItems");
 
 function toRecords(
   docs: ReceiptDocument[],
@@ -73,12 +83,12 @@ function toRecords(
   );
 }
 
-/** The month's purchases in the old sheet's order: newest day first, each receipt's lines together. */
-async function loadRecords(month: string): Promise<{ records: CostingRecord[]; jobs: Map<string, JobOrderDocument> }> {
+/** Purchases over a range of days in the old sheet's order: newest day first, each receipt's lines together. */
+async function loadRecords(from: DateKey, to: DateKey): Promise<{ records: CostingRecord[]; jobs: Map<string, JobOrderDocument> }> {
   const [receiptCollection, supplierCollection, jobCollection] = await Promise.all([receipts(), suppliers(), jobOrders()]);
   const [docs, supplierDocs] = await Promise.all([
     receiptCollection
-      .find({ receivedDate: { $gte: `${month}-01`, $lte: `${month}-31` } })
+      .find({ receivedDate: { $gte: from, $lte: to } })
       .sort({ receivedDate: -1, createdAt: -1 })
       .toArray(),
     supplierCollection.find({}).project<{ ref: string; name: string }>({ ref: 1, name: 1 }).toArray(),
@@ -107,11 +117,18 @@ async function listMonths(now: Date): Promise<string[]> {
   return [...new Set([manilaDateKey(now).slice(0, 7), ...months])].sort().reverse();
 }
 
-/** Midnight in Manila on the first of the month, and of the next. */
-function monthBounds(month: string): { from: Date; to: Date } {
+/** From midnight in Manila on the first day to midnight after the last. */
+function dayBounds(from: DateKey, to: DateKey): { $gte: Date; $lt: Date } {
+  return {
+    $gte: new Date(`${from}T00:00:00+08:00`),
+    $lt: new Date(new Date(`${to}T00:00:00+08:00`).getTime() + 86_400_000),
+  };
+}
+
+/** A month's first and last day. */
+function monthDays(month: string): { from: DateKey; to: DateKey } {
   const [year, number] = month.split("-").map(Number);
-  const next = number === 12 ? `${year + 1}-01` : `${year}-${String(number + 1).padStart(2, "0")}`;
-  return { from: new Date(`${month}-01T00:00:00+08:00`), to: new Date(`${next}-01T00:00:00+08:00`) };
+  return { from: `${month}-01`, to: new Date(Date.UTC(year, number, 0)).toISOString().slice(0, 10) };
 }
 
 /**
@@ -120,12 +137,17 @@ function monthBounds(month: string): { from: Date; to: Date } {
  */
 export async function loadCosting(wanted: string | null, now = new Date()): Promise<CostingData> {
   const month = wanted && isMonthKey(wanted) ? wanted : manilaDateKey(now).slice(0, 7);
-  const { from, to } = monthBounds(month);
+  const { from, to } = monthDays(month);
+  const [{ records, jobs }, months] = await Promise.all([loadParts(from, to), listMonths(now)]);
+  return { month, months: months.includes(month) ? months : [...months, month].sort().reverse(), records, jobs };
+}
+
+/** Every part bought, or on a job order made, over a range of days, and those jobs. */
+async function loadParts(from: DateKey, to: DateKey): Promise<{ records: CostingRecord[]; jobs: JobCosting[] }> {
   const jobCollection = await jobOrders();
-  const [{ records: bought, jobs: boughtFor }, months, made] = await Promise.all([
-    loadRecords(month),
-    listMonths(now),
-    jobCollection.find({ createdAt: { $gte: from, $lt: to } }).toArray(),
+  const [{ records: bought, jobs: boughtFor }, made] = await Promise.all([
+    loadRecords(from, to),
+    jobCollection.find({ createdAt: dayBounds(from, to) }).toArray(),
   ]);
 
   const docs = new Map([...boughtFor, ...made.map((doc) => [doc.ref, doc] as const)]);
@@ -133,10 +155,72 @@ export async function loadCosting(wanted: string | null, now = new Date()): Prom
     // A job of labor alone has no parts to check, and a cancelled one only matters if something was bought for it.
     .filter((job) => job.rows.length > 0 && (!job.cancelled || job.rows.some((row) => row.purchases.length > 0)));
 
-  // A job's parts with no invoice of their own sit in the month it was made; its purchases in the month of each.
-  const open = jobs.filter((job) => job.madeOn.startsWith(month)).flatMap(recordsOfJob);
-  const records = [...open, ...bought].sort((a, b) => b.date.localeCompare(a.date));
-  return { month, months: months.includes(month) ? months : [...months, month].sort().reverse(), records, jobs };
+  // A job's parts with no invoice of their own sit on the day it was made; its purchases on the day of each.
+  const open = jobs.filter((job) => job.madeOn >= from && job.madeOn <= to).flatMap(recordsOfJob);
+  return { records: [...open, ...bought].sort((a, b) => b.date.localeCompare(a.date)), jobs };
+}
+
+/**
+ * One of the shop's two sheets over a range of days, for the screen and the
+ * exports alike. Only the sheet asked for is read.
+ */
+export async function loadCostingSheet(layout: SheetLayout, from: DateKey, to: DateKey): Promise<CostingSheet> {
+  if (layout === "inventory") return { layout, from, to, stock: await loadStockRows(from, to), purchases: [] };
+  const { records } = await loadParts(from, to);
+  return { layout, from, to, stock: [], purchases: records.filter(isPurchase) };
+}
+
+/**
+ * Stock in and out in the order it happened, as the paper sheet is filled.
+ * The plate comes from the job order the movement names, or the car of the
+ * booking typed on it; the in-charge from the job order's technician. What is
+ * recorded nowhere stays blank.
+ */
+async function loadStockRows(from: DateKey, to: DateKey): Promise<StockSheetRow[]> {
+  const [moveCollection, itemCollection, jobCollection] = await Promise.all([moves(), items(), jobOrders()]);
+  const docs = await moveCollection.find({ occurredAt: dayBounds(from, to) }).sort({ occurredAt: 1, createdAt: 1 }).toArray();
+  if (docs.length === 0) return [];
+  // Typed by hand on a movement for a booking, so its case and spaces are not relied on.
+  const named = (doc: StockMoveDocument) => doc.documentRef.trim().toUpperCase();
+  const refs = [...new Set(docs.map(named).filter(Boolean))];
+  const [itemDocs, jobDocs, plates] = await Promise.all([
+    itemCollection.find({ sku: { $in: [...new Set(docs.map((doc) => doc.sku))] } }).toArray(),
+    jobCollection.find({ ref: { $in: refs } }).toArray(),
+    platesOfBookings(refs.filter((ref) => ref.startsWith("BK-"))),
+  ]);
+  const itemBySku = new Map(itemDocs.map((doc) => [doc.sku, doc]));
+  const jobByRef = new Map(jobDocs.map((doc) => [doc.ref, doc]));
+
+  return docs.map((doc) => {
+    const item = itemBySku.get(doc.sku);
+    const job = jobByRef.get(named(doc));
+    const billedTo = doc.reason === "Picked for booking" ? doc.party.trim() : "";
+    return {
+      ref: doc.ref,
+      kind: doc.kind,
+      date: manilaDateKey(doc.occurredAt),
+      part: item?.name ?? doc.sku,
+      qty: doc.quantity,
+      unit: item?.unit ?? "",
+      chargeTo: (job ? job.vehicle.plate.trim() || chargeTo(job.billTo) : "") || plates.get(named(doc)) || billedTo,
+      inCharge: job?.technician.trim() ?? "",
+      documentRef: doc.documentRef.trim(),
+    };
+  });
+}
+
+/** The plate of the car each booking is for, by booking. */
+async function platesOfBookings(refs: string[]): Promise<Map<string, string>> {
+  if (refs.length === 0) return new Map();
+  const [bookingCollection, vehicleCollection] = await Promise.all([
+    tenantScope<BookingDocument>("bookings"),
+    tenantScope<VehicleDocument>("vehicles"),
+  ]);
+  const bookings = await bookingCollection.find({ ref: { $in: refs } }).toArray();
+  const vehicleRefs = bookings.map((booking) => booking.vehicleRef ?? "").filter(Boolean);
+  const vehicles = await vehicleCollection.find({ ref: { $in: vehicleRefs } }).toArray();
+  const plateByRef = new Map(vehicles.map((vehicle) => [vehicle.ref, vehicle.plate]));
+  return new Map(bookings.map((booking) => [booking.ref, plateByRef.get(booking.vehicleRef ?? "") ?? ""]));
 }
 
 /** Job orders as Costing shows them: every part with what was bought or taken from stock for it. */

@@ -2,9 +2,11 @@ import { redirect } from "next/navigation";
 import { CostingWorkspace, type CostingTab } from "@/components/costing/costing-workspace";
 import { ModulePage } from "@/components/modules/module-page";
 import { getActiveBusiness } from "@/lib/dal/businesses";
-import { loadCosting, monthOfJob } from "@/lib/dal/costing";
+import { loadCosting, loadCostingSheet, monthOfJob } from "@/lib/dal/costing";
+import { SHEET_LAYOUTS, rangeProblem } from "@/lib/costing-sheets";
+import { manilaDateKey } from "@/lib/quotations";
 
-const TABS: CostingTab[] = ["jobs", "records"];
+const TABS: CostingTab[] = ["jobs", "records", "sheets"];
 
 export default async function CostingPage(props: PageProps<"/costing">) {
   const business = await getActiveBusiness();
@@ -19,12 +21,19 @@ export default async function CostingPage(props: PageProps<"/costing">) {
   // From a job order: its month, showing only it.
   const job = typeof params.job === "string" ? params.job.slice(0, 20) : null;
   const month = (job ? await monthOfJob(job) : null) ?? (typeof params.month === "string" ? params.month : null);
-  const data = await loadCosting(month);
+  // The sheets' days: this month until others are chosen.
+  const today = manilaDateKey(new Date());
+  const days = { from: String(params.from ?? ""), to: String(params.to ?? "") };
+  const { from, to } = rangeProblem(days.from, days.to) ? { from: `${today.slice(0, 7)}-01`, to: today } : days;
+  const layout = SHEET_LAYOUTS.find((entry) => entry.id === params.layout)?.id ?? "purchases";
+  const [data, sheet] = await Promise.all([loadCosting(month), tab === "sheets" ? loadCostingSheet(layout, from, to) : null]);
 
   return (
     <CostingWorkspace
       key={job ?? ""}
       data={data}
+      sheet={sheet}
+      today={today}
       tab={tab}
       search={job ?? (typeof params.q === "string" ? params.q.slice(0, 60) : "")}
       // Costing is everyone's; the screens it links to are not.

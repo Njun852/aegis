@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import type { CSSProperties, ReactNode } from "react";
-import { SOURCE_LABEL, USE_LABEL, monthLabel, vehicleLabel, waitsForDr, type UseFilter } from "@/lib/costing";
+import { SOURCE_LABEL, USE_FILTERS, USE_LABEL, monthLabel, vehicleLabel, waitsForDr, type UseFilter } from "@/lib/costing";
 import { discountLabel } from "@/lib/purchasing";
 import { formatAmount, formatPeso } from "@/lib/quotations";
 import type { CostingRecord } from "@/types";
@@ -47,8 +47,6 @@ export function Chip({ label, count, active, onClick }: { label: string; count?:
   );
 }
 
-const USES: UseFilter[] = ["all", "job", "stock", "shop", "no-dr"];
-
 /** The old costing sheet, one row per part, in its own columns. */
 export function RecordsPanel({
   records,
@@ -77,7 +75,7 @@ export function RecordsPanel({
   return (
     <section style={CARD}>
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="What it was for">
-        {USES.map((entry) => (
+        {USE_FILTERS.map((entry) => (
           <Chip
             key={entry}
             label={entry === "all" ? "All" : entry === "no-dr" ? "No DR yet" : USE_LABEL[entry]}

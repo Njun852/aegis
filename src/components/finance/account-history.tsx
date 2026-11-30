@@ -8,7 +8,7 @@ import { attachFileAction, voidPaymentAction } from "@/app/actions/finance";
 import { INPUT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button, Icon } from "@/components/ui";
-import { historyByPeriod, weekStart, type HistoryPeriod } from "@/lib/account-periods";
+import { historyByPeriod, quickRanges, type HistoryPeriod } from "@/lib/account-periods";
 import { formatMoney, formatSignedMoney } from "@/lib/format";
 import { formatQuoteDay, manilaDateKey } from "@/lib/quotations";
 import { formatStamp, prepareUpload } from "./record-trail";
@@ -250,18 +250,6 @@ function SheetExport({ accountRef, cash, onClose }: { accountRef: string; cash: 
       </div>
     </div>
   );
-}
-
-/** Today, this week (from Monday), this month and last month, as Manila days. */
-function quickRanges(today: string): { label: string; from: string; to: string }[] {
-  const [year, month] = today.split("-").map(Number);
-  const lastMonthEnd = new Date(Date.UTC(year, month - 1, 0)).toISOString().slice(0, 10);
-  return [
-    { label: "Today", from: today, to: today },
-    { label: "This week", from: weekStart(today), to: today },
-    { label: "This month", from: `${today.slice(0, 7)}-01`, to: today },
-    { label: "Last month", from: `${lastMonthEnd.slice(0, 7)}-01`, to: lastMonthEnd },
-  ];
 }
 
 function HistoryLine({

@@ -6,7 +6,8 @@
  * Proves how DR numbers are read off paper, what a purchase may be for, how
  * it finds its job and its line on the DR, that a job's cost comes from its
  * receipts and nothing is counted twice, that bought and charged are compared
- * line by line, and that the Excel export is a workbook Excel can open.
+ * line by line, that the Excel export is a workbook Excel can open, and that
+ * the Inventory and Purchases sheets hold the shop's own columns.
  *
  * Pure: no database. Recording purchases needs a signed-in session, so that
  * is checked in the browser.
@@ -35,11 +36,27 @@ import {
   vehicleLabel,
   waitsForDr,
 } from "@/lib/costing";
+import {
+  INVENTORY_COLUMNS,
+  PURCHASE_COLUMNS,
+  filterStockRows,
+  inventoryCells,
+  isPurchase,
+  layOutForm,
+  purchaseValues,
+  rangeHeading,
+  rangeProblem,
+  sheetFilename,
+  spreadsheetDay,
+  wrapText,
+} from "@/lib/costing-sheets";
+import { inventoryXlsx, purchasesXlsx } from "@/lib/costing-sheets-xlsx";
+import { quickRanges } from "@/lib/account-periods";
 import { jobOrderCosting, lineCost, linesToTake, stockStateOf } from "@/lib/job-orders";
 import { discountInput, discountLabel, lineTotal, netCost, readDiscount } from "@/lib/purchasing";
 import { readPurpose } from "@/lib/purchase-purpose";
 import { buildXlsx } from "@/lib/xlsx";
-import type { CostedJobLine, CostingRecord, JobChoice, JobCosting, JobPurchase } from "@/types";
+import type { CostedJobLine, CostingRecord, JobChoice, JobCosting, JobPurchase, StockSheetRow } from "@/types";
 
 // ---- DR numbers, as the old sheet wrote them ---------------------------------------
 
@@ -374,5 +391,87 @@ assert.ok(!sheet.includes("<f>"), "and never becomes a formula");
 assert.ok(sheet.includes('<c r="C2" s="3"><v>2160.5</v></c>'));
 assert.ok(parts["xl/workbook.xml"].includes('name="November 2026"'));
 console.log("  ok    the Excel export is a workbook of text, dates and amounts");
+
+// ---- The shop's two sheets -----------------------------------------------------------------------
+
+assert.equal(rangeProblem("2026-11-11", "2026-11-12"), null);
+assert.equal(rangeProblem("2026-11-12", "2026-11-12"), null);
+for (const [from, to] of [["2026-11-12", "2026-11-11"], ["", "2026-11-11"], ["2026-02-30", "2026-03-01"], ["0002-11-01", "2026-11-01"], ["2025-11-01", "2026-11-02"]]) {
+  assert.ok(rangeProblem(from, to), `${from} to ${to}`);
+}
+assert.equal(rangeHeading("2026-11-11", "2026-11-12"), "11/11/2026 & 11/12/2026", "as written over the paper sheet");
+assert.equal(rangeHeading("2026-11-12", "2026-11-12"), "11/12/2026");
+assert.equal(rangeHeading("2026-11-01", "2026-11-30"), "11/01/2026 to 11/30/2026");
+assert.equal(spreadsheetDay("2026-07-03"), "7/3/2026");
+assert.equal(sheetFilename("Auto/Blitz", "inventory", "2026-11-11", "2026-11-12", "pdf"), "AutoBlitz inventory sheet 2026-11-11 to 2026-11-12.pdf");
+assert.deepEqual(
+  quickRanges("2026-01-07").map((range) => [range.from, range.to]),
+  [["2026-01-07", "2026-01-07"], ["2026-01-05", "2026-01-07"], ["2026-01-01", "2026-01-07"], ["2025-12-01", "2025-12-31"]],
+);
+
+const moved = (over: Partial<StockSheetRow>): StockSheetRow => ({
+  ref: "MV-1",
+  kind: "out",
+  date: "2026-11-12",
+  part: "Oil filter C-415",
+  qty: 1,
+  unit: "PC",
+  chargeTo: "LAR-8681",
+  inCharge: "Gino",
+  documentRef: "JO-1001",
+  ...over,
+});
+const stockRows = [moved({}), moved({ ref: "MV-2", kind: "in", part: "Engine oil", qty: 4, unit: "", chargeTo: "", inCharge: "", documentRef: "GR-1" })];
+assert.deepEqual(inventoryCells(stockRows[0]), ["11/12/2026", "Oil filter C-415", "1 PC", "S/O", "LAR-8681", "Gino"]);
+assert.deepEqual(inventoryCells(stockRows[1]), ["11/12/2026", "Engine oil", "4", "S/I", "", ""], "nothing recorded, nothing written");
+assert.deepEqual(INVENTORY_COLUMNS.length, inventoryCells(stockRows[0]).length);
+const moveRefs = (move: "all" | "in" | "out", search: string) => filterStockRows(stockRows, { move, search }).map((row) => row.ref).join();
+assert.equal(moveRefs("out", ""), "MV-1");
+assert.equal(moveRefs("in", ""), "MV-2");
+assert.equal(moveRefs("all", "lar 8681"), "MV-1", "a plate however it is spaced");
+assert.equal(moveRefs("all", "gino"), "MV-1");
+assert.equal(moveRefs("all", "-"), "MV-1,MV-2", "a dash is in both document numbers");
+
+assert.deepEqual(
+  (["invoice", "quotation", "typed", "stock", "quoted", "none"] as const).filter((source) => isPurchase({ source })),
+  ["invoice", "quotation", "typed"],
+  "only what was bought",
+);
+assert.deepEqual(Object.values(purchaseValues(records[0])).length, PURCHASE_COLUMNS.length);
+assert.equal(purchaseValues(records[1]).vehicle, "STOCKING");
+assert.equal(purchaseValues(records[1]).drNo, "");
+
+const purchaseSheet = unzip(Buffer.from(purchasesXlsx([record({ date: "2026-07-03", qty: 2, unitCostCents: 165_000, totalCents: 330_000 }), record({ key: "n", unitCostCents: null, totalCents: null })])));
+const bodyXml = purchaseSheet["xl/worksheets/sheet1.xml"];
+PURCHASE_COLUMNS.forEach((header, i) => {
+  assert.ok(bodyXml.includes(`<c r="${String.fromCharCode(65 + i)}1" t="inlineStr" s="1"><is><t xml:space="preserve">${header}</t>`), `column ${i + 1} is ${header}`);
+});
+assert.ok(bodyXml.includes('<autoFilter ref="A1:L3"/>'), "a filter on every heading");
+assert.match(bodyXml, /<c r="A2" s="\d+"><v>46206<\/v>/, "3 Jul 2026, a real date");
+assert.match(bodyXml, /<c r="F2" s="\d+"><v>2<\/v>/);
+assert.match(bodyXml, /<c r="H2" s="\d+"><v>1650<\/v>/);
+assert.match(bodyXml, /<c r="I2" s="\d+"><v>3300<\/v>/);
+assert.ok(!/r="[HI]3"/.test(bodyXml), "no cost known, none written");
+const purchaseStyles = purchaseSheet["xl/styles.xml"];
+assert.match(purchaseStyles, /<cellXfs count="\d+"><xf\/><xf fontId="2" applyFont="1" fillId="2" applyFill="1"/, "the heading is white on black");
+assert.ok(purchaseStyles.includes('formatCode="m/d/yyyy"'));
+
+const form = unzip(Buffer.from(inventoryXlsx(stockRows, "2026-11-11", "2026-11-12")));
+const formXml = form["xl/worksheets/sheet1.xml"];
+assert.ok(formXml.includes("11/11/2026 &amp; 11/12/2026") && formXml.includes(">Inventory<"));
+assert.ok(form["xl/styles.xml"].includes('formatCode="General&quot; PC&quot;"'), "the unit beside a quantity that is still a number");
+assert.match(formXml, /<c r="C4" s="\d+"><v>1<\/v>/);
+assert.ok(!formXml.includes("<autoFilter"), "a form to print, not a list to filter");
+assert.equal(formXml.match(/<row /g)?.length, 3 + 33, "ruled to the bottom of the page");
+assert.ok(form["xl/workbook.xml"].includes("'Inventory'!$3:$3"), "its headings on every page");
+
+const grid = { widths: [50, 160, 46, 42, 88, 83], rowHeight: 26, fontSize: 9.5, lineHeight: 11.5, pageHeight: 260 };
+assert.deepEqual(layOutForm([], grid), [{ rows: [], blank: 10 }], "an empty sheet is the blank form");
+const pages = layOutForm(Array.from({ length: 12 }, () => inventoryCells(stockRows[0])), grid);
+assert.deepEqual(pages.map((page) => [page.rows.length, page.blank]), [[10, 0], [2, 8]]);
+assert.ok(layOutForm([inventoryCells(moved({ part: "SUSPENSION ARM ASSEMBLY / LOWER ARM ASSEMBLY FRONT LEFT HAND ".repeat(3) }))], grid)[0].rows[0].height > 26, "a long name gets a taller row");
+assert.equal(wrapText("X".repeat(60), 80, 9.5).join(""), "X".repeat(60), "a long word is broken, never cut");
+assert.equal(wrapText("ENGINE OIL FULLY SYNTHETIC", 80, 9.5).join(" "), "ENGINE OIL FULLY SYNTHETIC");
+console.log("  ok    the Inventory and Purchases sheets hold the shop's columns, on screen and exported");
 
 console.log("\nAll costing checks passed.");

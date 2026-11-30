@@ -1,9 +1,7 @@
-import { SOURCE_LABEL, USE_LABEL, filterRecords, isMonthKey, monthLabel, vehicleLabel, type UseFilter } from "@/lib/costing";
+import { SOURCE_LABEL, USE_FILTERS, USE_LABEL, filterRecords, isMonthKey, monthLabel, vehicleLabel } from "@/lib/costing";
 import { getActiveBusiness } from "@/lib/dal/businesses";
 import { listCostingRecords } from "@/lib/dal/costing";
 import { buildXlsx } from "@/lib/xlsx";
-
-const USES: UseFilter[] = ["all", "job", "stock", "shop", "no-dr"];
 
 /**
  * One month of Costing's Records as an Excel file, in the columns of the old
@@ -18,7 +16,7 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const month = params.get("month") ?? "";
   if (!isMonthKey(month)) return new Response("Choose a month to export.", { status: 400 });
-  const use = USES.find((entry) => entry === params.get("use")) ?? "all";
+  const use = USE_FILTERS.find((entry) => entry === params.get("use")) ?? "all";
 
   const records = filterRecords(await listCostingRecords(month), { use, search: params.get("q") ?? "" });
   const file = buildXlsx(

@@ -1,3 +1,4 @@
+import type { StockMoveKind } from "./inventory";
 import type { LineDiscount, PurchaseUse } from "./purchasing";
 import type { JobPurchase, QuoteSection } from "./quotations";
 
@@ -143,6 +144,33 @@ export interface JobPurchaseInput {
   /** "2026-11-30" */
   date: string;
   lines: JobPurchaseLineInput[];
+}
+
+/** One movement in or out of stock, as the shop's Inventory sheet lists it. */
+export interface StockSheetRow {
+  /** The movement's own number. */
+  ref: string;
+  kind: StockMoveKind;
+  /** "2026-11-30", the Manila day it was recorded. */
+  date: string;
+  part: string;
+  qty: number;
+  unit: string;
+  /** The car's plate; who it was billed to when no car is on record. Empty when neither is. */
+  chargeTo: string;
+  /** The technician assigned to its job order. Empty when there is none: who took a part is not recorded. */
+  inCharge: string;
+  /** The job order, booking or delivery it was recorded against. */
+  documentRef: string;
+}
+
+/** One of the shop's two sheets over a range of days: only the layout asked for is filled. */
+export interface CostingSheet {
+  layout: "inventory" | "purchases";
+  from: string;
+  to: string;
+  stock: StockSheetRow[];
+  purchases: CostingRecord[];
 }
 
 /** Everything the Costing screen shows for one month. */

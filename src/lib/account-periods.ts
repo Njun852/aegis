@@ -42,6 +42,18 @@ export function weekStart(dateKey: DateKey): DateKey {
   return keyOf(new Date(date.getTime() - ((date.getUTCDay() + 6) % 7) * DAY_MS));
 }
 
+/** Today, this week (from Monday), this month and last month, as Manila days: the quick ranges wherever days are picked. */
+export function quickRanges(today: DateKey): { label: string; from: DateKey; to: DateKey }[] {
+  const [year, month] = today.split("-").map(Number);
+  const lastMonthEnd = keyOf(new Date(Date.UTC(year, month - 1, 0)));
+  return [
+    { label: "Today", from: today, to: today },
+    { label: "This week", from: weekStart(today), to: today },
+    { label: "This month", from: `${today.slice(0, 7)}-01`, to: today },
+    { label: "Last month", from: `${lastMonthEnd.slice(0, 7)}-01`, to: lastMonthEnd },
+  ];
+}
+
 export function periodKey(dateKey: DateKey, period: HistoryPeriod): string {
   if (period === "day") return dateKey;
   if (period === "week") return weekStart(dateKey);

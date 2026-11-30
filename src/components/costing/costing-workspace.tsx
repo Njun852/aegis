@@ -8,9 +8,10 @@ import { filterRecords, monthLabel, monthTotals, recordTotals, waitsForDr, type 
 import { formatPeso } from "@/lib/quotations";
 import { JobsPanel } from "./jobs-panel";
 import { RecordsPanel } from "./records-panel";
-import type { CostingData } from "@/types";
+import { SheetsPanel, type SheetQuery } from "./sheets-panel";
+import type { CostingData, CostingSheet, DateKey } from "@/types";
 
-export type CostingTab = "records" | "jobs";
+export type CostingTab = "records" | "jobs" | "sheets";
 
 /**
  * Costing, filled by itself and only read: a job order's parts appear when it
@@ -20,12 +21,17 @@ export type CostingTab = "records" | "jobs";
  */
 export function CostingWorkspace({
   data,
+  sheet,
+  today,
   tab,
   search: initialSearch,
   suppliersEnabled,
   quotesEnabled,
 }: {
   data: CostingData;
+  /** Loaded only for the Sheets tab. */
+  sheet: CostingSheet | null;
+  today: DateKey;
   tab: CostingTab;
   search: string;
   suppliersEnabled: boolean;
@@ -49,6 +55,11 @@ export function CostingWorkspace({
     startNavigation(() => router.replace(`/costing?${params}`, { scroll: false }));
   };
 
+  const showSheet = (query: SheetQuery) => {
+    const params = new URLSearchParams({ tab: "sheets", month: data.month, ...query });
+    startNavigation(() => router.replace(`/costing?${params}`, { scroll: false }));
+  };
+
   const exportParams = new URLSearchParams({ month: data.month });
   if (use !== "all") exportParams.set("use", use);
   if (search.trim()) exportParams.set("q", search.trim());
@@ -66,6 +77,7 @@ export function CostingWorkspace({
   const tabs: { id: CostingTab; label: string; icon: string; count?: number }[] = [
     { id: "jobs", label: "Jobs", icon: "car" },
     { id: "records", label: "Records", icon: "list" },
+    { id: "sheets", label: "Sheets", icon: "file-text" },
   ];
 
   return (
@@ -77,57 +89,62 @@ export function CostingWorkspace({
           </h2>
           <div className="flex flex-wrap items-center gap-2.5">
             <SearchInput
-              placeholder={tab === "records" ? "Search part, plate, DR, PO..." : "Search DR, plate, customer, part..."}
+              placeholder={tab === "jobs" ? "Search DR, plate, customer, part..." : "Search part, plate, DR, PO..."}
               value={search}
               onChange={setSearch}
               width={250}
             />
-            <select
-              aria-label="Month"
-              style={{ ...SELECT, ...CELL, width: "auto", height: "var(--control-height)", paddingRight: 30, backgroundColor: "var(--surface-card)" }}
-              value={data.month}
-              disabled={loading}
-              onChange={(event) => go({ month: event.target.value })}
-            >
-              {data.months.map((month) => (
-                <option key={month} value={month}>
-                  {monthLabel(month)}
-                </option>
-              ))}
-            </select>
+            {/* The sheets pick their own days. */}
+            {tab !== "sheets" && (
+              <select
+                aria-label="Month"
+                style={{ ...SELECT, ...CELL, width: "auto", height: "var(--control-height)", paddingRight: 30, backgroundColor: "var(--surface-card)" }}
+                value={data.month}
+                disabled={loading}
+                onChange={(event) => go({ month: event.target.value })}
+              >
+                {data.months.map((month) => (
+                  <option key={month} value={month}>
+                    {monthLabel(month)}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 wide:grid-cols-4" style={{ opacity: loading ? 0.6 : 1 }}>
-          {stats.map((stat) => (
-            <div
-              key={stat.label}
-              style={{
-                background: "var(--surface-card)",
-                border: "1px solid var(--border-default)",
-                borderRadius: "var(--radius-md)",
-                boxShadow: "var(--shadow-card)",
-                padding: "12px 14px",
-                display: "flex",
-                alignItems: "center",
-                gap: "11px",
-                minWidth: 0,
-              }}
-            >
-              <span style={{ width: 32, height: 32, flex: "0 0 auto", borderRadius: "9px", background: "var(--accent-soft)", color: "var(--accent-primary)", display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
-                <Icon name={stat.icon} size={15} />
-              </span>
-              <span style={{ display: "flex", flexDirection: "column", lineHeight: 1.2, minWidth: 0 }}>
-                <span style={{ fontFamily: "var(--font-display)", fontSize: "17px", fontWeight: 700, letterSpacing: "-.02em", fontVariantNumeric: "tabular-nums", overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {stat.value}
+        {tab !== "sheets" && (
+          <div className="grid grid-cols-2 gap-3 wide:grid-cols-4" style={{ opacity: loading ? 0.6 : 1 }}>
+            {stats.map((stat) => (
+              <div
+                key={stat.label}
+                style={{
+                  background: "var(--surface-card)",
+                  border: "1px solid var(--border-default)",
+                  borderRadius: "var(--radius-md)",
+                  boxShadow: "var(--shadow-card)",
+                  padding: "12px 14px",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "11px",
+                  minWidth: 0,
+                }}
+              >
+                <span style={{ width: 32, height: 32, flex: "0 0 auto", borderRadius: "9px", background: "var(--accent-soft)", color: "var(--accent-primary)", display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
+                  <Icon name={stat.icon} size={15} />
                 </span>
-                <span style={{ fontSize: "11px", color: "var(--text-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {stat.label}
+                <span style={{ display: "flex", flexDirection: "column", lineHeight: 1.2, minWidth: 0 }}>
+                  <span style={{ fontFamily: "var(--font-display)", fontSize: "17px", fontWeight: 700, letterSpacing: "-.02em", fontVariantNumeric: "tabular-nums", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {stat.value}
+                  </span>
+                  <span style={{ fontSize: "11px", color: "var(--text-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {stat.label}
+                  </span>
                 </span>
-              </span>
-            </div>
-          ))}
-        </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Costing view">
           {tabs.map((item) => {
@@ -173,7 +190,11 @@ export function CostingWorkspace({
           )}
         </div>
 
-        {tab === "records" ? (
+        {tab === "sheets" ? (
+          sheet && (
+            <SheetsPanel sheet={sheet} today={today} search={search} use={use} onUse={setUse} loading={loading} onQuery={showSheet} />
+          )
+        ) : tab === "records" ? (
           <RecordsPanel
             records={visible}
             total={data.records.length}

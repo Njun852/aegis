@@ -1483,6 +1483,17 @@ lines. Finance is unchanged (one bill per receipt).
   rows with no invoice of their own). Excel export by `src/lib/xlsx.ts`. There
   is no total of everything: a part bought for stock and used on a job is in
   both.
+- **Sheets (30 Nov 2026):** a third tab shows and exports Costing over any days
+  (366 at most) in the shop's own two layouts, the purchases spreadsheet and
+  the paper Inventory form. Columns, filters and rows are in one pure file
+  (`src/lib/costing-sheets.ts`) read by the screen, the Excel files
+  (`costing-sheets-xlsx.ts`) and the PDFs (`costing-sheets-pdf.tsx`), served by
+  `/api/costing/sheet`. Purchases are what was bought: receipts, a PO No. on
+  the quotation, or a cost typed on the job order (these two dated when the job
+  order was made); stock taken and parts only quoted are left out. The
+  Inventory form is every stock movement; its plate and in-charge come from the
+  job order's car and technician (or the booking's car). Movements do not
+  record who took the part, so the rest is blank to sign.
 - **Sample data (30 Nov 2026):** on the dev database, quotations, job orders,
   purchase orders, receipts and the price book were cleared at the developer's
   request and QT-1001 to QT-1004, JO-1001 to JO-1003 added ("Sample ..."
