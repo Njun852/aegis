@@ -420,7 +420,7 @@ const sources: QuoteCostSource[] = [
     unit: "pc",
     costCents: 50_000,
     kind: "stock",
-    note: "Oldest batch in stock (4 on hand)",
+    note: "Oldest batch in stock (4 on hand)", supplierName: "",
   },
   {
     keys: ["engine support aftermarket"],
@@ -429,7 +429,7 @@ const sources: QuoteCostSource[] = [
     unit: "pc",
     costCents: 160_000,
     kind: "supplier",
-    note: "Supplier A · Oct 02, 2026",
+    note: "Supplier A · Oct 02, 2026", supplierName: "",
   },
 ];
 

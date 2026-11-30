@@ -356,7 +356,7 @@ export async function postIntake(ref: string, input: IntakePostInput, actor: Fin
                 responsiblePerson: actor.name,
                 remarks,
                 nextFollowUpDate: null,
-                collectedInto: settle,
+                collectedInto: settle && { ...settle, paymentType: input.paymentType ?? "" },
                 confirmedDuplicates: input.confirmedDuplicates,
               },
               actor,

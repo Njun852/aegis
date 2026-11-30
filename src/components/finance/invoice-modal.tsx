@@ -9,10 +9,12 @@ import { Button } from "@/components/ui";
 import { MIN_CORRECTION_REASON, invoiceInputProblem } from "@/lib/finance";
 import { addDaysToKey } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
+import { paymentTypeForMethod } from "@/lib/payment-types";
 import { amountInput, formatQuoteDay, parseAmount } from "@/lib/quotations";
 import { sameName } from "./company-folders";
 import { DuplicateNotice } from "./duplicate-notice";
 import { useFee } from "./fee-fields";
+import { usePaymentType } from "./payment-type-field";
 import { ScanBox, scanAmount, useAttachScan, type Scan } from "./scan-fill";
 import { locked } from "./locked";
 import type { CustomerOption, DuplicateMatch, FeeRule, InvoiceSummary, MoneyAccountSummary, UninvoicedJob } from "@/types";
@@ -77,6 +79,7 @@ export function InvoiceModal({
   const attachScan = useAttachScan();
   const [pending, startTransition] = useTransition();
   const fee = useFee(feeRules, parseAmount(amount) || 0, "in");
+  const payType = usePaymentType(accounts.find((account) => account.ref === collectInto));
 
   const moneyLocked = Boolean(invoice && invoice.collectedCents > 0);
   const customer = customers.find((entry) => sameName(entry.name, customerName)) ?? null;
@@ -94,6 +97,7 @@ export function InvoiceModal({
     if (read.description) setRemarks(read.description);
     if (read.paid) {
       setCollectedNow(true);
+      payType.suggest(paymentTypeForMethod(read.paymentMethod));
       if (read.date) setCollectedOn(read.date);
     }
   };
@@ -117,12 +121,12 @@ export function InvoiceModal({
       responsiblePerson: person,
       remarks,
       nextFollowUpDate: followUpOn || null,
-      collectedInto: !invoice && collectedNow ? { accountRef: collectInto, paidOn: collectedOn, fee: fee.fee } : null,
+      collectedInto: !invoice && collectedNow ? { accountRef: collectInto, paidOn: collectedOn, fee: fee.fee, paymentType: payType.paymentType } : null,
       confirmedDuplicates,
     };
     const problem =
       invoiceInputProblem(input, today) ??
-      (input.collectedInto ? fee.problem : null) ??
+      (input.collectedInto ? (payType.problem ?? fee.problem) : null) ??
       (invoice && reason.trim().length < MIN_CORRECTION_REASON ? "Say why this invoice is being corrected." : null);
     if (problem) {
       setError(problem);
@@ -271,6 +275,7 @@ export function InvoiceModal({
                 </Field>
               </div>
             )}
+            {collectedNow && payType.field}
             {collectedNow && fee.fields}
           </div>
         </>

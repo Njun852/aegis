@@ -35,6 +35,7 @@ import {
 } from "@/lib/dal/finance-invoices";
 import { InputError } from "@/lib/dal/refs";
 import { EXPENSE_CATEGORIES, FEE_KINDS, MONEY_NATURES } from "@/lib/finance";
+import { PAYMENT_TYPE_MAX_LENGTH } from "@/lib/payment-types";
 import { PCV_MAX_LENGTH } from "@/lib/pcv";
 import type {
   AiFailure,
@@ -330,7 +331,7 @@ export async function createInvoiceAction(raw: InvoiceInput): Promise<Result<{ r
     const actor = await financeActor();
     const collectedInto =
       raw.collectedInto && typeof raw.collectedInto === "object"
-        ? { accountRef: text(raw.collectedInto.accountRef, 20), paidOn: day(raw.collectedInto.paidOn), fee: readFee(raw.collectedInto.fee) }
+        ? { accountRef: text(raw.collectedInto.accountRef, 20), paidOn: day(raw.collectedInto.paidOn), fee: readFee(raw.collectedInto.fee), paymentType: text(raw.collectedInto.paymentType, PAYMENT_TYPE_MAX_LENGTH) }
         : null;
     const ref = await createInvoice(
       {
@@ -409,6 +410,7 @@ export async function collectInvoiceAction(ref: string, raw: CollectionInput): P
         amountCents: cents(raw.amountCents),
         fee: readFee(raw.fee),
         paidOn: day(raw.paidOn),
+        paymentType: text(raw.paymentType, PAYMENT_TYPE_MAX_LENGTH),
         note: text(raw.note, 200),
       },
       actor,
@@ -518,6 +520,7 @@ export async function recordMoneyAction(raw: MoneyEntryInput): Promise<Result<Mo
         description: text(raw.description, 600),
         category: CATEGORIES.includes(raw.category as ExpenseCategory) ? raw.category : null,
         pcvNo: text(raw.pcvNo, PCV_MAX_LENGTH),
+        paymentType: text(raw.paymentType, PAYMENT_TYPE_MAX_LENGTH),
         confirmedDuplicates: refs(raw.confirmedDuplicates),
       },
       actor,
@@ -589,6 +592,7 @@ export async function postIntakeAction(ref: string, raw: IntakePostInput): Promi
         accountRef: raw.paid === true ? text(raw.accountRef, 20) || null : null,
         fee: raw.paid === true ? readFee(raw.fee) : null,
         pcvNo: raw.paid === true ? text(raw.pcvNo, PCV_MAX_LENGTH) : "",
+        paymentType: raw.paid === true ? text(raw.paymentType, PAYMENT_TYPE_MAX_LENGTH) : "",
         description: text(raw.description, 400),
         confirmedDuplicates: refs(raw.confirmedDuplicates),
       },

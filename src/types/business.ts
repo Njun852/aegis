@@ -8,7 +8,8 @@ export type OptionalModuleKey =
   | "crm"
   | "sms"
   | "quotes"
-  | "suppliers";
+  | "suppliers"
+  | "costing";
 
 export type ModuleKey = CoreModuleKey | OptionalModuleKey;
 

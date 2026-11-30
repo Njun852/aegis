@@ -37,6 +37,11 @@ export interface CustomerDocument {
   emailKey?: string;
   /** Absent means the customer has not opted out. */
   smsOptOut?: boolean;
+  /**
+   * The job order that made this record. A retry finds it here rather than
+   * making it twice. Absent on records a person or a booking made.
+   */
+  jobOrderRef?: string;
   createdAt: Date;
   updatedAt?: Date;
 }

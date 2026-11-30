@@ -12,7 +12,7 @@ import type {
 
 /**
  * The customers collection, shared by CRM and Fleet. This file is its only
- * writer; Fleet creates owners through `createCustomer` and CRM edits them
+ * writer; Fleet and job orders create through `createCustomer` and CRM edits
  * through `updateCustomer`, so the match keys are always written the same way.
  */
 export const customersCollection = () => tenantScope<CustomerDocument>("customers");
@@ -82,7 +82,7 @@ export async function findDuplicates(
 }
 
 export async function createCustomer(
-  input: Partial<CustomerInput> & { name: string },
+  input: Partial<CustomerInput> & { name: string; jobOrderRef?: string },
 ): Promise<Customer> {
   const collection = await customersCollection();
   const now = new Date();
@@ -99,6 +99,7 @@ export async function createCustomer(
       notes: input.notes ?? "",
       phoneKey: phoneKey(phone),
       emailKey: emailKey(email),
+      ...(input.jobOrderRef ? { jobOrderRef: input.jobOrderRef } : {}),
       createdAt: now,
       updatedAt: now,
     }),

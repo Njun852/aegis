@@ -9,9 +9,11 @@ import { Button, Icon } from "@/components/ui";
 import { EXPENSE_CATEGORIES, MONEY_NATURES, moneyEntryProblem } from "@/lib/finance";
 import { monthLabel } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
+import { paymentTypeForMethod } from "@/lib/payment-types";
 import { parseAmount } from "@/lib/quotations";
 import { DuplicateNotice } from "./duplicate-notice";
 import { useFee } from "./fee-fields";
+import { usePaymentType } from "./payment-type-field";
 import { usePcv } from "./pcv-field";
 import { prepareUpload } from "./record-trail";
 import { ScanBox, scanAmount, useAttachScan, type Scan, type ScannedFile } from "./scan-fill";
@@ -108,6 +110,7 @@ export function MoneyModal({
   const chosen = accounts.find((item) => item.ref === account);
   // Money out of petty cash goes by its voucher instead of an invoice or reference number.
   const pcv = usePcv(chosen, direction === "out");
+  const payType = usePaymentType(chosen);
   const month = /^\d{4}-\d{2}-\d{2}$/.test(paidOn) ? monthLabel(paidOn.slice(0, 7)) : "the month";
 
   const turn = (next: "in" | "out") => {
@@ -127,6 +130,7 @@ export function MoneyModal({
     if (read.date) setPaidOn(read.date);
     if (read.amountCents !== null) setAmount(scanAmount(read.amountCents));
     if (read.description) setDescription(read.description);
+    if (read.direction === "in") payType.suggest(paymentTypeForMethod(read.paymentMethod));
     if (read.direction === "out" && read.category) setCategory(read.category);
   };
 
@@ -143,9 +147,10 @@ export function MoneyModal({
       description,
       category: nature === "expense" ? category : null,
       pcvNo: pcv.pcvNo,
+      paymentType: direction === "in" ? payType.paymentType : "",
       confirmedDuplicates,
     };
-    const problem = moneyEntryProblem(input, today) ?? pcv.problem ?? fee.problem;
+    const problem = moneyEntryProblem(input, today) ?? pcv.problem ?? (direction === "in" ? payType.problem : null) ?? fee.problem;
     if (problem) {
       setError(problem);
       return;
@@ -297,6 +302,7 @@ export function MoneyModal({
       <Field label="Description" required={nature === "other-in" || nature === "other-out"}>
         <textarea rows={2} maxLength={600} style={{ ...INPUT, resize: "vertical" }} value={description} onChange={(event) => setDescription(event.target.value)} />
       </Field>
+      {direction === "in" && payType.field}
       {fee.fields}
       <Field
         label="Attach documents"

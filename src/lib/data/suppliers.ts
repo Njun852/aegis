@@ -25,4 +25,7 @@ export const SUPPLIER_INDEXES: SupplierIndex[] = [
   // The duplicate-receipt warning looks up a supplier's receipt numbers.
   { collection: "receipts", keys: { businessId: 1, supplierRef: 1, receiptNo: 1 } },
   { collection: "receipts", keys: { businessId: 1, purchaseOrderRef: 1 } },
+  // Costing reads a month of purchases, and everything bought for one job order.
+  { collection: "receipts", keys: { businessId: 1, receivedDate: -1 } },
+  { collection: "receipts", keys: { businessId: 1, "lines.purpose.jobOrderRef": 1 } },
 ];

@@ -5,7 +5,7 @@ import { getActiveBusiness } from "@/lib/dal/businesses";
 import { listInventoryOptions, listSupplierItems, listSupplierSummaries } from "@/lib/dal/suppliers";
 import { manilaDateKey } from "@/lib/quotations";
 
-/** What the order editor and the receive form share: suppliers, their price books, Inventory items. */
+/** What the order editor needs: suppliers, their price books, Inventory items. */
 export async function loadPurchasing() {
   const business = await getActiveBusiness();
   if (!business) redirect("/login");
@@ -19,6 +19,13 @@ export async function loadPurchasing() {
   ]);
   return {
     business,
-    data: { suppliers, supplierItems, inventory, inventoryEnabled, todayKey: manilaDateKey(new Date()) },
+    data: {
+      suppliers,
+      supplierItems,
+      inventory,
+      inventoryEnabled,
+      costingEnabled: business.modules.includes("costing"),
+      todayKey: manilaDateKey(new Date()),
+    },
   };
 }

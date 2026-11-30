@@ -95,6 +95,8 @@ export interface CashSheetRow {
   /** The PCV No. for money out of petty cash, otherwise the payment (PY-…). */
   voucher: string;
   particulars: string;
+  /** How money in was paid; empty for money out, transfers and older payments. */
+  paymentType: string;
   /** Money out, as a positive amount; 0 for money in. */
   outCents: number;
   /** Money in; 0 for money out. */
@@ -145,7 +147,7 @@ export function cashSheet(lines: AccountHistoryLine[], from: DateKey, to: DateKe
     }
     const outCents = line.amountCents < 0 ? -line.amountCents : 0;
     const inCents = line.amountCents > 0 ? line.amountCents : 0;
-    day.rows.push({ voucher: line.pcvNo ?? line.ref, particulars: line.particulars, outCents, inCents });
+    day.rows.push({ voucher: line.pcvNo ?? line.ref, particulars: line.particulars, paymentType: line.paymentType, outCents, inCents });
     day.outCents += outCents;
     day.inCents += inCents;
     day.endCents = line.balanceCents;

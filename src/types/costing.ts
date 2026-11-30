@@ -1,0 +1,156 @@
+import type { LineDiscount, PurchaseUse } from "./purchasing";
+import type { JobPurchase, QuoteSection } from "./quotations";
+
+/** A job order as a purchase is matched to it: who, which car, and the lines charged. */
+export interface JobChoice {
+  ref: string;
+  drNos: string[];
+  customer: string;
+  plate: string;
+  makeModel: string;
+  lines: { id: string; section: QuoteSection; description: string; qty: number; unit: string }[];
+}
+
+/** Where a record's cost comes from. */
+export type CostSourceKind =
+  /** A supplier's invoice, entered on the job order or a purchase order. */
+  | "invoice"
+  /** Taken from the shelf: what its batches cost. */
+  | "stock"
+  /** Typed on the job order, with no invoice entered. */
+  | "typed"
+  /** Bought on the PO written on the quotation, at the quotation's cost. */
+  | "quotation"
+  /** Not bought yet: the cost on the quotation. */
+  | "quoted"
+  /** Not bought yet, and quoted without a cost. */
+  | "none";
+
+/** One part: a row of the Records tab, with the columns of the old costing sheet. */
+export interface CostingRecord {
+  /** Unique on the screen. */
+  key: string;
+  /** Empty for a part with no purchase of its own: from stock, or not bought yet. */
+  receiptRef: string;
+  source: CostSourceKind;
+  /** "2026-11-30" */
+  date: string;
+  /** "Nov 30, 2026" */
+  day: string;
+  poNumber: string;
+  supplierRef: string;
+  supplierName: string;
+  /** The supplier's own invoice number. */
+  receiptNo: string;
+  description: string;
+  qty: number;
+  unit: string;
+  /** What each cost, after any discount. Null while no cost is known. */
+  unitCostCents: number | null;
+  discount: LineDiscount | null;
+  totalCents: number | null;
+  use: PurchaseUse;
+  jobOrderRef: string | null;
+  /** The job order line it was charged as. Null while it is not on the DR. */
+  jobLineId: string | null;
+  /** The job order it was bought for was cancelled afterwards. */
+  jobCancelled: boolean;
+  plate: string;
+  makeModel: string;
+  chargeTo: string;
+  drNos: string[];
+}
+
+/** Where a part stands between what was bought and what the DR charges. */
+export type CostingStatus =
+  /** As many bought or taken from stock as were charged. */
+  | "matched"
+  /** A different quantity bought than charged. */
+  | "quantity"
+  /** Charged, with no purchase or stock behind it. */
+  | "no-purchase"
+  /** Bought for the job, charged on no line. */
+  | "not-on-dr";
+
+export interface JobCostingRow {
+  key: string;
+  /** Null for a part bought but charged on no line. */
+  lineId: string | null;
+  description: string;
+  unit: string;
+  chargedQty: number | null;
+  chargedCents: number | null;
+  suppliedQty: number;
+  cost: { cents: number; source: "stock" | "bought" | "quoted" } | null;
+  purchases: JobPurchase[];
+  /** Still to be filled in: charged and neither bought nor taken from stock. */
+  outstandingQty: number;
+  /** Each, before any discount, as typed on the job order. Offered as the cost when its invoice is entered. */
+  typedListCents: number | null;
+  typedDiscount: LineDiscount | null;
+  /** Each, as quoted: shown as a hint, never taken as what it cost. */
+  quotedUnitCents: number | null;
+  /** Who it is bought from, as typed on the checklist or the quotation. */
+  typedSupplier: string;
+  /** The PO No. written on the quotation's line: the part is bought, at the quotation's cost. */
+  po: string;
+  /** The shelf stock it took. Null when none. */
+  stock: { qty: number; cents: number; poNumber: string; supplier: string } | null;
+  status: CostingStatus;
+}
+
+/** One job order's parts: what was bought against what the DR charges. */
+export interface JobCosting {
+  jobOrderRef: string;
+  cancelled: boolean;
+  drNos: string[];
+  customer: string;
+  plate: string;
+  makeModel: string;
+  /** When the job order was made: "2026-11-30", "Nov 30, 2026". */
+  madeOn: string;
+  day: string;
+  rows: JobCostingRow[];
+  costCents: number;
+  chargedCents: number;
+  /** Charged less cost, before any discount. Null while a part has no cost at all. */
+  profitCents: number | null;
+  /** Some of the cost is still the quoted cost, so the profit is an estimate. */
+  estimated: boolean;
+  /** Given on the whole job, so it is shown beside the parts rather than taken off them. */
+  discountCents: number;
+}
+
+/** A part being filled in on a job: one line of its supplier's invoice. */
+export interface JobPurchaseLineInput {
+  /** The job order line it is. Null for a part the job order does not list. */
+  jobLineId: string | null;
+  /** For a part the job order does not list; otherwise the job order's own wording is used. */
+  description: string;
+  unit: string;
+  qty: number;
+  /** Each, before any discount. */
+  listCents: number;
+  /** Off each: "22.32" or "5%". */
+  less: string;
+}
+
+/** What was bought for one job from one supplier, on one invoice. */
+export interface JobPurchaseInput {
+  supplierName: string;
+  poNumber: string;
+  receiptNo: string;
+  /** "2026-11-30" */
+  date: string;
+  lines: JobPurchaseLineInput[];
+}
+
+/** Everything the Costing screen shows for one month. */
+export interface CostingData {
+  /** "2026-11" */
+  month: string;
+  /** Months with a purchase or a job order, newest first, and always this one. */
+  months: string[];
+  records: CostingRecord[];
+  jobs: JobCosting[];
+}

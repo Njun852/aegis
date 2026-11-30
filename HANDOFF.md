@@ -1427,6 +1427,93 @@ cancel is written to `jobOrderEvents` and shown as the job order's
 **History**. Browser-checked on QT-1008 / JO-1006: wiper added, then qty
 1 → 2, then cancelled, stock back to its batch.
 
+## Costing (30 Nov 2026)
+
+Replaces the owner's COSTING RECORDS sheet: every part bought, whose car it
+was for, and whether it was charged. Owner's choices: the **DR is the parts
+charged to the customer** (so, in AEGIS, the job order's part lines), everyone
+may see it, nothing is imported from the old sheet, and **making the job order
+fills Costing by itself**. Outside the frozen checklist.
+
+A new optional module (`costing`, `/costing`), in all four roles. It keeps
+**no records of its own**: purchases are receipt lines, charges are job order
+lines. Finance is unchanged (one bill per receipt).
+
+- **Costing is only read: nothing is typed there.** Everything comes from the
+  quotation and the job order. Making the job order puts its parts in Costing
+  with car, customer, the quotation's **D.R. number**, and each line's **P.O.,
+  supplier** (internal, `QuoteLine.supplier`, filled from the price book or
+  typed) and **cost**. A part with a P.O. on the quotation counts as bought at
+  the quotation's cost; one without is "Not bought yet" at its quoted cost; one
+  taken from stock shows its batch's supplier, PO and cost. The job order
+  follows later changes to the quotation (`syncJobOrderWithQuotation`,
+  `quoteDrNumber`).
+- **On the job order,** "Enter parts bought" records a supplier's invoice
+  (`fill-modal.tsx`, `recordJobPurchase`): supplier, PO, invoice and date
+  once, then what each part cost, parts the job order does not list, and labor
+  sent out. It replaces the quoted cost. It makes a supplier receipt (cost only,
+  no stock), so the price book and Finance's unbilled receipts follow. A new
+  supplier name is added; a part already entered is refused; a repeated invoice
+  number is asked about. These actions need Quotations, not Costing.
+- **Part costs are edited on the job order** (`part-cost.tsx`): each part's
+  cost and what is taken off it, a fixed amount or a percentage (`LessInput`).
+  A part with an invoice corrects the receipt and the price book
+  (`savePurchaseCost`); one without keeps it on the line (`saveJobLineCost`,
+  `boughtUnit`) and then counts as bought; clearing it goes back to the quoted
+  cost. A part from stock costs what its batches cost, and a billed receipt is
+  refused.
+- **Corrections:** clicking a purchase on the job order changes its job or DR
+  line, or removes the entry (`removePurchase`), unless it is billed, in stock
+  or on a PO.
+- **Purchase orders are for stock and the shop** (`PurchasePurpose`, absent
+  on older records, which read as stock). Only stock opens a batch
+  (`goesToStock`); what never reaches a batch counts in the dashboard's
+  expenses through `costOnlyReceiptTotals`.
+- **The job's cost is read from receipts** each time (`listJobPurchases`,
+  `withPurchases`), never copied onto the job order. One rule, `lineCost`:
+  stock taken plus what was bought, else the cost typed on the checklist, else
+  the quoted cost. With Costing on, the job order's checklist only ticks.
+- **DR No.** on job orders (`drNos`, "5067-69" is spelled out by
+  `parseDrNos`), from the quotation or written on the job order.
+- **Discounts** (`LineDiscount`: "22.32" off each, or "5%"): the unit cost is
+  always net. **Part quantities** (4.5 L) are allowed on a job's parts; every
+  line total goes through `lineTotal`. Stock stays whole units.
+- **Screen:** Jobs (Not bought yet, Check, Done) and Records (the sheet's
+  columns, by month, with where each cost came from; `recordsOfJob` builds the
+  rows with no invoice of their own). Excel export by `src/lib/xlsx.ts`. There
+  is no total of everything: a part bought for stock and used on a job is in
+  both.
+- **Sample data (30 Nov 2026):** on the dev database, quotations, job orders,
+  purchase orders, receipts and the price book were cleared at the developer's
+  request and QT-1001 to QT-1004, JO-1001 to JO-1003 added ("Sample ..."
+  customers). Invoices and bills kept, unlinked from what was removed. Full
+  backup: `C:\Users\Njun\aegis-backups`.
+- **Not built:** closing a Check with a reason, Summary, moving a job's part to
+  the shelf.
+
+Check: `npm run costing:check`. `npm run supplier:check` creates the two new
+receipt indexes.
+
+## Job orders and CRM (30 Nov 2026)
+
+Making a job order (from an approved quotation, a scanned paper job order or
+Ask AEGIS) links its customer in CRM, or adds one when nobody on file matches
+(`src/lib/dal/job-customers.ts`). The link goes on the job order and its
+quotation, both histories say so, and the toast gives the CU- ref.
+
+- **Matching** (`matchJobCustomer`, `src/lib/crm.ts`): the staff booking's rule,
+  the same name with the same phone or email; or the same name with a record
+  tying them (the car's owner, the booking's customer, an earlier job on the
+  plate); or the same name and company with no different phone or email. Never a
+  name or a phone alone: those are named in the toast to look at.
+- **Not added:** blank or stand-in names ("Walk-in", "N/A"), and businesses or
+  roles without CRM. Older job orders are left alone (`customerCheck` absent).
+- **Safe to repeat:** one at a time per business (`crmLocks`), and a customer
+  keeps the job order that made it (`jobOrderRef`). If CRM cannot be written the
+  job order stands; saving the quotation again retries.
+
+Check: `npm run crm:check`.
+
 ## Known issue
 
 The booking drawer's timeline (`bookingTimeline`, `src/lib/bookings.ts`) shows

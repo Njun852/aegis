@@ -16,6 +16,7 @@ import {
   termsDays,
   type DuplicateCandidate,
 } from "@/lib/finance";
+import { lineTotal } from "@/lib/purchasing";
 import { addDaysToKey } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
@@ -53,7 +54,7 @@ function todayKey(): DateKey {
 }
 
 function receiptTotal(doc: Pick<ReceiptDocument, "lines">): number {
-  return Math.round(doc.lines.reduce((sum, line) => sum + line.qty * line.unitCostCents, 0));
+  return doc.lines.reduce((sum, line) => sum + lineTotal(line), 0);
 }
 
 /** Where a bill came from, for its audit line. */

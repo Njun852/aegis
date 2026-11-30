@@ -27,7 +27,7 @@ import { bookingText } from "@/lib/owner-alerts";
 import { bookingMoveRefusal } from "@/lib/job-orders";
 import { findMetaCampaign } from "@/lib/dal/ads";
 import { findConversation } from "@/lib/dal/messenger";
-import { phoneKey } from "@/lib/crm";
+import { phoneKey, sameName } from "@/lib/crm";
 import { DEFAULT_INTERVAL_KM, DEFAULT_INTERVAL_MONTHS } from "@/lib/fleet";
 import { BOOKING_CHANNELS, DEFAULT_STAFF_CHANNEL } from "@/lib/data/bookings";
 import { parseCents } from "@/lib/format";
@@ -40,12 +40,6 @@ export interface BookingFormState {
   createdNote?: string;
   /** The chat already has this request; staff must say they mean another booking. */
   duplicateOf?: string;
-}
-
-/** "juan  dela cruz" and "Juan Dela Cruz" are the same person for matching. */
-function sameName(left: string, right: string) {
-  const key = (name: string) => name.trim().toLowerCase().replace(/\s+/g, " ");
-  return key(left) === key(right);
 }
 
 /**

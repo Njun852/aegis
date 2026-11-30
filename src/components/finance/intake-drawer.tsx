@@ -10,9 +10,11 @@ import { Button, IconButton } from "@/components/ui";
 import { EXPENSE_CATEGORIES } from "@/lib/finance";
 import { INTAKE_DOC_TYPES, feeKindForMethod, intakePostProblem } from "@/lib/finance-intake";
 import { formatMoney } from "@/lib/format";
+import { paymentTypeForMethod } from "@/lib/payment-types";
 import { amountInput, parseAmount } from "@/lib/quotations";
 import { DuplicateNotice } from "./duplicate-notice";
 import { useFee } from "./fee-fields";
+import { usePaymentType } from "./payment-type-field";
 import { usePcv } from "./pcv-field";
 import { StatusBadge } from "./intake-badge";
 import { formatStamp } from "./record-trail";
@@ -73,6 +75,10 @@ export function IntakeDrawer({
     read?.feeCents ? { kind: feeKindForMethod(read.paymentMethod), cents: read.feeCents } : null,
   );
   const pcv = usePcv(accounts.find((account) => account.ref === accountRef), paid && direction === "out");
+  const payType = usePaymentType(
+    accounts.find((account) => account.ref === accountRef),
+    read ? paymentTypeForMethod(read.paymentMethod) : null,
+  );
   const fileUrl = item.posted?.attachmentRef
     ? `/api/finance/attachments/${encodeURIComponent(item.posted.attachmentRef)}`
     : `/api/finance/intake/${encodeURIComponent(item.ref)}`;
@@ -95,10 +101,11 @@ export function IntakeDrawer({
       accountRef: paid ? accountRef : null,
       fee: paid ? fee.fee : null,
       pcvNo: pcv.pcvNo,
+      paymentType: paid && direction === "in" ? payType.paymentType : "",
       description,
       confirmedDuplicates,
     };
-    const problem = intakePostProblem(input, today) ?? (paid ? (pcv.problem ?? fee.problem) : null);
+    const problem = intakePostProblem(input, today) ?? (paid ? (pcv.problem ?? (direction === "in" ? payType.problem : null) ?? fee.problem) : null);
     if (problem) {
       setError(problem);
       return;
@@ -317,6 +324,7 @@ export function IntakeDrawer({
                     </Field>
                   )}
                   {paid && pcv.field}
+                  {paid && direction === "in" && payType.field}
                   {paid && fee.fields}
                   {!paid && (
                     <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>

@@ -148,7 +148,10 @@ export function InvoiceDrawer({ invoice, trail, isAdmin, today, canCollect, onCo
                     <div className="flex items-center gap-3">
                       <span style={{ width: 84, flex: "0 0 auto", fontSize: "11.5px", color: "var(--text-muted)" }}>{formatQuoteDay(payment.paidOn)}</span>
                       <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                        <span style={{ fontSize: "12.5px" }}>Into {payment.accountName}</span>
+                        <span style={{ fontSize: "12.5px" }}>
+                          Into {payment.accountName}
+                          {payment.paymentType ? ` · ${payment.paymentType}` : ""}
+                        </span>
                         <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" }}>
                           {payment.ref} · {payment.createdBy}
                           {payment.status === "void" && ` · voided by ${payment.updatedBy ?? "someone"}: ${payment.voidReason ?? ""}`}

@@ -194,6 +194,7 @@ export async function loadAccountHistory(accountRef: string, asOf: DateKey = tod
       party: "",
       reference: "",
       pcvNo: null,
+      paymentType: "",
       particulars: "Opening balance",
       note: "",
       linkedRef: null,
@@ -257,6 +258,7 @@ export async function loadAccountHistory(accountRef: string, asOf: DateKey = tod
       party,
       reference,
       pcvNo: payment.pcvNo ?? null,
+      paymentType: payment.paymentType ?? "",
       particulars,
       // A bill payment's note is often just the payee; said once is enough.
       note:

@@ -10,6 +10,7 @@ import { requireModule } from "@/lib/dal/businesses";
 import { isMailboxConfigured } from "@/lib/dal/mailbox";
 import { findCustomer, findDuplicates } from "@/lib/dal/customers";
 import { findVehicleByPlate, findVehicleOption } from "@/lib/dal/fleet";
+import { linkJobCustomer } from "@/lib/dal/job-customers";
 import { getBooking, updateBookingDetails } from "@/lib/dal/bookings";
 import {
   cancelJobOrder,
@@ -97,6 +98,8 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function refresh(ref?: string) {
   revalidatePath("/quotations");
+  // Making or changing a job order is what fills Costing.
+  revalidatePath("/costing");
   if (ref) revalidatePath(`/quotations/${ref}`);
 }
 
@@ -109,6 +112,22 @@ function blockedFromSending(quotation: NonNullable<Awaited<ReturnType<typeof fin
     return `${specialPricingReason(quotation.lines, quotation.discountCents) ?? ""} An administrator must approve the pricing before it goes to the customer.`.trim();
   }
   return null;
+}
+
+/**
+ * A new job order's customer, linked or added to CRM. A business without CRM
+ * keeps no customer records, and a role without it writes none, as with a
+ * booking. Returns a line for the toast.
+ */
+async function customerForJob(jobOrderRef: string, business: Awaited<ReturnType<typeof requireModule>>): Promise<string | null> {
+  if (!business.modules.includes("crm")) return null;
+  const { note, changed } = await linkJobCustomer(jobOrderRef);
+  if (changed) {
+    revalidatePath("/crm");
+    // Customers appear in the pickers on bookings.
+    revalidatePath("/bookings");
+  }
+  return note;
 }
 
 function text(value: unknown, max: number): string {
@@ -146,6 +165,7 @@ function readLines(raw: unknown): QuoteLine[] {
       origin: ORIGINS.find((key) => key === entry.origin) ?? "typed",
       sku: section === "parts" ? text(entry.sku, 40) || null : null,
       costNote: text(entry.costNote, 120),
+      supplier: section === "parts" ? text(entry.supplier, 120) : "",
     };
 
     const price = cents(entry.unitPriceCents);
@@ -327,12 +347,15 @@ async function followQuotation(ref: string, jobOrderRef: string, business: Await
       vehicle: quote.vehicle,
       serviceAdvisor: quote.serviceAdvisor,
       technician: quote.technician,
+      drNumber: quote.drNumber,
       lines: quote.lines,
       discountCents: quote.discountCents,
       approvedTotalCents: quote.response.approvedTotalCents,
     },
     { inventory: business.modules.includes("inventory") },
   );
+  // Nothing to do unless it could not be settled when the job order was made.
+  const customerNote = await customerForJob(jobOrderRef, business);
 
   let bookingNote: string | null = null;
   if (quote.bookingRef && business.modules.includes("bookings")) {
@@ -351,7 +374,7 @@ async function followQuotation(ref: string, jobOrderRef: string, business: Await
   }
   revalidatePath(`/quotations/jobs/${jobOrderRef}`);
   if (stockNote) revalidatePath("/inventory");
-  const parts = [summary ? `${jobOrderRef} updated.` : null, stockNote, bookingNote].filter(Boolean);
+  const parts = [summary ? `${jobOrderRef} updated.` : null, customerNote, stockNote, bookingNote].filter(Boolean);
   return parts.length ? parts.join(" ") : null;
 }
 
@@ -545,10 +568,11 @@ export async function clearQuoteApprovalAction(ref: string, reason: string): Pro
  * is where the sale is recorded, so the ledger entry it already has is
  * updated rather than a second one added. With Inventory on, the approved
  * parts linked to stock leave Inventory now, at the cost of their batches.
+ * With CRM on, its customer is linked, or added when not on file yet.
  */
 export async function convertToJobOrderAction(
   ref: string,
-): Promise<Result<{ jobOrderRef: string; created: boolean; bookingNote: string | null; stockNote: string | null }>> {
+): Promise<Result<{ jobOrderRef: string; created: boolean; customerNote: string | null; bookingNote: string | null; stockNote: string | null }>> {
   const business = await requireModule("quotes");
   return guard(async () => {
     const { jobOrderRef, created, doc } = await convertToJobOrder(ref);
@@ -573,6 +597,10 @@ export async function convertToJobOrderAction(
         `${quote?.paperJobOrder ? `Recorded from the paper job order (scan ${quote.photoRef}) as ` : "Made from "}${ref} rev ${doc.revision ?? 1}; ${formatPeso(doc.response?.approvedTotalCents ?? 0)}.`,
       );
     }
+
+    // Before the stock, so a failure there cannot leave it undone; and on a
+    // repeat too, which finishes one that stopped halfway.
+    const customerNote = await customerForJob(jobOrderRef, business);
 
     if (created && business.modules.includes("inventory")) {
       stockNote = stockTakeSummary(await takeJobStock(jobOrderRef));
@@ -607,7 +635,7 @@ export async function convertToJobOrderAction(
 
     refresh(ref);
     revalidatePath(`/quotations/jobs/${jobOrderRef}`);
-    return { ok: true, jobOrderRef, created, bookingNote, stockNote };
+    return { ok: true, jobOrderRef, created, customerNote, bookingNote, stockNote };
   });
 }
 
@@ -620,7 +648,7 @@ export async function convertToJobOrderAction(
  */
 export async function recordPaperJobOrderAction(
   ref: string,
-): Promise<Result<{ jobOrderRef: string; created: boolean; bookingNote: string | null; stockNote: string | null }>> {
+): Promise<Result<{ jobOrderRef: string; created: boolean; customerNote: string | null; bookingNote: string | null; stockNote: string | null }>> {
   await requireModule("quotes");
   const quotation = await findQuotation(ref);
   if (!quotation) return { ok: false, error: `${ref} is no longer on file.` };

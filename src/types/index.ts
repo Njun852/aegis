@@ -3,6 +3,7 @@ export type * from "./ads";
 export type * from "./ai";
 export type * from "./bookings";
 export type * from "./business";
+export type * from "./costing";
 export type * from "./customers";
 export type * from "./dashboard";
 export type * from "./finance";

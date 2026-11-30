@@ -96,6 +96,7 @@ import {
   monthWindow,
   monthsOfYear,
 } from "@/lib/finance-periods";
+import { PAYMENT_TYPES, paymentTypeProblem, pickPaymentType, suggestPaymentTypes, tidyPaymentType } from "@/lib/payment-types";
 import type { ArFollowUp, ExpenseCategory, MoneyAccount } from "@/types";
 
 const peso = (amount: number) => Math.round(amount * 100);
@@ -649,6 +650,26 @@ const changed = fieldChanges([
 assert.deepEqual(changed.map((change) => change.field), ["Amount", "Remarks"]);
 assert.equal(changeSummary(changed), "Amount: ₱ 4,500.00 to ₱ 5,400.00; Remarks: (empty) to Typo on entry");
 console.log("✓ corrections: only changed fields are recorded, each with its old and new value");
+
+// How money in was paid.
+assert.equal(paymentTypeProblem("GCash"), null);
+assert.equal(paymentTypeProblem("Home Credit"), null, "one not suggested can be typed");
+assert.notEqual(paymentTypeProblem(" "), null, "money in says how it was paid");
+assert.notEqual(paymentTypeProblem(" / "), null, "a slash alone is no type");
+assert.notEqual(paymentTypeProblem("x".repeat(41)), null, "short enough for the PDF");
+assert.equal(tidyPaymentType(" g-cash "), "GCash", "one type is never written two ways");
+assert.equal(tidyPaymentType("credit  CARD"), "Credit card");
+assert.equal(tidyPaymentType(" Home  Credit"), "Home Credit");
+assert.equal(tidyPaymentType("GCASH/QR"), "GCash / QR", "paid two ways, typed with a slash");
+assert.equal(tidyPaymentType("gcash / "), "GCash", "a trailing slash is dropped");
+assert.deepEqual(suggestPaymentTypes("ca"), ["Cash", "GCash", "Credit card", "Debit card"], "starting with it first");
+assert.equal(suggestPaymentTypes("").length, PAYMENT_TYPES.length, "an empty box lists them all");
+assert.equal(suggestPaymentTypes("Cash").length, PAYMENT_TYPES.length, "so does one already picked");
+assert.deepEqual(suggestPaymentTypes("GCASH/q"), ["QR", "Cheque"], "after a slash, the second is suggested");
+assert.ok(!suggestPaymentTypes("GCASH/").includes("GCash"), "and not the one already there");
+assert.equal(pickPaymentType("GCASH/q", "QR"), "GCash / QR", "picking fills in the part being typed");
+assert.equal(pickPaymentType("ca", "Cash"), "Cash");
+console.log("✓ payment type: typed or suggested, one or several with a slash");
 
 // Money In and Money Out on their own.
 const entry = {

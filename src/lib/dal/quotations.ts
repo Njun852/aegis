@@ -1,6 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import { parseDrNos } from "@/lib/costing";
 import { formatStamp } from "@/lib/format";
 import {
   DEFAULT_VALID_DAYS,
@@ -948,9 +949,15 @@ export async function convertToJobOrder(ref: string): Promise<{ jobOrderRef: str
           unit: line.unit,
           unitPriceCents: line.unitPriceCents ?? 0,
           quotedCostCents: line.costCents,
+          po: (line.po ?? "").trim(),
+          quotedSupplier: line.supplier?.trim() ?? "",
           sku: line.sku ?? null,
           stock: null,
         })),
+        // The quotation's D.R. number is the job's from the start.
+        drNos: parseDrNos(doc.drNumber ?? ""),
+        quoteDrNumber: doc.drNumber ?? "",
+        customerCheck: "pending",
         discountCents: response.approvedDiscountCents,
         approvedTotalCents: response.approvedTotalCents,
         approvedAt: response.at,

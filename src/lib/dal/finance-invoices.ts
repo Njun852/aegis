@@ -19,6 +19,7 @@ import {
   type DuplicateCandidate,
 } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
+import { paymentTypeProblem, tidyPaymentType } from "@/lib/payment-types";
 import { formatQuoteDay } from "@/lib/quotations";
 import { tenantScope } from "./tenant";
 import { assertCanPayIn, voidPayment } from "./finance-accounts";
@@ -193,6 +194,8 @@ export async function createInvoice(input: InvoiceInput, actor: FinanceActor): P
       today,
     );
     if (paid) throw new InputError(paid);
+    const typed = paymentTypeProblem(input.collectedInto.paymentType);
+    if (typed) throw new InputError(typed);
     await checkFee(input.collectedInto.fee, input.amountCents, "in");
     await assertCanPayIn(input.collectedInto.accountRef, input.collectedInto.paidOn);
   }
@@ -265,7 +268,14 @@ export async function createInvoice(input: InvoiceInput, actor: FinanceActor): P
   if (input.collectedInto) {
     await recordCollection(
       ref,
-      { accountRef: input.collectedInto.accountRef, amountCents: input.amountCents, fee: input.collectedInto.fee, paidOn: input.collectedInto.paidOn, note: "" },
+      {
+        accountRef: input.collectedInto.accountRef,
+        amountCents: input.amountCents,
+        fee: input.collectedInto.fee,
+        paidOn: input.collectedInto.paidOn,
+        paymentType: input.collectedInto.paymentType,
+        note: "",
+      },
       actor,
     );
   }
@@ -281,6 +291,8 @@ export async function recordCollection(ref: string, input: CollectionInput, acto
     todayKey(),
   );
   if (problem) throw new InputError(problem);
+  const typed = paymentTypeProblem(input.paymentType);
+  if (typed) throw new InputError(typed);
   const fee = await checkFee(input.fee, input.amountCents, "in");
   const account = await assertCanPayIn(input.accountRef, input.paidOn);
 
@@ -296,6 +308,7 @@ export async function recordCollection(ref: string, input: CollectionInput, acto
       ...(fee ? { fee } : {}),
       paidOn: input.paidOn,
       invoiceRef: ref,
+      paymentType: tidyPaymentType(input.paymentType),
       note: input.note.trim() ? `${base} · ${input.note.trim()}` : base,
       status: "recorded",
       createdBy: actor.name,
@@ -307,7 +320,7 @@ export async function recordCollection(ref: string, input: CollectionInput, acto
     actor,
     "invoice.collected",
     ref,
-    `${formatMoney(input.amountCents)} collected into ${account.name}, ${formatQuoteDay(input.paidOn)} (${paymentRef})${
+    `${formatMoney(input.amountCents)} collected into ${account.name} by ${tidyPaymentType(input.paymentType)}, ${formatQuoteDay(input.paidOn)} (${paymentRef})${
       fee ? `, less ${feeKindLabel(fee.kind).toLowerCase()} ${formatMoney(fee.cents)}: ${formatMoney(input.amountCents - fee.cents)} deposited` : ""
     }`,
   );

@@ -25,17 +25,18 @@ import { homePath, isModuleEnabled } from "@/lib/businesses";
 import { normalizeModules } from "@/lib/data/businesses";
 import type { Business, BusinessRole, ModuleKey, OptionalModuleKey } from "@/types";
 
-const ALL: ModuleKey[] = ["dashboard", "mail", "ads", "finance", "bookings", "crm", "quotes", "suppliers", "inventory", "sms"];
+const ALL: ModuleKey[] = ["dashboard", "mail", "ads", "finance", "bookings", "crm", "quotes", "suppliers", "costing", "inventory", "sms"];
 
 /** The lists as the business wrote them, in the app's module names. */
 const WANTED: Record<BusinessRole, ModuleKey[]> = {
   // email, quotation, supplier, fleet (now customers and their cars, CRM), accounting, inventory
-  service_advisor: ["mail", "quotes", "suppliers", "crm", "finance", "inventory"],
+  // costing is everyone's (30 Nov 2026)
+  service_advisor: ["mail", "quotes", "suppliers", "costing", "crm", "finance", "inventory"],
   // email, ads, finance, booking, fleet (now CRM), account (money accounts, in Finance)
-  accounting: ["mail", "ads", "finance", "bookings", "crm"],
+  accounting: ["mail", "ads", "finance", "bookings", "crm", "costing"],
   // dashboard, email, ads, finance, booking, customer, records (Finance reports),
   // quotation, supplier, text blasting, fleet (folded into CRM, 11 Nov 2026)
-  marketing_admin: ["dashboard", "mail", "ads", "finance", "bookings", "crm", "quotes", "suppliers", "sms"],
+  marketing_admin: ["dashboard", "mail", "ads", "finance", "bookings", "crm", "quotes", "suppliers", "costing", "sms"],
   // all, and the owner dashboard
   owner: ALL,
 };

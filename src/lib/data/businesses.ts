@@ -90,6 +90,13 @@ export const OPTIONAL_MODULES: ModuleDefinition[] = [
     desc: "Suppliers, what each charges for every part, and how those costs change.",
     href: "/suppliers",
   },
+  {
+    key: "costing",
+    name: "Costing",
+    icon: "gauge",
+    desc: "Every part bought, whose car it was for, and whether it was charged on the DR.",
+    href: "/costing",
+  },
 ];
 
 export const OPTIONAL_MODULE_KEYS: OptionalModuleKey[] = OPTIONAL_MODULES.map(

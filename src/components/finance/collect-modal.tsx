@@ -9,6 +9,7 @@ import { Button } from "@/components/ui";
 import { formatMoney } from "@/lib/format";
 import { amountInput, parseAmount } from "@/lib/quotations";
 import { useFee } from "./fee-fields";
+import { usePaymentType } from "./payment-type-field";
 import type { FeeRule, InvoiceSummary, MoneyAccountSummary } from "@/types";
 
 /**
@@ -40,6 +41,7 @@ export function CollectModal({
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const fee = useFee(feeRules, parseAmount(amount) || 0, "in");
+  const payType = usePaymentType(accounts.find((account) => account.ref === accountRef));
 
   const save = () => {
     const amountCents = parseAmount(amount);
@@ -51,13 +53,17 @@ export function CollectModal({
       setError(`That is more than the ${formatMoney(invoice.outstandingCents)} still owed.`);
       return;
     }
+    if (payType.problem) {
+      setError(payType.problem);
+      return;
+    }
     if (fee.problem) {
       setError(fee.problem);
       return;
     }
     setError(null);
     startTransition(async () => {
-      const result = await collectInvoiceAction(invoice.ref, { accountRef, amountCents, fee: fee.fee, paidOn, note });
+      const result = await collectInvoiceAction(invoice.ref, { accountRef, amountCents, fee: fee.fee, paidOn, paymentType: payType.paymentType, note });
       if (!result.ok) {
         setError(result.error);
         toast({ tone: "error", title: "Collection not recorded", description: result.error, key: "finance-collect" });
@@ -121,6 +127,7 @@ export function CollectModal({
           <input style={INPUT} value={note} maxLength={200} onChange={(event) => setNote(event.target.value)} />
         </Field>
       </div>
+      {payType.field}
       {fee.fields}
     </Modal>
   );

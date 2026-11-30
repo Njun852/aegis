@@ -12,6 +12,37 @@ export type PurchaseOrderStatusFilter = "All" | "Open" | PurchaseOrderStatus;
 
 export type OrderChannel = "Phone" | "Messenger" | "In person" | "Email" | "Other";
 
+/**
+ * What a bought part is for: the shelf, one customer's car, or the shop
+ * itself (tools, cleaners, the shop motorcycle).
+ */
+export type PurchaseUse = "stock" | "job" | "shop";
+
+/**
+ * Who a bought part is for (30 Nov 2026, Costing). A part for a job never
+ * goes on the shelf: it costs its job order directly. Parts for a job are
+ * entered on the job in Costing; a purchase order is for stock or the shop.
+ */
+export interface PurchasePurpose {
+  use: PurchaseUse;
+  /** The job order it was bought for. Null for stock and for the shop. */
+  jobOrderRef: string | null;
+  /** The job order line (the DR's line) it was charged as. Null while it is not on the DR. */
+  jobLineId: string | null;
+}
+
+/**
+ * A supplier's discount on a line, per unit: "415.35 less 22.32 per litre",
+ * "less 5%". The line's cost is always what is left after it.
+ */
+export interface LineDiscount {
+  listCents: number;
+  /** As given, when it was a percentage. Null when it was an amount. */
+  percent: number | null;
+  /** Off each unit. */
+  amountCents: number;
+}
+
 export interface PurchaseOrderLine {
   /** Stable within the order, so receipts can point at it. */
   id: string;
@@ -24,6 +55,10 @@ export interface PurchaseOrderLine {
   qtyReceived: number;
   /** What the supplier was expected to charge per unit, from the price book or as typed. */
   expectedCostCents: number;
+  /** Absent on orders made before Costing, which were all for stock. Null while a draft has not said. */
+  purpose?: PurchasePurpose | null;
+  /** Absent or null when the supplier gave none. The expected cost is already net of it. */
+  discount?: LineDiscount | null;
 }
 
 export interface PurchaseOrderDocument {
@@ -119,9 +154,13 @@ export interface ReceiptLine {
   unitCostCents: number;
   /** From the order line, to show what the supplier was expected to charge. */
   expectedCostCents: number | null;
-  /** Set once the line is in stock. */
+  /** Set once the line is posted: its movement into stock, or "cost-only" for one that never goes on the shelf. */
   moveRef: string | null;
   batchRef: string | null;
+  /** Absent on receipts made before Costing, which were all for stock. */
+  purpose?: PurchasePurpose | null;
+  /** Absent or null when the supplier gave none. The unit cost is already net of it. */
+  discount?: LineDiscount | null;
 }
 
 export interface ReceiptDocument {

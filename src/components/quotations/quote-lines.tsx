@@ -85,6 +85,7 @@ export function QuoteLines({
       change.costText = amountInput(source.costCents);
       change.costNote = source.note;
       change.sku = source.sku;
+      change.supplier = source.supplierName;
       if ((change.unit ?? line.unit).trim() === "") change.unit = source.unit;
       if ((change.priceText ?? line.priceText).trim() === "") {
         change.priceText = amountInput(priceFromCost(source.costCents, markupPercent));
@@ -95,6 +96,7 @@ export function QuoteLines({
       change.costText = "";
       change.costNote = "";
       change.sku = null;
+      change.supplier = "";
     }
     patch(line.id, change);
   };
@@ -105,6 +107,7 @@ export function QuoteLines({
       costText: amountInput(source.costCents),
       costNote: source.note,
       sku: source.sku,
+      ...(source.supplierName ? { supplier: source.supplierName } : {}),
       ...(reprice
         ? { priceText: amountInput(priceFromCost(source.costCents, markupPercent)), origin: "typed" as const }
         : {}),
@@ -216,6 +219,17 @@ export function QuoteLines({
                     <span style={{ fontSize: "10.5px", color: "var(--text-muted)", paddingLeft: 2 }}>
                       Cost: {line.costNote}
                     </span>
+                  )}
+                  {section === "parts" && described && (
+                    <input
+                      aria-label="Supplier, internal"
+                      title="Who it is bought from. Never printed. Costing takes it from here."
+                      style={{ ...CELL, fontSize: "11.5px", padding: "4px 8px", background: "var(--gray-25)", borderStyle: "dashed" }}
+                      value={line.supplier ?? ""}
+                      maxLength={120}
+                      placeholder="Supplier (internal)"
+                      onChange={(event) => patch(line.id, { supplier: event.target.value })}
+                    />
                   )}
                 </span>
                 <input

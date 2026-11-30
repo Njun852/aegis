@@ -47,6 +47,7 @@ export async function listCostSources(business: Business): Promise<QuoteCostSour
       costCents: item.nextCostCents,
       kind: "stock",
       note: `Oldest batch in stock (${item.onHand} on hand)`,
+      supplierName: "",
     });
   }
 
@@ -65,6 +66,7 @@ export async function listCostSources(business: Business): Promise<QuoteCostSour
       costCents: planning.costCents,
       kind: "supplier",
       note: `${planning.supplierName} · ${planning.costDay}`,
+      supplierName: planning.supplierName,
     });
   }
   return sources;

@@ -9,7 +9,9 @@ import { formatAmount, formatQuoteDay } from "@/lib/quotations";
  * or filing: the balance going in ("BALANCE MONEY"), then each day in red with
  * its vouchers (PCV No., particulars, amount), a ruled day total and the
  * balance after the day. Money that came in, such as a petty cash
- * replenishment, has its own Received column so the balance still adds up.
+ * replenishment, has its own Received column so the balance still adds up,
+ * and beside its particulars how it was paid ("GCASH", "QR / CASH"), as on
+ * the daily sales sheet.
  *
  * Built-in fonts, which have no peso sign, so amounts print as plain numbers
  * as on the sheet.
@@ -25,12 +27,13 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", borderBottomWidth: 0.5, borderColor: GRID, minHeight: 16, alignItems: "center" },
   head: { flexDirection: "row", borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#111", paddingVertical: 4, marginTop: 14 },
   headText: { fontFamily: "Helvetica-Bold", fontSize: 8, letterSpacing: 0.3 },
-  date: { width: 52, paddingHorizontal: 3 },
-  voucher: { width: 92, paddingHorizontal: 3 },
+  date: { width: 48, paddingHorizontal: 3 },
+  voucher: { width: 78, paddingHorizontal: 3 },
   particulars: { flex: 1, paddingHorizontal: 3 },
-  amount: { width: 74, paddingHorizontal: 3, textAlign: "right" },
-  received: { width: 70, paddingHorizontal: 3, textAlign: "right" },
-  balance: { width: 78, paddingHorizontal: 3, textAlign: "right" },
+  payType: { width: 78, paddingHorizontal: 3, textAlign: "center" },
+  amount: { width: 64, paddingHorizontal: 3, textAlign: "right" },
+  received: { width: 64, paddingHorizontal: 3, textAlign: "right" },
+  balance: { width: 68, paddingHorizontal: 3, textAlign: "right" },
   bold: { fontFamily: "Helvetica-Bold" },
   red: { color: RED, fontFamily: "Helvetica-Bold" },
   ruled: { borderTopWidth: 0.9, borderColor: "#111", paddingTop: 1 },
@@ -41,6 +44,9 @@ const styles = StyleSheet.create({
   signature: { flex: 1, borderTopWidth: 0.8, borderColor: "#111", paddingTop: 3, fontSize: 8, color: "#444", textAlign: "center" },
   footer: { position: "absolute", bottom: 16, left: 30, right: 30, flexDirection: "row", justifyContent: "space-between", fontSize: 7, color: "#888" },
 });
+
+/** A payment type wraps between words; only one too long for its column is broken. */
+const wholeWord = (word: string) => (word.length > 14 ? (word.match(/.{1,10}/g) ?? [word]) : [word]);
 
 export interface CashSheetPdfProps {
   sheet: CashSheet;
@@ -67,6 +73,7 @@ function CashSheetDocument({ sheet, businessName, accountName, preparedBy, print
           <Text style={[styles.date, styles.headText]}>DATE</Text>
           <Text style={[styles.voucher, styles.headText]}>PCV NO.</Text>
           <Text style={[styles.particulars, styles.headText]}>PARTICULARS</Text>
+          {anyIn && <Text style={[styles.payType, styles.headText]}>PAYMENT TYPE</Text>}
           <Text style={[styles.amount, styles.headText]}>AMOUNT</Text>
           <Text style={[styles.received, styles.headText]}>{anyIn ? "RECEIVED" : ""}</Text>
           <Text style={[styles.balance, styles.headText]}>BALANCE</Text>
@@ -77,6 +84,7 @@ function CashSheetDocument({ sheet, businessName, accountName, preparedBy, print
           <Text style={styles.date} />
           <Text style={styles.voucher} />
           <Text style={[styles.particulars, styles.bold, { textAlign: "right" }]}>BALANCE MONEY</Text>
+          {anyIn && <Text style={styles.payType} />}
           <Text style={[styles.amount, styles.bold]}>{formatAmount(sheet.startCents)}</Text>
           <Text style={styles.received} />
           <Text style={styles.balance} />
@@ -89,6 +97,11 @@ function CashSheetDocument({ sheet, businessName, accountName, preparedBy, print
                 <Text style={[styles.date, styles.red]}>{index === 0 ? sheetDay(day.dateKey) : ""}</Text>
                 <Text style={[styles.voucher, styles.bold, { fontSize: 8 }]}>{row.voucher}</Text>
                 <Text style={styles.particulars}>{row.particulars.toUpperCase()}</Text>
+                {anyIn && (
+                  <Text style={styles.payType} hyphenationCallback={wholeWord}>
+                    {row.paymentType.toUpperCase()}
+                  </Text>
+                )}
                 <Text style={styles.amount}>{row.outCents ? formatAmount(row.outCents) : ""}</Text>
                 <Text style={styles.received}>{row.inCents ? formatAmount(row.inCents) : ""}</Text>
                 <Text style={styles.balance} />
@@ -99,6 +112,7 @@ function CashSheetDocument({ sheet, businessName, accountName, preparedBy, print
               <Text style={styles.date} />
               <Text style={styles.voucher} />
               <Text style={styles.particulars} />
+              {anyIn && <Text style={styles.payType} />}
               <Text style={[styles.amount, styles.ruled]}>{formatAmount(day.outCents)}</Text>
               <Text style={[styles.received, day.inCents ? styles.ruled : {}]}>{day.inCents ? formatAmount(day.inCents) : ""}</Text>
               <Text style={[styles.balance, styles.ruled, styles.bold]}>{formatAmount(day.endCents)}</Text>

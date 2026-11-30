@@ -125,7 +125,7 @@ async function run(proposal: AskProposal, ref: string, modules: string[]): Promi
       return result.ok
         ? {
             ok: true,
-            message: `${result.created ? "Made" : "Already"} ${result.jobOrderRef}.${result.bookingNote ? ` ${result.bookingNote}` : ""}`,
+            message: `${result.created ? "Made" : "Already"} ${result.jobOrderRef}.${result.customerNote ? ` ${result.customerNote}` : ""}${result.bookingNote ? ` ${result.bookingNote}` : ""}`,
             href: `/quotations/jobs/${encodeURIComponent(result.jobOrderRef)}`,
           }
         : result;

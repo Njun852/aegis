@@ -7,7 +7,8 @@ import { postReceiptAction } from "@/app/actions/purchasing";
 import { ColumnLabel, Notice, Panel } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Icon } from "@/components/ui";
-import { variancePercent } from "@/lib/purchasing";
+import { USE_LABEL, purposeOf } from "@/lib/costing";
+import { discountLabel, lineTotal, variancePercent } from "@/lib/purchasing";
 import { formatAmount, formatPeso } from "@/lib/quotations";
 import type { Receipt } from "@/types";
 
@@ -78,22 +79,28 @@ export function ReceiptView({ receipt }: { receipt: Receipt }) {
               <ColumnLabel align="right">Cost each</ColumnLabel>
               <ColumnLabel align="right">Total</ColumnLabel>
               <ColumnLabel align="right">vs expected</ColumnLabel>
-              <ColumnLabel>Batch</ColumnLabel>
+              <ColumnLabel>For</ColumnLabel>
             </div>
             {receipt.lines.map((line) => {
+              const purpose = purposeOf(line);
               const change = variancePercent(line.unitCostCents, line.expectedCostCents);
               return (
                 <div key={line.id} className={GRID} style={{ padding: "9px 4px", borderBottom: "1px solid var(--gray-50)" }}>
                   <span className="flex min-w-0 flex-col leading-tight">
                     <span style={{ fontSize: "12.5px", fontWeight: 500 }}>{line.description}</span>
-                    <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>{line.sku ?? "Not linked to Inventory"}</span>
+                    <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                      {purpose.use === "stock" ? (line.sku ?? "Not linked to Inventory") : purpose.use === "shop" ? "Used by the shop" : "Bought for a job"}
+                    </span>
                   </span>
                   <span style={{ fontSize: "12.5px", textAlign: "right" }}>
                     {line.qty} {line.unit}
                   </span>
-                  <span style={{ fontSize: "12.5px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{formatAmount(line.unitCostCents)}</span>
+                  <span style={{ fontSize: "12.5px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                    {formatAmount(line.unitCostCents)}
+                    {line.discount && <span style={{ display: "block", fontSize: "11px", color: "var(--text-muted)" }}>{discountLabel(line.discount)}</span>}
+                  </span>
                   <span style={{ fontSize: "12.5px", fontWeight: 600, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                    {formatAmount(line.qty * line.unitCostCents)}
+                    {formatAmount(lineTotal(line))}
                   </span>
                   <span
                     title={line.expectedCostCents !== null ? `Expected ${formatAmount(line.expectedCostCents)}` : undefined}
@@ -101,8 +108,10 @@ export function ReceiptView({ receipt }: { receipt: Receipt }) {
                   >
                     {change === null ? "—" : change === 0 ? "as expected" : `${change > 0 ? "+" : ""}${change}%`}
                   </span>
-                  <span style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px", color: line.moveRef ? "var(--text-primary)" : "var(--status-warning)" }}>
-                    {line.batchRef ?? (line.moveRef === "cost-only" ? "cost only" : line.moveRef ? line.moveRef : "not yet")}
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: "11.5px", color: line.moveRef ? "var(--text-primary)" : "var(--status-warning)", overflowWrap: "anywhere" }}>
+                    {line.moveRef && purpose.use !== "stock" ? (
+                      purpose.jobOrderRef ?? USE_LABEL[purpose.use]
+                    ) : line.batchRef ?? (line.moveRef === "cost-only" ? "cost only" : line.moveRef ? line.moveRef : "not yet")}
                   </span>
                 </div>
               );

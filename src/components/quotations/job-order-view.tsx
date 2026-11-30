@@ -9,6 +9,9 @@ import {
   saveJobLineChecklistAction,
   takeJobStockAction,
 } from "@/app/actions/quotations";
+import { AssignModal, targetOfPurchase, type AssignTarget } from "@/components/costing/assign-modal";
+import { DrField } from "@/components/costing/dr-field";
+import { FillModal } from "@/components/costing/fill-modal";
 import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Icon } from "@/components/ui";
 import { CELL, NUMBER_CELL, Notice } from "@/components/forms/form-kit";
@@ -16,8 +19,19 @@ import { MatchList, matchKeys, type MatchOption } from "@/components/forms/match
 import { jobOrderLabel } from "@/lib/job-orders";
 import { formatPeso } from "@/lib/quotations";
 import { jobStatusTone } from "./job-orders-panel";
+import { PartCost } from "./part-cost";
 import { ScanBeside, ScanPane, SideBySideToggle, useSideBySide } from "./scan-beside";
-import type { BookingStatus, JobOrder, JobOrderEvent, JobOrderLineView, QuotePhotoView } from "@/types";
+import { purchasesCost } from "@/lib/job-orders";
+import type {
+  BookingStatus,
+  JobChoice,
+  JobCosting,
+  JobOrder,
+  JobOrderEvent,
+  JobOrderLineView,
+  JobPurchase,
+  QuotePhotoView,
+} from "@/types";
 
 const CARD = {
   background: "var(--surface-card)",
@@ -33,6 +47,9 @@ export function JobOrderView({
   photo,
   events,
   suppliers,
+  costing,
+  jobChoices,
+  todayKey,
 }: {
   jobOrder: JobOrder;
   /** The linked booking and its status. Null with no booking or with Bookings off. */
@@ -45,9 +62,21 @@ export function JobOrderView({
   events: JobOrderEvent[];
   /** Active suppliers from Suppliers, suggested where each part was bought. Empty with Suppliers off. */
   suppliers: SupplierOption[];
+  /** Its costing, for entering what was bought. Null with Costing off: the checklist then takes a supplier and cost. */
+  costing: JobCosting | null;
+  /** Other job orders, for moving a purchase entered on the wrong one. */
+  jobChoices: JobChoice[];
+  /** Today in Manila. */
+  todayKey: string;
 }) {
   const router = useRouter();
   const toast = useToast();
+  const [entering, setEntering] = useState(false);
+  const [target, setTarget] = useState<AssignTarget | null>(null);
+  const costingEnabled = costing !== null;
+  // A part with a PO No. on the quotation or a cost typed here is bought already; its invoice can still be entered.
+  const toEnter = costing?.rows.filter((row) => row.outstandingQty > 0 && row.status !== "matched").length ?? 0;
+  const editPurchase = costingEnabled && jobOrder.status !== "Cancelled" ? (purchase: JobPurchase) => setTarget(targetOfPurchase(purchase)) : null;
   const [pending, startTransition] = useTransition();
   const [sideBySide, setSideBySide] = useSideBySide();
   const cancelled = jobOrder.status === "Cancelled";
@@ -112,7 +141,11 @@ export function JobOrderView({
     });
   };
 
-  const hasActual = jobOrder.stockLines > 0 || jobOrder.costedLines > 0 || jobOrder.lines.some((line) => line.boughtCostCents !== null);
+  const hasActual =
+    jobOrder.stockLines > 0 ||
+    jobOrder.costedLines > 0 ||
+    jobOrder.unmatchedPurchases.length > 0 ||
+    jobOrder.lines.some((line) => line.boughtCostCents !== null || line.purchases.length > 0);
   const subtotal = jobOrder.lines.reduce((sum, line) => sum + Math.round(line.qty * line.unitPriceCents), 0);
   const vehicle = [jobOrder.vehicle.plate, jobOrder.vehicle.makeModel].filter(Boolean).join(" · ");
 
@@ -142,6 +175,16 @@ export function JobOrderView({
               <Icon name="pen-line" size={14} />
               Change on {jobOrder.quotationRef}
             </Link>
+          )}
+          {costingEnabled && (
+            <Button variant="ghost" icon="gauge" onClick={() => router.push(`/costing?job=${encodeURIComponent(jobOrder.ref)}`)}>
+              Costing
+            </Button>
+          )}
+          {costingEnabled && !cancelled && (
+            <Button icon="package" variant={toEnter ? "primary" : "secondary"} onClick={() => setEntering(true)}>
+              {toEnter ? `Enter parts bought (${toEnter})` : "Add part bought"}
+            </Button>
           )}
           {!cancelled && (
             <Button variant="ghost" disabled={pending} onClick={cancel}>
@@ -182,11 +225,12 @@ export function JobOrderView({
 
       <ScanBeside photoRef={photo?.ref ?? null} note={photo?.note} on={sideBySide}>
       <section
-        className={photo && sideBySide ? "grid grid-cols-2 gap-x-6 gap-y-3" : "grid grid-cols-2 gap-x-6 gap-y-3 wide:grid-cols-4"}
+        className={photo && sideBySide ? "grid grid-cols-2 gap-x-6 gap-y-3" : "grid grid-cols-2 gap-x-6 gap-y-3 wide:grid-cols-5"}
         style={{ ...CARD, padding: "14px 16px" }}
       >
         <Fact label="Customer" value={jobOrder.billTo.name || jobOrder.billTo.company || "—"} sub={jobOrder.billTo.phone} />
         <Fact label="Vehicle" value={vehicle || "—"} />
+        <Fact label="DR No." value={<DrField jobRef={jobOrder.ref} drNos={jobOrder.drNos} disabled={cancelled} />} />
         <Fact label="Approved" value={formatPeso(jobOrder.approvedTotalCents)} sub={`${jobOrder.poNumber ? `PO ${jobOrder.poNumber} · ` : ""}${jobOrder.approvedByCustomer} · ${jobOrder.approvedAt}`} />
         <Fact
           label="From"
@@ -249,11 +293,34 @@ export function JobOrderView({
                       line={line}
                       locked={cancelled}
                       suppliers={suppliers}
+                      costingEnabled={costingEnabled}
+                      onEditPurchase={editPurchase}
                     />
                   ))}
                 </tbody>
               );
             })}
+            {jobOrder.unmatchedPurchases.length > 0 && (
+              <tbody>
+                <tr style={{ borderTop: "1px solid var(--border-default)" }}>
+                  <td colSpan={5} style={{ padding: "10px 0 4px", fontSize: "11.5px", fontWeight: 700, letterSpacing: ".04em", textTransform: "uppercase", color: "var(--status-warning)" }}>
+                    Bought, not on the DR
+                  </td>
+                </tr>
+                {jobOrder.unmatchedPurchases.map((purchase) => (
+                  <tr key={`${purchase.receiptRef}:${purchase.receiptLineId}`} style={{ borderTop: "1px solid var(--border-subtle)", verticalAlign: "top" }}>
+                    <td style={{ padding: "8px 16px 8px 0" }}>
+                      {purchase.description}
+                      <PurchaseLine purchase={purchase} onEdit={editPurchase} />
+                    </td>
+                    <td style={{ padding: "8px 0", textAlign: "right" }}>{purchase.qty}</td>
+                    <td style={{ padding: "8px 0 8px 8px", textAlign: "right", fontWeight: 600 }}>{formatPeso(purchase.costCents)}</td>
+                    <td style={{ padding: "8px 14px 8px 8px", textAlign: "right", color: "var(--text-muted)" }}>—</td>
+                    <td style={{ borderLeft: "1px solid var(--border-default)" }} />
+                  </tr>
+                ))}
+              </tbody>
+            )}
           </table>
         </div>
 
@@ -303,6 +370,11 @@ export function JobOrderView({
       </ScanBeside>
 
       {photo && !sideBySide && <ScanPane photoRef={photo.ref} note={photo.note} />}
+
+      {entering && costing && (
+        <FillModal job={costing} suppliers={suppliers.map((supplier) => supplier.name)} todayKey={todayKey} onClose={() => setEntering(false)} />
+      )}
+      {target && <AssignModal target={target} jobs={jobChoices} onClose={() => setTarget(null)} />}
     </div>
   );
 }
@@ -338,11 +410,15 @@ function ChecklistRow({
   line,
   locked,
   suppliers,
+  costingEnabled,
+  onEditPurchase,
 }: {
   jobRef: string;
   line: JobOrderLineView;
   locked: boolean;
   suppliers: SupplierOption[];
+  costingEnabled: boolean;
+  onEditPurchase: ((purchase: JobPurchase) => void) | null;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -354,7 +430,9 @@ function ChecklistRow({
   // A part taken from Inventory has its cost from the batches it drew.
   const costFromStock = line.stockState === "taken";
 
-  const save = (next: { checked: boolean; supplierName: string; cost: string }) => {
+  const save = (typed: { checked: boolean; supplierName: string; cost: string }) => {
+    // With Costing on the cost has boxes of its own, so ticking must not write back an older one.
+    const next = costingEnabled ? { ...typed, cost: costText(line.boughtCostCents), supplierName: line.supplierName } : typed;
     const unchanged =
       next.checked === line.checked &&
       next.supplierName.trim() === line.supplierName &&
@@ -414,7 +492,27 @@ function ChecklistRow({
           {line.description}
         </span>
         <StockLine line={line} />
-        {part && (
+        {line.purchases.map((purchase) => (
+          <PurchaseLine key={`${purchase.receiptRef}:${purchase.receiptLineId}`} purchase={purchase} onEdit={onEditPurchase} />
+        ))}
+        {costingEnabled && line.purchases.length === 0 && (line.po || line.supplierName || line.quotedSupplier) && (
+          <span style={{ display: "block", fontSize: "11px", color: "var(--text-muted)", marginTop: 2 }}>
+            {[line.po && `PO ${line.po}`, line.supplierName || line.quotedSupplier].filter(Boolean).join(" · ")}
+          </span>
+        )}
+        {part && costingEnabled && line.purchases.length === 0 && !costFromStock && (
+          <PartCost
+            target={{ jobRef, lineId: line.id }}
+            description={line.description}
+            qty={line.qty}
+            listCents={line.boughtListCents}
+            discount={line.boughtDiscount}
+            quotedCents={line.quotedCostCents}
+            locked={locked}
+          />
+        )}
+        {/* A part on a supplier's receipt has its supplier and cost from there; with Costing on, all are entered together. */}
+        {part && !costingEnabled && line.purchases.length === 0 && (
           <span className="flex flex-wrap items-center" style={{ gap: 6, marginTop: 6 }}>
             <span className="relative" style={{ flex: "1 1 150px", minWidth: 0 }}>
               <input
@@ -498,6 +596,41 @@ function ChecklistRow({
   );
 }
 
+/** "Bought 2 from Sanden · PO 37247 · invoice 4642 · GR-1003", under the part it was for. Clicked to correct it. */
+function PurchaseLine({ purchase, onEdit }: { purchase: JobPurchase; onEdit: ((purchase: JobPurchase) => void) | null }) {
+  const text = [
+    `Bought ${purchase.qty} from ${purchase.supplierName}`,
+    purchase.poNumber && `PO ${purchase.poNumber}`,
+    purchase.receiptNo && `invoice ${purchase.receiptNo}`,
+    purchase.receiptRef,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const style = { display: "block", fontSize: "11px", marginTop: 2, textAlign: "left" } as const;
+  if (!onEdit) return <span style={{ ...style, color: "var(--text-muted)" }}>{text}</span>;
+  return (
+    <>
+    <button
+      type="button"
+      title="Correct or remove this entry"
+      onClick={() => onEdit(purchase)}
+      style={{ ...style, border: "none", background: "none", padding: 0, cursor: "pointer", fontFamily: "var(--font-body)", color: "var(--text-accent)" }}
+    >
+      {text}
+    </button>
+    <PartCost
+      target={{ receiptRef: purchase.receiptRef, receiptLineId: purchase.receiptLineId }}
+      description={purchase.description}
+      qty={purchase.qty}
+      listCents={purchase.listCents}
+      discount={purchase.discount}
+      quotedCents={null}
+      locked={false}
+    />
+    </>
+  );
+}
+
 /** Where a line stands with Inventory, under its description. */
 function StockLine({ line }: { line: JobOrderLineView }) {
   if (line.stockState === "none") return null;
@@ -522,13 +655,15 @@ function StockLine({ line }: { line: JobOrderLineView }) {
 }
 
 /**
- * The line's cost: what its stock cost when taken, or what it was bought for
- * as written on the checklist, otherwise the quoted cost, labelled so the
+ * The line's cost: what its stock cost when taken and its purchases cost, or
+ * what it was bought for as written on the checklist, otherwise the quoted cost, labelled so the
  * two are never mistaken for each other.
  */
 function LineCost({ line }: { line: JobOrderLineView }) {
   const quoted = line.quotedCostCents === null ? null : Math.round(line.qty * line.quotedCostCents);
-  const actual = line.actualCostCents ?? line.boughtCostCents;
+  const bought = line.purchases.length ? purchasesCost(line.purchases) : null;
+  const actual =
+    line.actualCostCents !== null ? line.actualCostCents + (bought ?? 0) : (bought ?? line.boughtCostCents);
   if (actual !== null) {
     const diff = quoted === null ? 0 : actual - quoted;
     return (

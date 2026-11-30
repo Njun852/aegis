@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { isEmailComplete, isPhoneComplete } from "@/lib/crm";
 import { requireModule } from "@/lib/dal/businesses";
 import {
   createCustomer,
@@ -17,9 +18,6 @@ function refresh() {
   revalidatePath("/bookings");
 }
 
-/** A loose check: enough to catch a name typed into the email box, not RFC 5322. */
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 function readInput(get: (key: string) => string): { value: CustomerInput } | { error: string } {
   const value: CustomerInput = {
     name: get("name"),
@@ -29,10 +27,10 @@ function readInput(get: (key: string) => string): { value: CustomerInput } | { e
     notes: get("notes"),
   };
   if (!value.name) return { error: "A customer needs a name." };
-  if (value.email && !EMAIL.test(value.email)) {
+  if (value.email && !isEmailComplete(value.email)) {
     return { error: "That email address does not look complete." };
   }
-  if (value.phone && value.phone.replace(/\D/g, "").length < 7) {
+  if (value.phone && !isPhoneComplete(value.phone)) {
     return { error: "That phone number looks too short." };
   }
   return { value };

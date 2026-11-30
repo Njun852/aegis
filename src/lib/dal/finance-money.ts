@@ -3,6 +3,7 @@ import "server-only";
 import { manilaDateKey } from "@/lib/booking-slots";
 import { MONEY_NATURES, feeKindLabel, findDuplicates, moneyEntryProblem, moneyNatureLabel } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
+import { paymentTypeProblem, tidyPaymentType } from "@/lib/payment-types";
 import { formatQuoteDay } from "@/lib/quotations";
 import { DuplicateError, logFinanceEvent, moneyAccounts, payments, recordAudit, toPaymentView, unconfirmed } from "./finance";
 import { assertCanPayIn, assertCanPayOut, pettyCashVoucher } from "./finance-accounts";
@@ -29,7 +30,8 @@ function todayKey(): string {
 export type MoneyEntryResult = { kind: "invoice" | "bill" | "payment"; ref: string };
 
 export async function recordMoney(input: MoneyEntryInput, actor: FinanceActor): Promise<MoneyEntryResult> {
-  const problem = moneyEntryProblem(input, todayKey());
+  const problem =
+    moneyEntryProblem(input, todayKey()) ?? (input.direction === "in" ? paymentTypeProblem(input.paymentType) : null);
   if (problem) throw new InputError(problem);
   const nature = MONEY_NATURES.find((entry) => entry.key === input.nature)!;
   const description = input.description.trim();
@@ -47,7 +49,7 @@ export async function recordMoney(input: MoneyEntryInput, actor: FinanceActor): 
         responsiblePerson: actor.name,
         remarks: description,
         nextFollowUpDate: null,
-        collectedInto: { accountRef: input.accountRef, paidOn: input.paidOn, fee: input.fee },
+        collectedInto: { accountRef: input.accountRef, paidOn: input.paidOn, fee: input.fee, paymentType: input.paymentType },
         confirmedDuplicates: input.confirmedDuplicates,
       },
       actor,
@@ -116,6 +118,7 @@ export async function recordMoney(input: MoneyEntryInput, actor: FinanceActor): 
       ...(party ? { party } : {}),
       ...(reference ? { reference } : {}),
       ...(pcvNo ? { pcvNo } : {}),
+      ...(input.direction === "in" ? { paymentType: tidyPaymentType(input.paymentType) } : {}),
       note: description,
       status: "recorded",
       createdBy: actor.name,
@@ -130,6 +133,7 @@ export async function recordMoney(input: MoneyEntryInput, actor: FinanceActor): 
       `${nature.label}: ${formatMoney(input.amountCents)} ${input.direction === "in" ? "into" : "from"} ${account.name} on ${formatQuoteDay(input.paidOn)}`,
       party,
       pcvNo,
+      input.direction === "in" && `by ${tidyPaymentType(input.paymentType)}`,
       reference && `ref. ${reference}`,
       fee && `${feeKindLabel(fee.kind).toLowerCase()} ${formatMoney(fee.cents)}`,
       matches.length > 0 && `saved past the duplicate warning for ${matches.map((match) => match.ref).join(", ")}`,

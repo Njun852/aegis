@@ -1,22 +1,30 @@
 import "server-only";
 
+import { FOR_STOCK, goesToStock, purposeOf, tidyPurpose } from "@/lib/costing";
 import { formatDate } from "@/lib/fleet";
 import {
   OPEN_STATUSES,
+  discountLabel,
   expectedTotal,
+  lineTotal,
+  netCost,
   outstanding,
   planRestock,
+  readDiscount,
   receiptVariance,
   receivedStatus,
 } from "@/lib/purchasing";
-import { formatQuoteDay, manilaDateKey, newLineId } from "@/lib/quotations";
+import { formatPeso, formatQuoteDay, manilaDateKey, newLineId } from "@/lib/quotations";
 import { compareParts, planningCost } from "@/lib/suppliers";
 import { listInventory, recordStockMove } from "./inventory";
+import { logJobEvent } from "./job-orders";
+import { assertPurposes, purchaseWording } from "./job-purchases";
 import { InputError, insertWithRef } from "./refs";
 import { verifySession } from "./session";
 import { findSupplier, listSupplierItems, recordCost } from "./suppliers";
 import { tenantScope } from "./tenant";
 import type {
+  BillDocument,
   PurchaseOrder,
   PurchaseOrderDocument,
   PurchaseOrderInput,
@@ -38,6 +46,7 @@ import type {
 const orders = () => tenantScope<PurchaseOrderDocument>("purchaseOrders");
 const receipts = () => tenantScope<ReceiptDocument>("receipts");
 const suppliers = () => tenantScope<SupplierDocument>("suppliers");
+const bills = () => tenantScope<BillDocument>("bills");
 
 async function supplierNames(): Promise<Map<string, string>> {
   const collection = await suppliers();
@@ -96,7 +105,7 @@ function toReceipt(doc: ReceiptDocument, names: Map<string, string>): Receipt {
     status: doc.status,
     stocked: doc.stocked,
     notes: doc.notes,
-    totalCents: doc.lines.reduce((sum, line) => sum + line.qty * line.unitCostCents, 0),
+    totalCents: doc.lines.reduce((sum, line) => sum + lineTotal(line), 0),
     varianceCents: receiptVariance(doc.lines),
   };
 }
@@ -141,6 +150,7 @@ async function assertSupplierInUse(ref: string) {
 
 export async function createOrder(input: PurchaseOrderInput, origin: "typed" | "low-stock" = "typed"): Promise<string> {
   await assertSupplierInUse(input.supplierRef);
+  await assertPurposes(input.lines);
   const { userId } = await verifySession();
   const collection = await orders();
   const now = new Date();
@@ -182,6 +192,7 @@ export async function updateOrder(ref: string, input: PurchaseOrderInput): Promi
     return;
   }
   if (input.supplierRef !== doc.supplierRef) await assertSupplierInUse(input.supplierRef);
+  await assertPurposes(input.lines);
   await collection.updateOne(
     { ref },
     {
@@ -221,6 +232,7 @@ export async function recordDelivery(
   if (toCome.length === 0) throw new InputError(`Every part on ${ref} has arrived already.`);
   const unpriced = toCome.find((line) => line.expectedCostCents <= 0);
   if (unpriced) throw new InputError(`${unpriced.description}: enter what it cost before recording the delivery.`);
+  await assertPurposes(toCome);
 
   // Receiving needs an order that has been placed; a delivery recorded
   // straight away was placed on its request date.
@@ -253,6 +265,8 @@ export async function recordDelivery(
         qty: outstanding(line),
         unitCostCents: line.expectedCostCents,
         expectedCostCents: line.expectedCostCents,
+        purpose: purposeOf(line),
+        discount: line.discount ?? null,
       })),
     },
     stocked,
@@ -335,6 +349,7 @@ export async function receiveGoods(input: ReceiptInput, stocked: boolean): Promi
     }
   }
 
+  await assertPurposes(input.lines);
   const { userId } = await verifySession();
   const collection = await receipts();
   const ref = await insertWithRef(collection, "GR-", 1001, (next) =>
@@ -345,7 +360,7 @@ export async function receiveGoods(input: ReceiptInput, stocked: boolean): Promi
       receiptNo: input.receiptNo,
       ...(input.poNumber ? { poNumber: input.poNumber } : {}),
       receivedDate: input.receivedDate,
-      lines: input.lines.map((line) => ({ ...line, moveRef: null, batchRef: null })),
+      lines: input.lines.map((line) => ({ ...line, purpose: tidyPurpose(purposeOf(line)), moveRef: null, batchRef: null })),
       status: "Posting",
       stocked,
       notes: input.notes,
@@ -358,8 +373,10 @@ export async function receiveGoods(input: ReceiptInput, stocked: boolean): Promi
 }
 
 /**
- * Posts each line not yet posted: stock in (opening its batch), the order
- * line's received quantity, the supplier's cost. A line records its movement
+ * Posts each line not yet posted: stock in (opening its batch) when it is for
+ * the shelf, the order line's received quantity, the supplier's cost. A part
+ * for a job or the shop never goes on the shelf; its job order reads its cost
+ * from here. A line records its movement
  * the moment it is in stock, so running this again after an interruption
  * picks up where it stopped and never adds stock twice.
  */
@@ -392,7 +409,8 @@ export async function postReceipt(ref: string): Promise<void> {
       if (line.moveRef) continue;
       let sku = line.sku;
 
-      if (doc.stocked) {
+      const purpose = purposeOf(line);
+      if (doc.stocked && goesToStock(line)) {
         // By SKU when linked, which always finds the item; by name for a new
         // one, which creates it on first receipt.
         const move = await recordStockMove({
@@ -418,7 +436,7 @@ export async function postReceipt(ref: string): Promise<void> {
           { arrayFilters: [{ "l.id": line.id }] },
         );
       } else {
-        // No Inventory: the line is posted when its cost is recorded.
+        // Nothing for the shelf: the line is posted when its cost is recorded.
         await collection.updateOne(
           { ref },
           { $set: { "lines.$[l].moveRef": "cost-only" } },
@@ -443,6 +461,16 @@ export async function postReceipt(ref: string): Promise<void> {
         source: "purchase",
         documentRef,
       });
+
+      if (purpose.use === "job" && purpose.jobOrderRef) {
+        await logJobEvent(
+          purpose.jobOrderRef,
+          "purchase",
+          `Bought ${purchaseWording({ ...line, supplierName: supplier.name, poNumber: doc.poNumber ?? "", receiptNo: doc.receiptNo })}${
+            purpose.jobLineId ? "" : ", not on the DR yet"
+          }.`,
+        );
+      }
     }
 
     if (doc.purchaseOrderRef) {
@@ -461,6 +489,80 @@ export async function postReceipt(ref: string): Promise<void> {
     await collection.updateOne({ ref }, { $unset: { lockedUntil: "" } });
     throw error;
   }
+}
+
+/**
+ * Takes back a part entered for a job or the shop by mistake, so it can be
+ * entered again. Refused once it is on a purchase order, in stock, or billed
+ * in Finance: those records are corrected where they are kept. The supplier's
+ * price book keeps the cost until the next purchase replaces it.
+ */
+export async function removePurchase(ref: string, lineId: string): Promise<string | null> {
+  const { collection, doc, line } = await correctable(ref, lineId);
+
+  await collection.updateOne({ ref }, { $pull: { lines: { id: lineId } } });
+  await collection.deleteOne({ ref, lines: { $size: 0 } });
+
+  const jobRef = line.purpose?.use === "job" ? line.purpose.jobOrderRef : null;
+  if (jobRef) {
+    const supplier = await findSupplier(doc.supplierRef);
+    await logJobEvent(
+      jobRef,
+      "purchase",
+      `Entry removed: ${purchaseWording({ ...line, supplierName: supplier?.name ?? doc.supplierRef, poNumber: doc.poNumber ?? "", receiptNo: doc.receiptNo })}.`,
+    );
+  }
+  return jobRef;
+}
+
+/** Corrects what a part on a supplier's invoice cost, on the same terms as removing it. The price book follows. */
+export async function savePurchaseCost(ref: string, lineId: string, listCents: number, less: string): Promise<string | null> {
+  const { collection, doc, line } = await correctable(ref, lineId);
+  const discount = readDiscount(listCents, less);
+  if (discount === undefined) throw new InputError(`${line.description}: the discount must be an amount or a percentage below the price.`);
+  const unitCostCents = netCost(listCents, discount);
+  await collection.updateOne(
+    { ref },
+    { $set: { "lines.$[l].unitCostCents": unitCostCents, "lines.$[l].discount": discount } },
+    { arrayFilters: [{ "l.id": lineId }] },
+  );
+  if (unitCostCents !== line.unitCostCents) {
+    await recordCost({
+      supplierRef: doc.supplierRef,
+      description: line.description,
+      sku: line.sku,
+      unit: line.unit,
+      costCents: unitCostCents,
+      source: "purchase",
+      documentRef: [doc.ref, doc.receiptNo && `No. ${doc.receiptNo}`].filter(Boolean).join(" · "),
+    });
+  }
+  const jobRef = line.purpose?.use === "job" ? line.purpose.jobOrderRef : null;
+  if (jobRef) {
+    await logJobEvent(
+      jobRef,
+      "purchase",
+      `${line.description}: cost ${formatPeso(lineTotal({ qty: line.qty, unitCostCents }))}${
+        discount ? ` (${discountLabel(discount)} each)` : ""
+      }, was ${formatPeso(lineTotal(line))}.`,
+    );
+  }
+  return jobRef;
+}
+
+/** A purchase entered on a job order that may still change, or the reason it may not. */
+async function correctable(ref: string, lineId: string) {
+  const collection = await receipts();
+  const doc = await collection.findOne({ ref });
+  const line = doc?.lines.find((entry) => entry.id === lineId);
+  if (!doc || !line) throw new InputError("That entry is no longer on file.");
+  if (doc.status !== "Posted" || !line.moveRef) throw new InputError(`${ref} is still being posted.`);
+  if (line.batchRef) throw new InputError(`${line.description} went into stock, so it is corrected on Inventory.`);
+  if (doc.purchaseOrderRef) throw new InputError(`${line.description} is on ${doc.purchaseOrderRef}, which keeps what was ordered.`);
+  const billCollection = await bills();
+  const bill = await billCollection.findOne({ $or: [{ receiptRef: ref }, { voidedReceiptRef: ref }] });
+  if (bill) throw new InputError(`${ref} is billed in Finance as ${bill.ref}, so its amount can no longer change here.`);
+  return { collection, doc, line };
 }
 
 // ---- Restocking ---------------------------------------------------------------------
@@ -533,6 +635,7 @@ export async function draftRestockOrders(skus: string[]): Promise<string[]> {
             unit: entry.unit,
             qtyOrdered: entry.qty,
             expectedCostCents: entry.costCents ?? 0,
+            purpose: FOR_STOCK,
           })),
         },
         "low-stock",
@@ -543,15 +646,21 @@ export async function draftRestockOrders(skus: string[]): Promise<string[]> {
 }
 
 /**
- * Receipts posted for costs only (the business has no Inventory), as day
- * totals. Stocked receipts are already in `purchasesByMonth` through their
- * movements, so they are left out here to avoid counting a purchase twice.
+ * Purchases that never went on the shelf, as day totals: parts for a job or
+ * the shop, and everything when the business has no Inventory. Parts that
+ * went into stock are already in `purchasesByMonth` through their movements,
+ * so they are left out here to avoid counting a purchase twice.
  */
 export async function costOnlyReceiptTotals(): Promise<{ dateKey: string; cents: number }[]> {
   const collection = await receipts();
-  const docs = await collection.find({ stocked: false, status: "Posted" }).toArray();
-  return docs.map((doc) => ({
-    dateKey: doc.receivedDate,
-    cents: doc.lines.reduce((sum, line) => sum + line.qty * line.unitCostCents, 0),
-  }));
+  const docs = await collection.find({ status: "Posted" }).toArray();
+  return docs
+    .map((doc) => ({
+      dateKey: doc.receivedDate,
+      cents: doc.lines
+        // Not in a batch, so not in a movement either.
+        .filter((line) => !line.batchRef)
+        .reduce((sum, line) => sum + lineTotal(line), 0),
+    }))
+    .filter((day) => day.cents > 0);
 }

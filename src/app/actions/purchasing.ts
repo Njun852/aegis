@@ -9,13 +9,14 @@ import {
   draftRestockOrders,
   findDuplicateReceipt,
   postReceipt,
-
   recordDelivery,
   updateOrder,
 } from "@/lib/dal/purchasing";
 import { InputError } from "@/lib/dal/refs";
+import { purposeProblem } from "@/lib/costing";
 import { cleanPoNumber, poNumberProblem } from "@/lib/inventory";
-import { MAX_ORDER_LINES, MAX_UNITS } from "@/lib/purchasing";
+import { readPurpose } from "@/lib/purchase-purpose";
+import { MAX_ORDER_LINES, MAX_UNITS, discountInput, netCost, readDiscount } from "@/lib/purchasing";
 import { MAX_AMOUNT_CENTS, isDateKey, manilaDateKey, newLineId } from "@/lib/quotations";
 import type { DeliveryInput, PurchaseOrderInput } from "@/types";
 
@@ -26,6 +27,7 @@ function refresh() {
   // Receiving changes stock, costs and so quotation costing.
   revalidatePath("/inventory");
   revalidatePath("/quotations");
+  revalidatePath("/costing");
 }
 
 function text(value: unknown, max: number): string {
@@ -71,14 +73,20 @@ function readOrder(raw: PurchaseOrderInput, inventory: boolean): PurchaseOrderIn
   if (!Array.isArray(raw.lines)) throw new InputError("The order lines could not be read.");
 
   const lines = raw.lines
-    .map((line) => ({
-      id: text(line?.id, 40) || newLineId(),
-      description: text(line?.description, 160),
-      sku: inventory ? text(line?.sku, 40) || null : null,
-      unit: text(line?.unit, 20),
-      qtyOrdered: line?.qtyOrdered as number,
-      expectedCostCents: line?.expectedCostCents as number,
-    }))
+    .map((line) => {
+      const purpose = readPurpose(line?.purpose);
+      return {
+        id: text(line?.id, 40) || newLineId(),
+        description: text(line?.description, 160),
+        // Only a part for the shelf names an Inventory item.
+        sku: inventory && (!purpose || purpose.use === "stock") ? text(line?.sku, 40) || null : null,
+        unit: text(line?.unit, 20),
+        qtyOrdered: line?.qtyOrdered as number,
+        expectedCostCents: line?.expectedCostCents as number,
+        discount: line?.discount ?? null,
+        purpose,
+      };
+    })
     .filter((line) => line.description || line.sku);
   if (lines.length === 0) throw new InputError("Add at least one part to the order.");
   if (lines.length > MAX_ORDER_LINES) throw new InputError(`An order holds ${MAX_ORDER_LINES} lines at most.`);
@@ -86,6 +94,16 @@ function readOrder(raw: PurchaseOrderInput, inventory: boolean): PurchaseOrderIn
     if (!line.description) throw new InputError("Every line needs a description.");
     line.qtyOrdered = wholeUnits(line.qtyOrdered, line.description);
     line.expectedCostCents = cents(line.expectedCostCents, line.description, true);
+    if (line.discount) {
+      // Worked out again here, so the net cost and its discount can never disagree.
+      const listCents = cents(line.discount.listCents, line.description, false);
+      const percent = line.discount.percent === null ? null : Number(line.discount.percent);
+      const typed = discountInput({ listCents, percent, amountCents: Number(line.discount.amountCents) });
+      const discount = readDiscount(listCents, typed);
+      if (discount === undefined) throw new InputError(`${line.description}: the discount is not an amount or a percentage below the price.`);
+      line.discount = discount;
+      line.expectedCostCents = netCost(listCents, discount);
+    }
   }
   return { supplierRef, notes: text(raw.notes, 600), requestDate, deliveryDate, lines };
 }
@@ -122,6 +140,10 @@ export async function recordDeliveryAction(
     if (!input.deliveryDate) throw new InputError("Enter the date the parts were delivered.");
     const unpriced = input.lines.find((line) => line.expectedCostCents <= 0);
     if (unpriced) throw new InputError(`${unpriced.description}: enter what it cost.`);
+    for (const line of input.lines) {
+      const problem = purposeProblem(line.purpose);
+      if (problem) throw new InputError(`${line.description}: ${problem}`);
+    }
     // Parts going into stock must name their PO, like a stock in typed on Inventory.
     const poNumber = cleanPoNumber(typeof paperwork?.poNumber === "string" ? paperwork.poNumber : "");
     const poProblem = poNumberProblem(poNumber);

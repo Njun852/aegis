@@ -239,6 +239,13 @@ export interface PaymentDocument {
    * Each is used once among recorded payments. Absent before 28 Nov 2026.
    */
   pcvNo?: string;
+  /**
+   * How money in was paid: "Cash", "Credit card", "GCash / QR" or whatever was
+   * typed. Not the account it went into: a QR and a card payment can reach the
+   * same bank account. Absent on money out, transfers and adjustments, and
+   * before 30 Nov 2026.
+   */
+  paymentType?: string;
   note: string;
   status: "recorded" | "void";
   voidReason?: string;
@@ -457,6 +464,8 @@ export interface IntakePostInput {
   fee: PaymentFeeInput | null;
   /** The petty cash voucher, when a bill is paid out of a cash account. */
   pcvNo?: string;
+  /** How it was paid, when an invoice was already collected. */
+  paymentType?: string;
   description: string;
   confirmedDuplicates: string[];
 }
@@ -552,6 +561,8 @@ export interface MoneyEntryInput {
   category: ExpenseCategory | null;
   /** The petty cash voucher; required for money out of a cash account, ignored otherwise. */
   pcvNo: string;
+  /** How money in was paid; required for money in, ignored for money out. */
+  paymentType: string;
   confirmedDuplicates: string[];
 }
 
@@ -679,13 +690,13 @@ export interface InvoiceInput {
   remarks: string;
   nextFollowUpDate: DateKey | null;
   /** Collected in full when it was entered: a cash sale. */
-  collectedInto: { accountRef: string; paidOn: DateKey; fee: PaymentFeeInput | null } | null;
+  collectedInto: { accountRef: string; paidOn: DateKey; fee: PaymentFeeInput | null; paymentType: string } | null;
   /** As on a bill: the possible duplicates the person saved past. */
   confirmedDuplicates: string[];
 }
 
-/** A collection is a bill payment in the other direction: money into an account. */
-export type CollectionInput = BillPaymentInput;
+/** A collection is a bill payment in the other direction: money into an account, with how it was paid. */
+export type CollectionInput = Omit<BillPaymentInput, "pcvNo"> & { paymentType: string };
 
 /** One invoice as the Receivables tab lists it, worked out for today. */
 export interface InvoiceSummary {
@@ -773,6 +784,8 @@ export interface AccountHistoryLine {
   reference: string;
   /** The petty cash voucher on money out of a cash account. */
   pcvNo: string | null;
+  /** How money in was paid; empty on every other line and before payment types were kept. */
+  paymentType: string;
   /** What it was for, as a petty cash sheet's particulars: "SF Snacks", "Payment for alternator (Navara / NES-7089)". */
   particulars: string;
   note: string;

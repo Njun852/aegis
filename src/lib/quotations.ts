@@ -614,6 +614,7 @@ export function filterJobOrders(
     if (!term) return true;
     return (
       job.ref.toLowerCase().includes(term) ||
+      job.drNos.some((no) => no.toLowerCase().includes(term)) ||
       job.customer.toLowerCase().includes(term) ||
       job.makeModel.toLowerCase().includes(term) ||
       job.quotationRef.toLowerCase().includes(term) ||

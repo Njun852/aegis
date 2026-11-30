@@ -1,4 +1,4 @@
-import type { BookingStatus, JobLineStockState, JobOrderLine, JobOrderStatus } from "@/types";
+import type { BookingStatus, CostedJobLine, JobLineStockState, JobOrderLine, JobOrderStatus, JobPurchase, LineDiscount } from "@/types";
 
 // ---- Stock and costing --------------------------------------------------------------
 
@@ -13,8 +13,10 @@ export function usedForLabel(job: { billTo: { name: string; company: string }; v
  * quotation never holds stock, since most are revised, declined or never
  * answered.
  */
-export function stockStateOf(line: Pick<JobOrderLine, "section" | "sku" | "stock">): JobLineStockState {
+export function stockStateOf(line: Pick<CostedJobLine, "section" | "sku" | "stock" | "purchases">): JobLineStockState {
   if (line.stock) return line.stock.returnMoveRef ? "returned" : "taken";
+  // Bought for this job, so it waits for nothing from the shelf.
+  if (line.purchases?.length) return "none";
   if (line.section !== "parts" || !line.sku) return "none";
   return "waiting";
 }
@@ -28,7 +30,7 @@ export function stockTakeRefusal(line: Pick<JobOrderLine, "qty" | "unit" | "desc
 }
 
 /** The lines a job order should take from stock now. */
-export function linesToTake<T extends Pick<JobOrderLine, "section" | "sku" | "stock" | "qty" | "unit" | "description">>(
+export function linesToTake<T extends Pick<CostedJobLine, "section" | "sku" | "stock" | "purchases" | "qty" | "unit" | "description">>(
   lines: T[],
 ): { take: T[]; refused: string[] } {
   const take: T[] = [];
@@ -40,6 +42,35 @@ export function linesToTake<T extends Pick<JobOrderLine, "section" | "sku" | "st
     else take.push(line);
   }
   return { take, refused };
+}
+
+/** A part's typed cost each, before any discount. Worked out from the line's total when only that was written. */
+export function typedCost(line: Pick<JobOrderLine, "qty" | "boughtCostCents" | "boughtUnit">): { listCents: number | null; discount: LineDiscount | null } {
+  if (line.boughtCostCents == null) return { listCents: null, discount: null };
+  if (line.boughtUnit) return line.boughtUnit;
+  return { listCents: line.qty > 0 ? Math.round(line.boughtCostCents / line.qty) : null, discount: null };
+}
+
+export function purchasesCost(purchases: Pick<JobPurchase, "costCents">[] | undefined): number {
+  return (purchases ?? []).reduce((sum, purchase) => sum + purchase.costCents, 0);
+}
+
+/**
+ * What a line actually cost and where that comes from: the stock it took, the
+ * parts bought for it from suppliers (both, when it had both), else the cost
+ * typed on the checklist, else its quoted cost. Null when none is known. The
+ * job order, the price list and Costing all read this one rule.
+ */
+export function lineCost(
+  line: Pick<CostedJobLine, "qty" | "quotedCostCents" | "stock" | "boughtCostCents" | "purchases">,
+): { cents: number; source: "stock" | "bought" | "quoted" } | null {
+  const held = line.stock && !line.stock.returnMoveRef ? line.stock : null;
+  const bought = line.purchases?.length ? purchasesCost(line.purchases) : null;
+  if (held) return { cents: held.costCents + (bought ?? 0), source: "stock" };
+  if (bought !== null) return { cents: bought, source: "bought" };
+  if (line.boughtCostCents != null) return { cents: line.boughtCostCents, source: "bought" };
+  if (line.quotedCostCents !== null) return { cents: Math.round(line.qty * line.quotedCostCents), source: "quoted" };
+  return null;
 }
 
 function marginOf(costCents: number, salesCents: number, costedLines: number, discountCents: number) {
@@ -57,13 +88,15 @@ function marginOf(costCents: number, salesCents: number, costedLines: number, di
 /**
  * Quoted cost and margin over the lines that carry a cost, and the same with
  * each part taken from stock at what its batches actually cost, or bought at
- * the cost written on the checklist. A line with neither keeps its quoted
- * cost in the actual figure, so the two can be compared line for line.
- * Internal; never printed.
+ * the cost on its receipt or the checklist. A line with neither keeps its
+ * quoted cost in the actual figure, so the two can be compared line for line.
+ * `unmatchedCents` is what was bought for the job and charged on no line: it
+ * was still spent, so it counts against the profit. Internal; never printed.
  */
 export function jobOrderCosting(
-  lines: Pick<JobOrderLine, "qty" | "unitPriceCents" | "quotedCostCents" | "stock" | "boughtCostCents">[],
+  lines: Pick<CostedJobLine, "qty" | "unitPriceCents" | "quotedCostCents" | "stock" | "boughtCostCents" | "purchases">[],
   discountCents: number,
+  unmatchedCents = 0,
 ) {
   let quotedCost = 0;
   let quotedSales = 0;
@@ -80,26 +113,18 @@ export function jobOrderCosting(
       quotedSales += sales;
       quotedLines += 1;
     }
-    if (line.stock && !line.stock.returnMoveRef) {
-      actualCost += line.stock.costCents;
+    const cost = lineCost(line);
+    if (cost) {
+      actualCost += cost.cents;
       actualSales += sales;
       actualLines += 1;
-      stockLines += 1;
-    } else if (line.boughtCostCents != null) {
-      // What the part was bought for, written on the job order's checklist.
-      actualCost += line.boughtCostCents;
-      actualSales += sales;
-      actualLines += 1;
-    } else if (line.quotedCostCents !== null) {
-      actualCost += Math.round(line.qty * line.quotedCostCents);
-      actualSales += sales;
-      actualLines += 1;
+      if (cost.source === "stock") stockLines += 1;
     }
   }
 
   return {
     quoted: marginOf(quotedCost, quotedSales, quotedLines, discountCents),
-    actual: marginOf(actualCost, actualSales, actualLines, discountCents),
+    actual: marginOf(actualCost + unmatchedCents, actualSales, actualLines, discountCents),
     stockLines,
   };
 }

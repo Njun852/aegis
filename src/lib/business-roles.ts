@@ -42,6 +42,7 @@ const ALL_MODULES: ModuleKey[] = [
   "crm",
   "quotes",
   "suppliers",
+  "costing",
   "inventory",
   "sms",
 ];
@@ -57,24 +58,24 @@ export const BUSINESS_ROLES: RoleDefinition[] = [
   {
     key: "marketing_admin",
     label: "Admin Marketing",
-    summary: "Dashboard, mail, ads, bookings, customers and their cars, quotations, suppliers, Text Blast, and Finance with its reports.",
-    modules: ["dashboard", "mail", "ads", "finance", "bookings", "crm", "quotes", "suppliers", "sms"],
+    summary: "Dashboard, mail, ads, bookings, customers and their cars, quotations, suppliers, costing, Text Blast, and Finance with its reports.",
+    modules: ["dashboard", "mail", "ads", "finance", "bookings", "crm", "quotes", "suppliers", "costing", "sms"],
     capabilities: ["financeReports"],
   },
   {
     key: "accounting",
     label: "Accounting",
     // CRM replaced Fleet here when the cars moved into it (11 Nov 2026).
-    summary: "Mail, ads, bookings, customers and their cars, and all of Finance including money accounts.",
-    modules: ["mail", "ads", "finance", "bookings", "crm"],
+    summary: "Mail, ads, bookings, customers and their cars, costing, and all of Finance including money accounts.",
+    modules: ["mail", "ads", "finance", "bookings", "crm", "costing"],
     capabilities: ["financeReports", "financeBooks"],
   },
   {
     key: "service_advisor",
     label: "Service Advisor",
     // CRM replaced Fleet here when the cars moved into it (11 Nov 2026).
-    summary: "Mail, customers and their cars, quotations, suppliers, inventory, and Finance for recording invoices, bills and payments.",
-    modules: ["mail", "crm", "quotes", "suppliers", "inventory", "finance"],
+    summary: "Mail, customers and their cars, quotations, suppliers, costing, inventory, and Finance for recording invoices, bills and payments.",
+    modules: ["mail", "crm", "quotes", "suppliers", "costing", "inventory", "finance"],
     capabilities: [],
   },
 ];

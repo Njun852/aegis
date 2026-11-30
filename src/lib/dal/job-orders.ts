@@ -1,13 +1,18 @@
 import "server-only";
 
 import { formatStamp } from "@/lib/format";
-import { jobOrderCosting, linesToTake, stockStateOf, usedForLabel, type BookingJob } from "@/lib/job-orders";
+import { drNosProblem, parseDrNos } from "@/lib/costing";
+import { jobOrderCosting, lineCost, linesToTake, purchasesCost, stockStateOf, typedCost, usedForLabel, type BookingJob } from "@/lib/job-orders";
+import { discountLabel, lineTotal, netCost, readDiscount } from "@/lib/purchasing";
 import { formatManilaStamp, formatPeso, priceItemKey } from "@/lib/quotations";
 import { recordStockMove, returnJobStock } from "./inventory";
+import { listJobPurchases, withPurchases } from "./job-purchases";
 import { currentQuoteActor } from "./quotations";
 import { InputError } from "./refs";
 import { tenantScope } from "./tenant";
 import type {
+  CostedJobLine,
+  JobChoice,
   JobOrder,
   JobOrderDocument,
   JobOrderEvent,
@@ -17,6 +22,7 @@ import type {
   JobOrderLineView,
   JobOrderSummary,
   JobPartUse,
+  JobPurchase,
   PriceItemUse,
   QuoteBillTo,
   QuoteLine,
@@ -46,7 +52,7 @@ const jobOrders = () => tenantScope<JobOrderDocument>("jobOrders");
 /** A claim older than this is from a request that died; another may take over. */
 const STALE_CLAIM_MS = 2 * 60 * 1000;
 
-function lineView(line: JobOrderLine): JobOrderLineView {
+function lineView(line: CostedJobLine): JobOrderLineView {
   const stockState = stockStateOf(line);
   const stock = line.stock ?? null;
   let stockNote: string | null = null;
@@ -69,12 +75,18 @@ function lineView(line: JobOrderLine): JobOrderLineView {
     supplierName: line.supplierName ?? "",
     supplierRef: line.supplierRef ?? null,
     boughtCostCents: line.boughtCostCents ?? null,
+    boughtListCents: typedCost(line).listCents,
+    boughtDiscount: typedCost(line).discount,
+    po: line.po ?? "",
+    quotedSupplier: line.quotedSupplier ?? "",
+    purchases: line.purchases ?? [],
   };
 }
 
-function toJobOrder(doc: JobOrderDocument): JobOrder {
-  const costing = jobOrderCosting(doc.lines, doc.discountCents);
-  const lines = doc.lines.map(lineView);
+function toJobOrder(doc: JobOrderDocument, purchases: JobPurchase[]): JobOrder {
+  const bought = withPurchases(doc, purchases);
+  const costing = jobOrderCosting(bought.lines, doc.discountCents, purchasesCost(bought.unmatched));
+  const lines = bought.lines.map(lineView);
   return {
     ref: doc.ref,
     quotationRef: doc.quotationRef,
@@ -91,6 +103,8 @@ function toJobOrder(doc: JobOrderDocument): JobOrder {
     approvedAt: formatManilaStamp(doc.approvedAt),
     approvedByCustomer: doc.approvedByCustomer,
     poNumber: doc.poNumber ?? null,
+    drNos: doc.drNos ?? [],
+    unmatchedPurchases: bought.unmatched,
     quotedCostCents: costing.quoted.costCents,
     quotedMarginCents: costing.quoted.marginCents,
     quotedMarginPercent: costing.quoted.marginPercent,
@@ -112,6 +126,7 @@ export async function listJobOrderSummaries(): Promise<JobOrderSummary[]> {
   const docs = await collection.find().sort({ updatedAt: -1 }).toArray();
   return docs.map((doc) => ({
     ref: doc.ref,
+    drNos: doc.drNos ?? [],
     quotationRef: doc.quotationRef,
     quotationRevision: doc.quotationRevision,
     bookingRef: doc.bookingRef,
@@ -129,7 +144,65 @@ export async function listJobOrderSummaries(): Promise<JobOrderSummary[]> {
 export async function findJobOrder(ref: string): Promise<JobOrder | null> {
   const collection = await jobOrders();
   const doc = await collection.findOne({ ref });
-  return doc ? toJobOrder(doc) : null;
+  return doc ? toJobOrder(doc, (await listJobPurchases([ref])).get(ref) ?? []) : null;
+}
+
+/** Who a job is charged to, as the costing records name them: the company, else the person. */
+export function chargeTo(billTo: Pick<QuoteBillTo, "name" | "company">): string {
+  return billTo.company.trim() || billTo.name.trim();
+}
+
+export function toJobChoice(doc: JobOrderDocument): JobChoice {
+  return {
+    ref: doc.ref,
+    drNos: doc.drNos ?? [],
+    customer: chargeTo(doc.billTo),
+    plate: doc.vehicle.plate,
+    makeModel: doc.vehicle.makeModel,
+    lines: doc.lines.map(({ id, section, description, qty, unit }) => ({ id, section, description, qty, unit })),
+  };
+}
+
+/** Job orders a purchase can be for, newest first. Cancelled ones are left out: no work, so no parts. */
+export async function listJobChoices(limit = 400): Promise<JobChoice[]> {
+  const collection = await jobOrders();
+  const docs = await collection.find({ status: { $ne: "Cancelled" } }).sort({ createdAt: -1 }).limit(limit).toArray();
+  return docs.map(toJobChoice);
+}
+
+/**
+ * Writes the paper DR numbers on a job order. A number already on another job
+ * order comes back for the person to confirm, since one DR sometimes covers
+ * two cars.
+ */
+export async function setJobDrNos(
+  ref: string,
+  drNos: string[],
+  confirmed: boolean,
+): Promise<{ takenBy: { drNo: string; jobRef: string } | null }> {
+  const problem = drNosProblem(drNos);
+  if (problem) throw new InputError(problem);
+  const collection = await jobOrders();
+  const doc = await collection.findOne({ ref });
+  if (!doc) throw new InputError(`${ref} is no longer on file.`);
+  const before = doc.drNos ?? [];
+  if (before.join() === drNos.join()) return { takenBy: null };
+
+  const added = drNos.filter((no) => !before.includes(no));
+  if (!confirmed && added.length) {
+    const other = await collection.findOne({ ref: { $ne: ref }, status: { $ne: "Cancelled" }, drNos: { $in: added } });
+    const drNo = added.find((no) => other?.drNos?.includes(no));
+    if (other && drNo) return { takenBy: { drNo, jobRef: other.ref } };
+  }
+  await collection.updateOne({ ref }, { $set: { drNos, updatedAt: new Date() } });
+  await logJobEvent(
+    ref,
+    "dr",
+    drNos.length
+      ? `DR No. ${drNos.join(", ")}${before.length ? `, was ${before.join(", ")}` : ""}.`
+      : `DR No. ${before.join(", ")} removed.`,
+  );
+  return { takenBy: null };
 }
 
 /** Every job order made for one booking, cancelled ones included. */
@@ -221,7 +294,9 @@ export async function takeJobStock(ref: string): Promise<StockTakeResult> {
   if (!doc) throw new InputError(`${ref} is no longer on file.`);
   if (doc.status === "Cancelled") throw new InputError(`${ref} was cancelled, so it takes no stock.`);
 
-  const { take, refused } = linesToTake(doc.lines);
+  // A part bought for the job is not waiting for the shelf.
+  const bought = withPurchases(doc, (await listJobPurchases([ref])).get(ref));
+  const { take, refused } = linesToTake(bought.lines);
   const result: StockTakeResult = { taken: [], waiting: [...refused] };
 
   for (const line of take) {
@@ -437,6 +512,8 @@ export async function saveJobLineChecklist(ref: string, lineId: string, input: J
         "lines.$.supplierName": supplierName,
         "lines.$.supplierRef": supplierRef,
         "lines.$.boughtCostCents": boughtCostCents,
+        // Written for the whole line here, so what each cost no longer stands.
+        ...(boughtCostCents !== (line.boughtCostCents ?? null) ? { "lines.$.boughtUnit": null } : {}),
         updatedAt: new Date(),
       },
     },
@@ -450,6 +527,47 @@ export async function saveJobLineChecklist(ref: string, lineId: string, input: J
   }
 }
 
+/**
+ * What a part with no invoice of its own cost: each, and what was taken off
+ * it. Null clears it, and the quoted cost stands again. A part from stock
+ * costs what its batches cost, and one with an invoice is corrected there.
+ */
+export async function saveJobLineCost(ref: string, lineId: string, listCents: number | null, less: string): Promise<void> {
+  const collection = await jobOrders();
+  const doc = await collection.findOne({ ref });
+  if (!doc) throw new InputError(`${ref} is no longer on file.`);
+  if (doc.status === "Cancelled") throw new InputError(`${ref} was cancelled, so its costs are closed.`);
+  const line = doc.lines.find((entry) => entry.id === lineId);
+  if (!line || line.section !== "parts") throw new InputError("That part is no longer on the job order. Reload the page.");
+  if (line.stock && !line.stock.returnMoveRef) throw new InputError(`${line.description} came from stock, so it costs what its batches cost.`);
+  if (((await listJobPurchases([ref])).get(ref) ?? []).some((purchase) => purchase.jobLineId === lineId)) {
+    throw new InputError(`${line.description} has an invoice entered. Reload to change its cost.`);
+  }
+  const discount = listCents === null ? null : readDiscount(listCents, less);
+  if (discount === undefined) throw new InputError(`${line.description}: the discount must be an amount or a percentage below the price.`);
+  const boughtCostCents = listCents === null ? null : lineTotal({ qty: line.qty, unitCostCents: netCost(listCents, discount) });
+
+  await collection.updateOne(
+    { ref, "lines.id": lineId },
+    {
+      $set: {
+        "lines.$.boughtCostCents": boughtCostCents,
+        "lines.$.boughtUnit": listCents === null ? null : { listCents, discount },
+        updatedAt: new Date(),
+      },
+    },
+  );
+  await logJobEvent(
+    ref,
+    "purchase",
+    boughtCostCents === null
+      ? `${line.description}: cost cleared, back to the quoted cost.`
+      : `${line.description}: cost ${formatPeso(boughtCostCents)}${discount ? ` (${discountLabel(discount)} each)` : ""}${
+          line.boughtCostCents != null ? `, was ${formatPeso(line.boughtCostCents)}` : ""
+        }.`,
+  );
+}
+
 // ---- Following the quotation ----------------------------------------------------------
 
 /** The quotation as it stands after a save, for its job order to follow. */
@@ -460,6 +578,7 @@ export interface QuotationForJob {
   vehicle: QuoteVehicle;
   serviceAdvisor: string;
   technician: string;
+  drNumber: string;
   lines: QuoteLine[];
   discountCents: number;
   approvedTotalCents: number;
@@ -508,6 +627,8 @@ export async function syncJobOrderWithQuotation(
       unit: line.unit,
       unitPriceCents: line.unitPriceCents ?? 0,
       quotedCostCents: line.costCents,
+      po: (line.po ?? "").trim(),
+      quotedSupplier: line.supplier?.trim() ?? "",
       sku: line.sku ?? null,
       stock: null,
     };
@@ -521,7 +642,11 @@ export async function syncJobOrderWithQuotation(
       built.checked = old.checked ?? false;
       built.supplierName = old.supplierName ?? "";
       built.supplierRef = old.supplierRef ?? null;
-      built.boughtCostCents = old.boughtCostCents ?? null;
+      built.boughtUnit = old.boughtUnit ?? null;
+      // Typed for each, so it follows the quantity.
+      built.boughtCostCents = old.boughtUnit
+        ? lineTotal({ qty: built.qty, unitCostCents: netCost(old.boughtUnit.listCents, old.boughtUnit.discount) })
+        : (old.boughtCostCents ?? null);
       const holding = old.stock && !old.stock.returnMoveRef;
       // The stock stays with the line while it still names the same units.
       if (holding && old.sku === built.sku && old.qty === built.qty) built.stock = old.stock;
@@ -542,6 +667,10 @@ export async function syncJobOrderWithQuotation(
   if (doc.approvedTotalCents !== quote.approvedTotalCents) {
     changes.push(`Total ${formatPeso(doc.approvedTotalCents)} → ${formatPeso(quote.approvedTotalCents)}`);
   }
+
+  // A D.R. number changed on the quotation is the job's too; one written on the job order stays otherwise.
+  const drNos = quote.drNumber !== (doc.quoteDrNumber ?? "") ? parseDrNos(quote.drNumber) : [];
+  if (drNos.length && drNos.join() !== (doc.drNos ?? []).join()) changes.push(`DR No. ${drNos.join(", ")}`);
 
   // Back into Inventory before the lines that held them are replaced.
   const back: string[] = [];
@@ -569,6 +698,8 @@ export async function syncJobOrderWithQuotation(
         serviceAdvisor: quote.serviceAdvisor,
         technician: quote.technician,
         quotationRevision: quote.revision,
+        quoteDrNumber: quote.drNumber,
+        ...(drNos.length ? { drNos } : {}),
         updatedAt: new Date(),
       },
     },
@@ -597,19 +728,16 @@ export async function syncJobOrderWithQuotation(
  */
 export async function listPriceItemUses(): Promise<Record<string, PriceItemUse[]>> {
   const collection = await jobOrders();
-  const docs = await collection.find({ status: { $ne: "Cancelled" } }).sort({ createdAt: -1 }).limit(1000).toArray();
+  const [docs, purchases] = await Promise.all([
+    collection.find({ status: { $ne: "Cancelled" } }).sort({ createdAt: -1 }).limit(1000).toArray(),
+    listJobPurchases(),
+  ]);
   const uses: Record<string, PriceItemUse[]> = {};
   for (const doc of docs) {
-    for (const line of doc.lines) {
-      const stock = line.stock && !line.stock.returnMoveRef ? line.stock : null;
-      const bought = line.boughtCostCents ?? null;
-      const costCents = stock
-        ? stock.costCents
-        : bought !== null
-          ? bought
-          : line.quotedCostCents !== null
-            ? Math.round(line.qty * line.quotedCostCents)
-            : null;
+    for (const line of withPurchases(doc, purchases.get(doc.ref)).lines) {
+      const cost = lineCost(line);
+      // The receipt says who it was bought from; the checklist only when there is none.
+      const from = line.purchases?.at(-1);
       (uses[priceItemKey(line.section, line.description)] ??= []).push({
         jobOrderRef: doc.ref,
         when: formatStamp(doc.createdAt),
@@ -621,13 +749,13 @@ export async function listPriceItemUses(): Promise<Record<string, PriceItemUse[]
         customerRef: doc.billTo.customerRef ?? null,
         plate: doc.vehicle.plate,
         makeModel: doc.vehicle.makeModel,
-        boughtFrom: line.supplierName ?? "",
-        boughtFromRef: line.supplierRef ?? null,
+        boughtFrom: from?.supplierName ?? line.supplierName ?? "",
+        boughtFromRef: from ? from.supplierRef : (line.supplierRef ?? null),
         qty: line.qty,
         unit: line.unit,
         amountCents: Math.round(line.qty * line.unitPriceCents),
-        costCents,
-        costSource: stock ? "stock" : bought !== null ? "bought" : costCents !== null ? "quoted" : null,
+        costCents: cost?.cents ?? null,
+        costSource: cost?.source ?? null,
       });
     }
   }

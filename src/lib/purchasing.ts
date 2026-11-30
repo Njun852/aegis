@@ -1,4 +1,6 @@
+import { formatAmount, parseAmount, parsePercent } from "@/lib/quotations";
 import type {
+  LineDiscount,
   PurchaseOrderLine,
   PurchaseOrderStatus,
   PurchaseOrderStatusFilter,
@@ -22,6 +24,11 @@ export const OPEN_STATUSES: PurchaseOrderStatus[] = ["Draft", "Ordered", "Partly
 export const MAX_ORDER_LINES = 80;
 export const MAX_UNITS = 99_999;
 
+/** What a line comes to, in whole cents: a job can need 4.5 litres. */
+export function lineTotal(line: { qty: number; unitCostCents: number }): number {
+  return Math.round(line.qty * line.unitCostCents);
+}
+
 export function outstanding(line: Pick<PurchaseOrderLine, "qtyOrdered" | "qtyReceived">): number {
   return Math.max(0, line.qtyOrdered - line.qtyReceived);
 }
@@ -41,12 +48,50 @@ export function expectedTotal(lines: Pick<PurchaseOrderLine, "qtyOrdered" | "exp
   return lines.reduce((sum, line) => sum + line.qtyOrdered * line.expectedCostCents, 0);
 }
 
+/**
+ * A discount as typed beside a list price: "22.32" off each unit, or "5%".
+ * Null when there is none; undefined when it cannot be read, or would leave
+ * nothing to pay.
+ */
+export function readDiscount(listCents: number, text: string): LineDiscount | null | undefined {
+  const typed = text.replace(/^\s*less\b/i, "").trim();
+  if (!typed) return null;
+  const percent = typed.includes("%") ? parsePercent(typed) : null;
+  const amountCents = typed.includes("%")
+    ? percent == null
+      ? percent
+      : Math.round((listCents * percent) / 100)
+    : parseAmount(typed);
+  // "0" and "0%" are no discount.
+  if (amountCents === null || amountCents === 0) return null;
+  if (amountCents === undefined || amountCents >= listCents) return undefined;
+  return { listCents, percent: percent ?? null, amountCents };
+}
+
+/** What a unit costs after its discount. */
+export function netCost(listCents: number, discount: LineDiscount | null | undefined): number {
+  return discount ? discount.listCents - discount.amountCents : listCents;
+}
+
+/** The discount as it was typed, for its box: "5%" or "22.32". */
+export function discountInput(discount: LineDiscount | null | undefined): string {
+  if (!discount) return "";
+  return discount.percent === null ? (discount.amountCents / 100).toFixed(2) : `${discount.percent}%`;
+}
+
+/** "415.35 less 22.32", "1,000.00 less 5%". */
+export function discountLabel(discount: LineDiscount): string {
+  return `${formatAmount(discount.listCents)} less ${
+    discount.percent === null ? formatAmount(discount.amountCents) : `${discount.percent}%`
+  }`;
+}
+
 /** Actual minus expected for the lines that had an expected cost. Positive means it cost more. */
 export function receiptVariance(
   lines: { qty: number; unitCostCents: number; expectedCostCents: number | null }[],
 ): number {
   return lines.reduce(
-    (sum, line) => (line.expectedCostCents === null ? sum : sum + line.qty * (line.unitCostCents - line.expectedCostCents)),
+    (sum, line) => (line.expectedCostCents === null ? sum : sum + Math.round(line.qty * (line.unitCostCents - line.expectedCostCents))),
     0,
   );
 }

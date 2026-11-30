@@ -1,3 +1,4 @@
+import type { LineDiscount } from "./purchasing";
 import type { BatchDraw } from "./inventory";
 
 /** The two halves of a quotation, in the order the printed form lists them. */
@@ -46,6 +47,8 @@ export interface QuoteLine {
   sku?: string | null;
   /** Where the cost came from, as staff read it: "Oldest batch in stock", "Supplier A · Oct 02, 2026". */
   costNote?: string;
+  /** Who a part is bought from. Internal: never printed, never emailed. Costing takes it. */
+  supplier?: string;
 }
 
 /** Who the quotation is addressed to, as it reads on the form. */
@@ -576,6 +579,8 @@ export interface QuoteCostSource {
   kind: "stock" | "supplier";
   /** "Oldest batch in stock (4 on hand)", "Supplier A · Oct 02, 2026". */
   note: string;
+  /** The supplier it is bought from. Empty for a part with stock on hand. */
+  supplierName: string;
 }
 
 /** A booking a quotation can be made for, as the editor's picker lists it. */
@@ -633,6 +638,9 @@ export interface JobOrderLine {
   unitPriceCents: number;
   /** Per unit, as quoted. */
   quotedCostCents: number | null;
+  /** The PO No. and supplier written on the quotation's line. Absent before 30 Nov 2026. */
+  po?: string;
+  quotedSupplier?: string;
   sku: string | null;
   /** Absent or null until the stock is taken. */
   stock?: JobLineStock | null;
@@ -645,10 +653,39 @@ export interface JobOrderLine {
   supplierRef?: string | null;
   /** What the part was bought for, for the whole line. Null until someone writes it. */
   boughtCostCents?: number | null;
+  /** The same as typed: each, and what was taken off it. Absent when only the whole line's cost was written. */
+  boughtUnit?: { listCents: number; discount: LineDiscount | null } | null;
 }
 
+/** One part bought from a supplier for a job order, read from its receipt. */
+export interface JobPurchase {
+  receiptRef: string;
+  receiptLineId: string;
+  jobOrderRef: string;
+  /** The job order line it was charged as. Null when it is not on the DR. */
+  jobLineId: string | null;
+  description: string;
+  qty: number;
+  unit: string;
+  /** Each, before any discount, and the discount. */
+  listCents: number;
+  discount: LineDiscount | null;
+  /** For the whole line. */
+  costCents: number;
+  supplierRef: string;
+  supplierName: string;
+  /** The shop's PO booklet number, and the supplier's own invoice number. */
+  poNumber: string;
+  receiptNo: string;
+  /** "2026-11-30" */
+  receivedDate: string;
+}
+
+/** A job order line with what was bought for it. The purchases are read from the receipts, never stored on the line. */
+export type CostedJobLine = JobOrderLine & { purchases?: JobPurchase[] };
+
 /** What a line in a job order's history is about. */
-export type JobOrderEventKind = "created" | "quotation-changed" | "stock" | "cancelled";
+export type JobOrderEventKind = "created" | "customer" | "quotation-changed" | "stock" | "purchase" | "dr" | "cancelled";
 
 /** A job order's history, append-only. */
 export interface JobOrderEventDocument {
@@ -724,6 +761,14 @@ export interface JobOrderLineView {
   supplierRef: string | null;
   /** What the part was bought for, for the whole line. */
   boughtCostCents: number | null;
+  /** The same each, before any discount, and the discount. */
+  boughtListCents: number | null;
+  boughtDiscount: LineDiscount | null;
+  /** The PO No. and supplier written on the quotation's line. */
+  po: string;
+  quotedSupplier: string;
+  /** What was bought from suppliers for this line, read from the receipts. */
+  purchases: JobPurchase[];
 }
 
 export interface JobOrderDocument {
@@ -745,6 +790,15 @@ export interface JobOrderDocument {
   approvedByCustomer: string;
   /** The customer's purchase order number. Absent before 24 Nov 2026, or when there was none. */
   poNumber?: string | null;
+  /** The paper delivery receipts listing the parts charged: usually one. Absent before 30 Nov 2026. */
+  drNos?: string[];
+  /** The quotation's D.R. number as last copied here, so only a change to it is copied again. */
+  quoteDrNumber?: string;
+  /**
+   * Whether its CRM customer was looked for and linked or added. Absent before
+   * 30 Nov 2026, and those job orders are left as they are.
+   */
+  customerCheck?: "pending" | "done";
   /** Reserved for invoicing; nothing writes it yet. */
   invoiceRef: string | null;
   /** The scan of the paper job order (or other photo) the quotation was read from. Absent before 20 Nov 2026. */
@@ -771,6 +825,10 @@ export interface JobOrder {
   approvedAt: string;
   approvedByCustomer: string;
   poNumber: string | null;
+  /** The paper delivery receipts listing the parts charged. Empty until written. */
+  drNos: string[];
+  /** Bought for this job but not charged on any of its lines: not on the DR. */
+  unmatchedPurchases: JobPurchase[];
   /** Quoted cost of the lines that carry one. Internal. */
   quotedCostCents: number;
   quotedMarginCents: number;
@@ -797,6 +855,8 @@ export interface JobOrder {
 
 export interface JobOrderSummary {
   ref: string;
+  /** The paper delivery receipts listing the parts charged. Empty until written. */
+  drNos: string[];
   quotationRef: string;
   quotationRevision: number;
   bookingRef: string | null;

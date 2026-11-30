@@ -334,7 +334,7 @@ function HistoryLine({
     });
   };
 
-  const details = [line.reference, line.feeCents > 0 ? `incl. ${formatMoney(line.feeCents)} fee` : "", line.note].filter(Boolean);
+  const details = [line.reference, line.paymentType, line.feeCents > 0 ? `incl. ${formatMoney(line.feeCents)} fee` : "", line.note].filter(Boolean);
 
   return (
     <div style={{ borderBottom: "1px solid var(--gray-50)", padding: "10px 12px", display: "flex", gap: 10 }}>

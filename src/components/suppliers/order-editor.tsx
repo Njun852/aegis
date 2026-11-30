@@ -9,14 +9,24 @@ import {
   recordDeliveryAction,
   saveOrderAction,
 } from "@/app/actions/purchasing";
+import { LessInput } from "@/components/costing/less-input";
+import { UseSelect } from "@/components/costing/purpose-picker";
 import { CELL, ColumnLabel, Field, INPUT, NUMBER_CELL, Notice, Panel, SELECT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Icon } from "@/components/ui";
+import { FOR_STOCK } from "@/lib/costing";
 import { PO_NUMBER_MAX } from "@/lib/inventory";
-import { outstanding } from "@/lib/purchasing";
+import { discountInput, discountLabel, netCost, outstanding, readDiscount } from "@/lib/purchasing";
 import { amountInput, descriptionKey, formatAmount, formatPeso, newLineId, parseAmount } from "@/lib/quotations";
 import { ORDER_TONE } from "./orders-panel";
-import type { InventoryOption, PurchaseOrder, PurchaseOrderInput, Supplier, SupplierItem } from "@/types";
+import type {
+  InventoryOption,
+  PurchaseOrder,
+  PurchaseOrderInput,
+  PurchasePurpose,
+  Supplier,
+  SupplierItem,
+} from "@/types";
 
 export interface OrderEditorProps {
   order: PurchaseOrder | null;
@@ -24,6 +34,8 @@ export interface OrderEditorProps {
   supplierItems: SupplierItem[];
   inventory: InventoryOption[];
   inventoryEnabled: boolean;
+  /** Parts for a job are entered in Costing, so the form says so. */
+  costingEnabled: boolean;
   /** Pre-selected supplier for a new order, from `?supplier=`. */
   defaultSupplierRef: string | null;
   /** Today in Manila, "2026-10-04". */
@@ -36,15 +48,42 @@ interface DraftLine {
   sku: string;
   unit: string;
   qtyText: string;
+  /** The list price when there is a discount, else what it cost. */
   costText: string;
+  /** "22.32" off each unit, or "5%". */
+  lessText: string;
   qtyReceived: number;
   qtyOrdered: number;
+  /** Stock, or the shop's own use. */
+  purpose: PurchasePurpose;
 }
 
-const GRID = "grid items-center gap-2 grid-cols-[minmax(180px,1.5fr)_minmax(140px,1fr)_70px_64px_110px_110px_28px]";
+/** Where the panel is narrow the description takes its own row, and the rest fit on the next two. */
+const GRID =
+  "grid items-center gap-2 grid-cols-3 @min-[700px]:grid-cols-[minmax(120px,1fr)_92px_56px_56px_88px_100px_88px_28px]";
 
-function blank(): DraftLine {
-  return { id: newLineId(), description: "", sku: "", unit: "", qtyText: "1", costText: "", qtyReceived: 0, qtyOrdered: 0 };
+/** What the line costs per unit after its discount. Undefined while the discount cannot be read. */
+function lineCost(line: DraftLine) {
+  const list = parseAmount(line.costText);
+  if (typeof list !== "number") return { list, discount: null, net: list };
+  const discount = readDiscount(list, line.lessText);
+  return { list, discount, net: discount === undefined ? undefined : netCost(list, discount) };
+}
+
+/** A new line is usually for the same thing as the one above it. */
+function blank(purpose: PurchasePurpose = FOR_STOCK): DraftLine {
+  return {
+    id: newLineId(),
+    description: "",
+    sku: "",
+    unit: "",
+    qtyText: "1",
+    costText: "",
+    lessText: "",
+    qtyReceived: 0,
+    qtyOrdered: 0,
+    purpose,
+  };
 }
 
 export function OrderEditor({
@@ -53,6 +92,7 @@ export function OrderEditor({
   supplierItems,
   inventory,
   inventoryEnabled,
+  costingEnabled,
   defaultSupplierRef,
   todayKey,
 }: OrderEditorProps) {
@@ -73,9 +113,12 @@ export function OrderEditor({
           sku: line.sku ?? "",
           unit: line.unit,
           qtyText: String(line.qtyOrdered),
-          costText: amountInput(line.expectedCostCents),
+          costText: amountInput(line.discount?.listCents ?? line.expectedCostCents),
+          lessText: discountInput(line.discount),
           qtyReceived: line.qtyReceived,
           qtyOrdered: line.qtyOrdered,
+          // Orders made before Costing were all for stock.
+          purpose: line.purpose ?? FOR_STOCK,
         }))
       : [blank()],
   );
@@ -121,9 +164,15 @@ export function OrderEditor({
     });
   };
 
+  /** What a line is for; a part that is not for the shelf names no Inventory item. */
+  const setPurpose = (line: DraftLine, purpose: PurchasePurpose) =>
+    change(line.id, { purpose, ...(purpose.use !== "stock" ? { sku: "" } : {}) });
+
+  const forStock = lines.some((line) => line.purpose.use === "stock");
+
   const total = lines.reduce((sum, line) => {
     const qty = Number(line.qtyText);
-    const cost = parseAmount(line.costText);
+    const cost = lineCost(line).net;
     return Number.isInteger(qty) && typeof cost === "number" ? sum + qty * cost : sum;
   }, 0);
 
@@ -138,8 +187,15 @@ export function OrderEditor({
         sku: line.sku || null,
         unit: line.unit,
         qtyOrdered: Number(line.qtyText),
-        expectedCostCents: parseAmount(line.costText) ?? 0,
+        expectedCostCents: lineCost(line).net ?? 0,
+        discount: lineCost(line).discount ?? null,
+        purpose: line.purpose,
       }));
+    const unread = lines.find((line) => (line.description.trim() || line.sku) && lineCost(line).discount === undefined);
+    if (unread) {
+      setError(`${unread.description || "A line"}: write the discount as an amount off each unit, like 22.32, or a percentage, like 5%. It must be below the price.`);
+      return null;
+    }
     const bad = parsed.find((line) => !Number.isInteger(line.qtyOrdered) || line.qtyOrdered < 1);
     if (bad) {
       setError(`${bad.description || "A line"}: the quantity must be a whole number of units.`);
@@ -171,9 +227,10 @@ export function OrderEditor({
       toast({
         tone: "success",
         title: `${result.ref} delivered`,
-        description: inventoryEnabled
-          ? `The parts are in Inventory as new batches (${result.receiptRef}), and the supplier's costs are updated.`
-          : `The supplier's costs are updated (${result.receiptRef}).`,
+        description:
+          inventoryEnabled && forStock
+            ? `Parts for stock are in Inventory as new batches, and the supplier's costs are updated (${result.receiptRef}).`
+            : `The supplier's costs are updated (${result.receiptRef}).`,
         key: "order-save",
       });
       if (order) router.refresh();
@@ -284,9 +341,20 @@ export function OrderEditor({
       {error && <Notice tone="error">{error}</Notice>}
       {!finished && (
         <Notice tone="info">
-          Record the order once the parts have arrived. <strong>Record delivery</strong> puts them into{" "}
-          {inventoryEnabled ? "Inventory as new batches and updates" : "the records and updates"} the supplier&apos;s
-          costs in one step.{status === "Partly received" ? " Only the parts still to come are added." : ""}
+          Record the order once the parts have arrived. <strong>Record delivery</strong>{" "}
+          {inventoryEnabled ? "puts parts for stock into Inventory as new batches and " : ""}updates the supplier&apos;s
+          costs in one step.
+          {costingEnabled && (
+            <>
+              {" "}
+              Parts bought for a customer&apos;s job are entered on its{" "}
+              <Link href="/quotations?tab=jobs" style={{ color: "var(--text-accent)" }}>
+                job order
+              </Link>
+              , not here.
+            </>
+          )}
+          {status === "Partly received" ? " Only the parts still to come are added." : ""}
         </Notice>
       )}
 
@@ -297,37 +365,31 @@ export function OrderEditor({
               <option key={item.ref} value={item.description} label={formatAmount(item.costCents)} />
             ))}
           </datalist>
-          <div className="overflow-x-auto">
-            <div className="flex min-w-[720px] flex-col gap-1.5">
-              <div className={GRID} style={{ padding: "0 2px 6px", borderBottom: "1px solid var(--border-subtle)" }}>
+          {/* No scroll box here: it would cut off the list of jobs hanging under a line. */}
+          <div className="@container">
+            <div className="flex flex-col gap-1.5">
+              <div className={`${GRID} @max-[700px]:!hidden`} style={{ padding: "0 2px 6px", borderBottom: "1px solid var(--border-subtle)" }}>
                 <ColumnLabel>Description</ColumnLabel>
-                <ColumnLabel>{inventoryEnabled ? "Inventory item" : ""}</ColumnLabel>
+                <ColumnLabel>For</ColumnLabel>
                 <ColumnLabel align="right">{received || status === "Received" ? "Got / Qty" : "Qty"}</ColumnLabel>
                 <ColumnLabel>Unit</ColumnLabel>
                 <ColumnLabel align="right">Cost</ColumnLabel>
+                <ColumnLabel align="right">Less</ColumnLabel>
                 <ColumnLabel align="right">Line total</ColumnLabel>
                 <span />
               </div>
               {lines.map((line) => {
                 const qty = Number(line.qtyText);
-                const cost = parseAmount(line.costText);
+                const { net: cost, discount } = lineCost(line);
                 const lineTotal = Number.isInteger(qty) && typeof cost === "number" ? qty * cost : null;
                 const left = outstanding({ qtyOrdered: line.qtyOrdered, qtyReceived: line.qtyReceived });
                 return (
-                  <div key={line.id} className={GRID} style={{ padding: "0 2px" }}>
+                  <div key={line.id} className="flex flex-col gap-1.5" style={{ paddingBottom: 8, borderBottom: "1px solid var(--gray-50)" }}>
+                  <div className={GRID} style={{ padding: "0 2px" }}>
+                    <span className="@max-[700px]:col-span-full">
                     <input aria-label="Description" style={CELL} list="order-price-book" value={line.description} disabled={linesLocked} maxLength={160} placeholder="Part as the supplier sells it" onChange={(event) => setDescription(line, event.target.value)} />
-                    {inventoryEnabled ? (
-                      <select aria-label="Inventory item" style={{ ...SELECT, ...CELL, paddingRight: 28 }} value={line.sku} disabled={linesLocked} onChange={(event) => setItem(line, event.target.value)}>
-                        <option value="">New item, created on receipt</option>
-                        {inventory.map((option) => (
-                          <option key={option.sku} value={option.sku}>
-                            {option.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span />
-                    )}
+                    </span>
+                    <UseSelect value={line.purpose} uses={["stock", "shop"]} disabled={linesLocked} onChange={(purpose) => setPurpose(line, purpose)} />
                     {received || status === "Received" ? (
                       <span style={{ ...NUMBER_CELL, border: "1px solid transparent", color: left > 0 ? "var(--status-warning)" : "var(--status-positive)" }}>
                         {line.qtyReceived} / {line.qtyOrdered}
@@ -335,9 +397,10 @@ export function OrderEditor({
                     ) : (
                       <input aria-label="Quantity" style={NUMBER_CELL} inputMode="numeric" value={line.qtyText} disabled={linesLocked} onChange={(event) => change(line.id, { qtyText: event.target.value })} />
                     )}
-                    <input aria-label="Unit" style={CELL} value={line.unit} disabled={linesLocked} maxLength={20} onChange={(event) => change(line.id, { unit: event.target.value })} />
+                    <input aria-label="Unit" placeholder="PC" style={CELL} value={line.unit} disabled={linesLocked} maxLength={20} onChange={(event) => change(line.id, { unit: event.target.value })} />
                     <input aria-label="Cost" style={NUMBER_CELL} inputMode="decimal" value={line.costText} disabled={linesLocked} placeholder="0.00" onChange={(event) => change(line.id, { costText: event.target.value })} />
-                    <span style={{ ...NUMBER_CELL, border: "1px solid transparent", background: "var(--surface-inset)" }}>
+                    <LessInput value={line.lessText} label={line.description || "the part"} invalid={discount === undefined} disabled={linesLocked} onChange={(lessText) => change(line.id, { lessText })} />
+                    <span className="@max-[700px]:!hidden" style={{ ...NUMBER_CELL, border: "1px solid transparent", background: "var(--surface-inset)" }}>
                       {lineTotal === null ? "-" : formatAmount(lineTotal)}
                     </span>
                     {linesLocked ? (
@@ -351,6 +414,24 @@ export function OrderEditor({
                       </button>
                     )}
                   </div>
+                  {discount && typeof cost === "number" && (
+                    <span style={{ padding: "0 2px", fontSize: "11.5px", color: "var(--text-secondary)", fontVariantNumeric: "tabular-nums" }}>
+                      {discountLabel(discount)} is <strong>{formatAmount(cost)}</strong> each
+                    </span>
+                  )}
+                  {line.purpose.use === "stock" && inventoryEnabled && (
+                    <div style={{ padding: "0 2px" }}>
+                      <select aria-label="Inventory item" style={{ ...SELECT, ...CELL, width: "auto", maxWidth: "100%", paddingRight: 28 }} value={line.sku} disabled={linesLocked} onChange={(event) => setItem(line, event.target.value)}>
+                        <option value="">New Inventory item, created on receipt</option>
+                        {inventory.map((option) => (
+                          <option key={option.sku} value={option.sku}>
+                            {option.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  </div>
                 );
               })}
             </div>
@@ -358,7 +439,7 @@ export function OrderEditor({
           {!linesLocked && (
             <div>
               <Button variant="secondary" size="sm" icon="plus" onClick={() => {
-                setLines((current) => [...current, blank()]);
+                setLines((current) => [...current, blank(current.at(-1)?.purpose)]);
                 setDirty(true);
               }}>
                 Add part
@@ -417,7 +498,7 @@ export function OrderEditor({
                 <Field
                   label="PO No."
                   required={inventoryEnabled}
-                  hint={inventoryEnabled ? "From the PO booklet. Every batch these parts open carries it." : "From the PO booklet."}
+                  hint={inventoryEnabled ? "From the PO booklet. Costing and every batch these parts open carry it." : "From the PO booklet."}
                 >
                   <input style={INPUT} value={poNumber} maxLength={PO_NUMBER_MAX} placeholder="37345" onChange={(event) => setPoNumber(event.target.value)} />
                 </Field>

@@ -88,6 +88,7 @@ export function applyCostSources(lines: QuoteLine[], sources: QuoteCostSource[],
       costCents: source.costCents,
       sku: source.sku,
       costNote: source.note,
+      supplier: line.supplier || source.supplierName,
       unit: line.unit || source.unit,
       unitPriceCents: line.unitPriceCents ?? priceFromCost(source.costCents, markupPercent),
     };
