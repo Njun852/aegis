@@ -10,13 +10,13 @@ import {
   takeJobStockAction,
 } from "@/app/actions/quotations";
 import { AssignModal, targetOfPurchase, type AssignTarget } from "@/components/costing/assign-modal";
+import { CheckModal } from "@/components/costing/check-modal";
 import { DrField } from "@/components/costing/dr-field";
-import { FillModal } from "@/components/costing/fill-modal";
 import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Icon } from "@/components/ui";
 import { CELL, NUMBER_CELL, Notice } from "@/components/forms/form-kit";
 import { MatchList, matchKeys, type MatchOption } from "@/components/forms/match-list";
-import { jobOrderLabel } from "@/lib/job-orders";
+import { jobOrderLabel, uncheckedParts } from "@/lib/job-orders";
 import { formatPeso } from "@/lib/quotations";
 import { jobStatusTone } from "./job-orders-panel";
 import { PartCost } from "./part-cost";
@@ -62,7 +62,7 @@ export function JobOrderView({
   events: JobOrderEvent[];
   /** Active suppliers from Suppliers, suggested where each part was bought. Empty with Suppliers off. */
   suppliers: SupplierOption[];
-  /** Its costing, for entering what was bought. Null with Costing off: the checklist then takes a supplier and cost. */
+  /** Its costing, for entering what was bought as each part is ticked. Null with Costing off: the checklist then takes a supplier and cost. */
   costing: JobCosting | null;
   /** Other job orders, for moving a purchase entered on the wrong one. */
   jobChoices: JobChoice[];
@@ -71,11 +71,14 @@ export function JobOrderView({
 }) {
   const router = useRouter();
   const toast = useToast();
-  const [entering, setEntering] = useState(false);
+  // The part being ticked, while its supplier, PO and invoice are asked for.
+  const [checkingId, setCheckingId] = useState<string | null>(null);
   const [target, setTarget] = useState<AssignTarget | null>(null);
   const costingEnabled = costing !== null;
-  // A part with a PO No. on the quotation or a cost typed here is bought already; its invoice can still be entered.
-  const toEnter = costing?.rows.filter((row) => row.outstandingQty > 0 && row.status !== "matched").length ?? 0;
+  // Ticking one of these asks where it was bought first, or shows what was entered to be changed. A part from stock asks nothing.
+  const toAsk = costing?.rows.filter((row) => row.lineId && (row.outstandingQty > 0 || row.purchases.length > 0)) ?? [];
+  const checking = toAsk.find((row) => row.lineId === checkingId);
+  const unchecked = uncheckedParts(jobOrder.lines).length;
   const editPurchase = costingEnabled && jobOrder.status !== "Cancelled" ? (purchase: JobPurchase) => setTarget(targetOfPurchase(purchase)) : null;
   const [pending, startTransition] = useTransition();
   const [sideBySide, setSideBySide] = useSideBySide();
@@ -181,11 +184,6 @@ export function JobOrderView({
               Costing
             </Button>
           )}
-          {costingEnabled && !cancelled && (
-            <Button icon="package" variant={toEnter ? "primary" : "secondary"} onClick={() => setEntering(true)}>
-              {toEnter ? `Enter parts bought (${toEnter})` : "Add part bought"}
-            </Button>
-          )}
           {!cancelled && (
             <Button variant="ghost" disabled={pending} onClick={cancel}>
               Cancel job
@@ -230,7 +228,11 @@ export function JobOrderView({
       >
         <Fact label="Customer" value={jobOrder.billTo.name || jobOrder.billTo.company || "—"} sub={jobOrder.billTo.phone} />
         <Fact label="Vehicle" value={vehicle || "—"} />
-        <Fact label="DR No." value={<DrField jobRef={jobOrder.ref} drNos={jobOrder.drNos} disabled={cancelled} />} />
+        <Fact
+          label="DR No."
+          value={<DrField jobRef={jobOrder.ref} drNos={jobOrder.drNos} disabled={cancelled} unchecked={unchecked} />}
+          sub={!cancelled && unchecked > 0 ? `Check every part first: ${unchecked} left` : undefined}
+        />
         <Fact label="Approved" value={formatPeso(jobOrder.approvedTotalCents)} sub={`${jobOrder.poNumber ? `PO ${jobOrder.poNumber} · ` : ""}${jobOrder.approvedByCustomer} · ${jobOrder.approvedAt}`} />
         <Fact
           label="From"
@@ -295,6 +297,7 @@ export function JobOrderView({
                       suppliers={suppliers}
                       costingEnabled={costingEnabled}
                       onEditPurchase={editPurchase}
+                      onAskPurchase={toAsk.some((row) => row.lineId === line.id) ? () => setCheckingId(line.id) : null}
                     />
                   ))}
                 </tbody>
@@ -371,8 +374,16 @@ export function JobOrderView({
 
       {photo && !sideBySide && <ScanPane photoRef={photo.ref} note={photo.note} />}
 
-      {entering && costing && (
-        <FillModal job={costing} suppliers={suppliers.map((supplier) => supplier.name)} todayKey={todayKey} onClose={() => setEntering(false)} />
+      {checking && !cancelled && (
+        <CheckModal
+          key={checking.key}
+          jobRef={jobOrder.ref}
+          row={checking}
+          purchase={checking.outstandingQty > 0 ? null : (checking.purchases.at(-1) ?? null)}
+          suppliers={suppliers.map((supplier) => supplier.name)}
+          todayKey={todayKey}
+          onClose={() => setCheckingId(null)}
+        />
       )}
       {target && <AssignModal target={target} jobs={jobChoices} onClose={() => setTarget(null)} />}
     </div>
@@ -403,7 +414,8 @@ function costText(cents: number | null): string {
 /**
  * One line of the job order. A part is a checklist item: tick it when it is
  * in hand, and write who it was bought from (with Suppliers suggested) and
- * what it cost. Labor is listed only. Saves on tick and when a box is left.
+ * what it cost. With Costing on, ticking asks for the supplier, PO and
+ * invoice first. Labor is listed only. Saves on tick and when a box is left.
  */
 function ChecklistRow({
   jobRef,
@@ -412,6 +424,7 @@ function ChecklistRow({
   suppliers,
   costingEnabled,
   onEditPurchase,
+  onAskPurchase,
 }: {
   jobRef: string;
   line: JobOrderLineView;
@@ -419,11 +432,19 @@ function ChecklistRow({
   suppliers: SupplierOption[];
   costingEnabled: boolean;
   onEditPurchase: ((purchase: JobPurchase) => void) | null;
+  /** Asks where the part was bought, which ticks it. Null when there is nothing to enter or change for it. */
+  onAskPurchase: (() => void) | null;
 }) {
   const router = useRouter();
   const toast = useToast();
   const [saving, startTransition] = useTransition();
   const [checked, setChecked] = useState(line.checked);
+  // Entering or removing a purchase ticks or unticks the part on the server.
+  const [seenChecked, setSeenChecked] = useState(line.checked);
+  if (seenChecked !== line.checked) {
+    setSeenChecked(line.checked);
+    setChecked(line.checked);
+  }
   const [supplier, setSupplier] = useState(line.supplierName);
   const [cost, setCost] = useState(costText(line.boughtCostCents));
   const part = line.section === "parts";
@@ -586,6 +607,10 @@ function ChecklistRow({
             aria-label={`Part in hand: ${line.description}`}
             style={{ display: "block", margin: "1px auto 0", width: 16, height: 16, cursor: locked ? "default" : "pointer", accentColor: "var(--accent-primary)" }}
             onChange={(event) => {
+              if (event.target.checked && onAskPurchase) {
+                onAskPurchase();
+                return;
+              }
               setChecked(event.target.checked);
               save({ checked: event.target.checked, supplierName: supplier, cost });
             }}

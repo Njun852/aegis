@@ -4,11 +4,11 @@ import { isMonthKey, jobCostingRows, jobCostingTotals, matchJobLine, purposeOf, 
 import { isPurchase, type SheetLayout } from "@/lib/costing-sheets";
 import { lineTotal, netCost, readDiscount } from "@/lib/purchasing";
 import { formatQuoteDay, manilaDateKey, newLineId } from "@/lib/quotations";
-import { chargeTo, logJobEvent, toJobChoice } from "./job-orders";
+import { chargeTo, logJobEvent, setJobLinesChecked, toJobChoice } from "./job-orders";
 import { assertPurposes, listJobPurchases, purchaseWording, withPurchases } from "./job-purchases";
 import { receiveGoods } from "./purchasing";
 import { InputError } from "./refs";
-import { createSupplier, findSupplierByName } from "./suppliers";
+import { ensureSupplier } from "./suppliers";
 import { tenantScope } from "./tenant";
 import type {
   BookingDocument,
@@ -272,6 +272,7 @@ export async function monthOfJob(ref: string): Promise<string | null> {
  * yet is added by name.
  *
  * A part already entered is refused, so a stale screen never enters it twice.
+ * The parts entered are ticked on the job order's checklist.
  */
 export async function recordJobPurchase(jobRef: string, input: JobPurchaseInput): Promise<{ receiptRef: string; addedSupplier: string | null }> {
   const collection = await jobOrders();
@@ -309,18 +310,7 @@ export async function recordJobPurchase(jobRef: string, input: JobPurchaseInput)
     };
   });
 
-  const known = await findSupplierByName(input.supplierName);
-  const supplierRef =
-    known?.ref ??
-    (await createSupplier({
-      name: input.supplierName,
-      contactPerson: "",
-      phone: "",
-      email: "",
-      terms: "",
-      leadTimeDays: null,
-      notes: "",
-    }));
+  const { ref: supplierRef, added } = await ensureSupplier(input.supplierName);
   const receiptRef = await receiveGoods(
     {
       supplierRef,
@@ -334,7 +324,8 @@ export async function recordJobPurchase(jobRef: string, input: JobPurchaseInput)
     // None of it is for the shelf.
     false,
   );
-  return { receiptRef, addedSupplier: known ? null : input.supplierName };
+  await setJobLinesChecked(jobRef, input.lines.flatMap((line) => line.jobLineId ?? []), true);
+  return { receiptRef, addedSupplier: added ? input.supplierName : null };
 }
 
 /** The PO booklet number and supplier of each batch these jobs drew stock from. */
@@ -384,6 +375,10 @@ export async function assignPurchase(receiptRef: string, lineId: string, wanted:
     poNumber: doc.poNumber ?? "",
     receiptNo: doc.receiptNo,
   });
+  // The part it was bought for is ticked again with its own purchase.
+  if (before.jobOrderRef && before.jobLineId && (before.jobOrderRef !== purpose.jobOrderRef || before.jobLineId !== purpose.jobLineId)) {
+    await setJobLinesChecked(before.jobOrderRef, [before.jobLineId], false);
+  }
   if (before.jobOrderRef && before.jobOrderRef !== purpose.jobOrderRef) {
     await logJobEvent(
       before.jobOrderRef,

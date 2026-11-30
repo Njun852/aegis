@@ -89,7 +89,7 @@ export interface JobCostingRow {
   /** Each, before any discount, as typed on the job order. Offered as the cost when its invoice is entered. */
   typedListCents: number | null;
   typedDiscount: LineDiscount | null;
-  /** Each, as quoted: shown as a hint, never taken as what it cost. */
+  /** Each, as quoted: what its purchase is entered at when no cost was typed. */
   quotedUnitCents: number | null;
   /** Who it is bought from, as typed on the checklist or the quotation. */
   typedSupplier: string;
@@ -135,6 +135,9 @@ export interface JobPurchaseLineInput {
   /** Off each: "22.32" or "5%". */
   less: string;
 }
+
+/** Who a part was bought from and the papers it was bought on, as changed when it is ticked again. */
+export type PurchaseDetailsInput = Pick<JobPurchaseInput, "supplierName" | "poNumber" | "receiptNo">;
 
 /** What was bought for one job from one supplier, on one invoice. */
 export interface JobPurchaseInput {

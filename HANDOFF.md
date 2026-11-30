@@ -1448,10 +1448,16 @@ lines. Finance is unchanged (one bill per receipt).
   taken from stock shows its batch's supplier, PO and cost. The job order
   follows later changes to the quotation (`syncJobOrderWithQuotation`,
   `quoteDrNumber`).
-- **On the job order,** "Enter parts bought" records a supplier's invoice
-  (`fill-modal.tsx`, `recordJobPurchase`): supplier, PO, invoice and date
-  once, then what each part cost, parts the job order does not list, and labor
-  sent out. It replaces the quoted cost. It makes a supplier receipt (cost only,
+- **On the job order,** ticking a part asks for its supplier, PO and invoice
+  (`check-modal.tsx`, `recordJobPurchase`), then records the purchase and ticks
+  it; closing the dialog leaves it unticked. Cost is never asked for there: it
+  is the one typed under the part, else the quoted cost, corrected under the
+  part afterwards; with neither, the part cannot be ticked yet. Ticked again,
+  it shows what was entered, to be kept or changed (`savePurchaseDetails`:
+  refused once billed, and a part sharing a receipt moves to one of its own). A
+  part from stock ticks without asking; removing or moving its purchase unticks
+  it. There is no entry for parts the job order does not list, or labor sent
+  out. It makes a supplier receipt (cost only,
   no stock), so the price book and Finance's unbilled receipts follow. A new
   supplier name is added; a part already entered is refused; a repeated invoice
   number is asked about. These actions need Quotations, not Costing.
@@ -1474,7 +1480,9 @@ lines. Finance is unchanged (one bill per receipt).
   stock taken plus what was bought, else the cost typed on the checklist, else
   the quoted cost. With Costing on, the job order's checklist only ticks.
 - **DR No.** on job orders (`drNos`, "5067-69" is spelled out by
-  `parseDrNos`), from the quotation or written on the job order.
+  `parseDrNos`), from the quotation or written on the job order. On the job
+  order one is only added once every part is ticked (`uncheckedParts`, refused
+  in `setJobDrNos` too); the quotation's still comes across as it is.
 - **Discounts** (`LineDiscount`: "22.32" off each, or "5%"): the unit cost is
   always net. **Part quantities** (4.5 L) are allowed on a job's parts; every
   line total goes through `lineTotal`. Stock stays whole units.

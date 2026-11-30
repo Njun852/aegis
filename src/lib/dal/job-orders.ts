@@ -2,7 +2,7 @@ import "server-only";
 
 import { formatStamp } from "@/lib/format";
 import { drNosProblem, parseDrNos } from "@/lib/costing";
-import { jobOrderCosting, lineCost, linesToTake, purchasesCost, stockStateOf, typedCost, usedForLabel, type BookingJob } from "@/lib/job-orders";
+import { jobOrderCosting, lineCost, linesToTake, purchasesCost, stockStateOf, typedCost, uncheckedParts, usedForLabel, type BookingJob } from "@/lib/job-orders";
 import { discountLabel, lineTotal, netCost, readDiscount } from "@/lib/purchasing";
 import { formatManilaStamp, formatPeso, priceItemKey } from "@/lib/quotations";
 import { recordStockMove, returnJobStock } from "./inventory";
@@ -173,7 +173,7 @@ export async function listJobChoices(limit = 400): Promise<JobChoice[]> {
 /**
  * Writes the paper DR numbers on a job order. A number already on another job
  * order comes back for the person to confirm, since one DR sometimes covers
- * two cars.
+ * two cars. None is added until every part is checked.
  */
 export async function setJobDrNos(
   ref: string,
@@ -189,6 +189,10 @@ export async function setJobDrNos(
   if (before.join() === drNos.join()) return { takenBy: null };
 
   const added = drNos.filter((no) => !before.includes(no));
+  const unchecked = added.length ? uncheckedParts(doc.lines) : [];
+  if (unchecked.length) {
+    throw new InputError(`Check every part first. Not checked yet: ${unchecked.map((line) => line.description).join(", ")}.`);
+  }
   if (!confirmed && added.length) {
     const other = await collection.findOne({ ref: { $ne: ref }, status: { $ne: "Cancelled" }, drNos: { $in: added } });
     const drNo = added.find((no) => other?.drNos?.includes(no));
@@ -525,6 +529,17 @@ export async function saveJobLineChecklist(ref: string, lineId: string, input: J
     const cost = boughtCostCents === null ? "cost not given" : `for ${formatPeso(boughtCostCents)}`;
     await logJobEvent(ref, "stock", `${line.description}: bought ${from}, ${cost}.`);
   }
+}
+
+/** Ticks or unticks parts, as their purchases are entered or removed. A line no longer there is passed over. */
+export async function setJobLinesChecked(ref: string, lineIds: string[], checked: boolean): Promise<void> {
+  if (lineIds.length === 0) return;
+  const collection = await jobOrders();
+  await collection.updateOne(
+    { ref },
+    { $set: { "lines.$[l].checked": checked, updatedAt: new Date() } },
+    { arrayFilters: [{ "l.id": { $in: lineIds }, "l.section": "parts" }] },
+  );
 }
 
 /**

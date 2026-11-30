@@ -1,0 +1,189 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useId, useMemo, useState, useTransition } from "react";
+import { recordJobPurchaseAction, savePurchaseDetailsAction } from "@/app/actions/costing";
+import { Field, INPUT, Modal, Notice } from "@/components/forms/form-kit";
+import { MatchList, matchKeys } from "@/components/forms/match-list";
+import { useToast } from "@/components/layout/toast-provider";
+import { Button } from "@/components/ui";
+import { PO_NUMBER_MAX } from "@/lib/inventory";
+import { discountInput } from "@/lib/purchasing";
+import type { JobCostingRow, JobPurchase } from "@/types";
+
+const MAX_SUPPLIER_MATCHES = 6;
+
+/**
+ * Asked when a part is ticked on the job order: who it was bought from, and
+ * the PO and invoice it was bought on. Saving records the purchase and ticks
+ * the part; closing leaves it unticked. Cost is not asked for here: it is the
+ * one typed under the part, else the quoted cost, corrected there later.
+ *
+ * A part ticked again shows what was entered for it, to be changed or kept.
+ */
+export function CheckModal({
+  jobRef,
+  row,
+  purchase,
+  suppliers,
+  todayKey,
+  onClose,
+}: {
+  jobRef: string;
+  row: JobCostingRow;
+  /** What was entered for the part already. Null when it still has a quantity to be bought. */
+  purchase: JobPurchase | null;
+  /** Names of the suppliers on file. A new name is added when saved. */
+  suppliers: string[];
+  todayKey: string;
+  onClose: () => void;
+}) {
+  const router = useRouter();
+  const toast = useToast();
+  // As it was when the dialog opened: one entered elsewhere meanwhile is never overwritten.
+  const [entered] = useState(purchase);
+  const [supplier, setSupplier] = useState(entered?.supplierName ?? row.typedSupplier);
+  const [poNumber, setPoNumber] = useState(entered ? entered.poNumber : row.po);
+  const [receiptNo, setReceiptNo] = useState(entered?.receiptNo ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
+
+  const listCents = row.typedListCents ?? row.quotedUnitCents ?? 0;
+  const less = row.typedListCents !== null ? row.typedDiscount : null;
+
+  const listId = useId();
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const matches = useMemo(() => {
+    const term = supplier.trim().toLowerCase();
+    if (!open || suppliers.some((name) => name.toLowerCase() === term)) return [];
+    return suppliers.filter((name) => name.toLowerCase().includes(term)).slice(0, MAX_SUPPLIER_MATCHES);
+  }, [open, supplier, suppliers]);
+  const isNew = supplier.trim() !== "" && !suppliers.some((name) => name.toLowerCase() === supplier.trim().toLowerCase());
+  const close = () => {
+    setOpen(false);
+    setActive(-1);
+  };
+  const pick = (index: number) => {
+    setSupplier(matches[index]);
+    close();
+  };
+  const keys = matchKeys({ count: matches.length, active, setActive, onPick: pick, onClose: close });
+
+  const save = (confirmDuplicate = false) => {
+    if (!supplier.trim()) {
+      setError("Say which supplier it was bought from.");
+      return;
+    }
+    // A purchase of nothing would read as pure profit.
+    if (!entered && listCents <= 0) {
+      setError("This part has no cost yet. Close this, type its cost under the part, then check it.");
+      return;
+    }
+    setError(null);
+    startTransition(async () => {
+      const result = entered
+        ? await savePurchaseDetailsAction(
+            entered.receiptRef,
+            entered.receiptLineId,
+            { supplierName: supplier, poNumber, receiptNo },
+            confirmDuplicate,
+          )
+        : await recordJobPurchaseAction(
+            jobRef,
+            {
+              supplierName: supplier,
+              poNumber,
+              receiptNo,
+              date: todayKey,
+              lines: [
+                {
+                  jobLineId: row.lineId,
+                  description: row.description,
+                  unit: row.unit,
+                  qty: row.outstandingQty,
+                  listCents,
+                  less: discountInput(less),
+                },
+              ],
+            },
+            confirmDuplicate,
+          );
+      if (!result.ok) {
+        if ("duplicateOf" in result) {
+          if (window.confirm(`${result.error} Is this more from the same invoice?`)) save(true);
+          return;
+        }
+        setError(result.error);
+        return;
+      }
+      toast({
+        tone: "success",
+        title: `${row.description} checked`,
+        description: result.addedSupplier ? `${result.addedSupplier} was added to Suppliers.` : undefined,
+        key: "job-check",
+      });
+      router.refresh();
+      onClose();
+    });
+  };
+
+  return (
+    <Modal
+      title={row.description}
+      icon="package"
+      width={460}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={pending}>
+            Close
+          </Button>
+          <Button icon="check" onClick={() => save()} disabled={pending}>
+            {pending ? "Saving…" : "Save and check"}
+          </Button>
+        </>
+      }
+    >
+      {error && <Notice tone="error">{error}</Notice>}
+      {/* Room for the suppliers listed under the box. */}
+      <div className="flex flex-col gap-3" style={{ minHeight: 250 }}>
+        <Field label="Supplier name" required hint={isNew ? "New: added to Suppliers when saved." : undefined} className="relative">
+          <input
+            style={INPUT}
+            value={supplier}
+            maxLength={120}
+            autoComplete="off"
+            role="combobox"
+            aria-expanded={matches.length > 0}
+            aria-controls={listId}
+            onChange={(event) => {
+              setSupplier(event.target.value);
+              setOpen(true);
+              setActive(-1);
+            }}
+            onFocus={() => setOpen(true)}
+            onBlur={close}
+            onKeyDown={keys}
+          />
+          <MatchList
+            id={listId}
+            label="Suppliers on file"
+            options={matches.map((name) => ({ key: name, icon: "truck", title: name }))}
+            active={active}
+            onHover={setActive}
+            onPick={pick}
+          />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="PO No.">
+            <input style={INPUT} value={poNumber} maxLength={PO_NUMBER_MAX} placeholder="37345" onChange={(event) => setPoNumber(event.target.value)} />
+          </Field>
+          <Field label="Invoice No.">
+            <input style={INPUT} value={receiptNo} maxLength={40} onChange={(event) => setReceiptNo(event.target.value)} />
+          </Field>
+        </div>
+      </div>
+    </Modal>
+  );
+}

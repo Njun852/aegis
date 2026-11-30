@@ -1,5 +1,12 @@
 import type { BookingStatus, CostedJobLine, JobLineStockState, JobOrderLine, JobOrderStatus, JobPurchase, LineDiscount } from "@/types";
 
+// ---- Checklist ----------------------------------------------------------------------
+
+/** The parts not ticked yet. While there are any, the job order takes no DR No. Labor is never ticked. */
+export function uncheckedParts<T extends Pick<JobOrderLine, "section" | "checked">>(lines: T[]): T[] {
+  return lines.filter((line) => line.section === "parts" && !line.checked);
+}
+
 // ---- Stock and costing --------------------------------------------------------------
 
 /** Who a job's parts were used for, as Inventory records it: "Juan Cruz · ABC 123". */

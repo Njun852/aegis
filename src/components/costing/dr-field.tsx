@@ -9,8 +9,21 @@ import { useToast } from "@/components/layout/toast-provider";
 /**
  * A job order's DR numbers, saved when the box is left. A number already on
  * another job order is asked about first: one DR sometimes covers two cars.
+ * None can be added until every part is checked; one already there can still
+ * be removed.
  */
-export function DrField({ jobRef, drNos, disabled }: { jobRef: string; drNos: string[]; disabled?: boolean }) {
+export function DrField({
+  jobRef,
+  drNos,
+  disabled,
+  unchecked,
+}: {
+  jobRef: string;
+  drNos: string[];
+  disabled?: boolean;
+  /** Parts not checked yet. */
+  unchecked: number;
+}) {
   const router = useRouter();
   const toast = useToast();
   const saved = drNos.join(", ");
@@ -51,9 +64,13 @@ export function DrField({ jobRef, drNos, disabled }: { jobRef: string; drNos: st
       style={{ ...CELL, width: 130, opacity: pending ? 0.7 : 1 }}
       value={text}
       maxLength={120}
-      disabled={disabled}
+      disabled={disabled || (unchecked > 0 && drNos.length === 0)}
       placeholder="DR No."
-      title="The paper delivery receipt. More than one: 5067-69, or 3742, 3743"
+      title={
+        unchecked > 0
+          ? "Check every part before writing the DR No."
+          : "The paper delivery receipt. More than one: 5067-69, or 3742, 3743"
+      }
       aria-label={`DR No. of ${jobRef}`}
       onChange={(event) => setText(event.target.value)}
       onBlur={() => save()}

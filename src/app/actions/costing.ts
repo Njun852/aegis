@@ -8,11 +8,11 @@ import { MAX_AMOUNT_CENTS, isDateKey, manilaDateKey } from "@/lib/quotations";
 import { requireModule } from "@/lib/dal/businesses";
 import { assignPurchase, recordJobPurchase } from "@/lib/dal/costing";
 import { saveJobLineCost, setJobDrNos } from "@/lib/dal/job-orders";
-import { findDuplicateReceipt, removePurchase, savePurchaseCost } from "@/lib/dal/purchasing";
+import { findDuplicateReceipt, removePurchase, savePurchaseCost, savePurchaseDetails } from "@/lib/dal/purchasing";
 import { InputError } from "@/lib/dal/refs";
 import { findSupplierByName } from "@/lib/dal/suppliers";
 import { readPurpose } from "@/lib/purchase-purpose";
-import type { JobPurchaseInput, PurchasePurpose } from "@/types";
+import type { JobPurchaseInput, PurchaseDetailsInput, PurchasePurpose } from "@/types";
 
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -141,6 +141,38 @@ export async function savePurchaseCostAction(receiptRef: string, lineId: string,
     const jobRef = await savePurchaseCost(String(receiptRef), String(lineId), readCost(listCents), text(less, 12));
     refresh([jobRef]);
     return { ok: true };
+  } catch (error) {
+    if (error instanceof InputError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
+/**
+ * Changes who a job's part was bought from and on what PO and invoice, as it
+ * is ticked again, and ticks it. A repeated invoice number comes back as
+ * `duplicateOf` to confirm.
+ */
+export async function savePurchaseDetailsAction(
+  receiptRef: string,
+  lineId: string,
+  raw: PurchaseDetailsInput,
+  confirmDuplicate = false,
+): Promise<Result<{ addedSupplier: string | null }> | { ok: false; error: string; duplicateOf: string }> {
+  await requireModule("quotes");
+  try {
+    const supplierName = text(raw?.supplierName, 120);
+    if (!supplierName) throw new InputError("Say which supplier it was bought from.");
+    const input = { supplierName, poNumber: cleanPoNumber(text(raw.poNumber, 200)), receiptNo: text(raw.receiptNo, 40) };
+    const { jobRef, duplicateOf, addedSupplier } = await savePurchaseDetails(String(receiptRef), String(lineId), input, confirmDuplicate === true);
+    if (duplicateOf) {
+      return {
+        ok: false,
+        error: `Invoice No. ${input.receiptNo} from ${supplierName} is already recorded as ${duplicateOf}.`,
+        duplicateOf,
+      };
+    }
+    refresh([jobRef]);
+    return { ok: true, addedSupplier };
   } catch (error) {
     if (error instanceof InputError) return { ok: false, error: error.message };
     throw error;

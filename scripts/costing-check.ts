@@ -52,7 +52,7 @@ import {
 } from "@/lib/costing-sheets";
 import { inventoryXlsx, purchasesXlsx } from "@/lib/costing-sheets-xlsx";
 import { quickRanges } from "@/lib/account-periods";
-import { jobOrderCosting, lineCost, linesToTake, stockStateOf } from "@/lib/job-orders";
+import { jobOrderCosting, lineCost, linesToTake, stockStateOf, uncheckedParts } from "@/lib/job-orders";
 import { discountInput, discountLabel, lineTotal, netCost, readDiscount } from "@/lib/purchasing";
 import { readPurpose } from "@/lib/purchase-purpose";
 import { buildXlsx } from "@/lib/xlsx";
@@ -290,6 +290,14 @@ assert.equal(monthly.chargedCents, totals.chargedCents + 400_000, "this month's 
 assert.equal(monthly.profitCents, totals.profitCents, "only where every part has a cost");
 assert.equal(monthly.withoutCost, 1);
 console.log("  ok    a new job order's parts are in Costing at once: from stock, or at the quoted cost");
+
+assert.deepEqual(
+  uncheckedParts([jobLine({ checked: true }), jobLine({ id: "b" }), jobLine({ id: "c", section: "labor" })]).map((entry) => entry.id),
+  ["b"],
+  "labor is never ticked, so it never holds up the DR",
+);
+assert.deepEqual(uncheckedParts([jobLine({ checked: true })]), []);
+console.log("  ok    a DR No. waits for every part to be checked");
 
 // ---- Discounts and part quantities, as the sheet noted them ------------------------------------
 

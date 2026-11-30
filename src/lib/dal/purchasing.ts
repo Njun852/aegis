@@ -2,6 +2,7 @@ import "server-only";
 
 import { FOR_STOCK, goesToStock, purposeOf, tidyPurpose } from "@/lib/costing";
 import { formatDate } from "@/lib/fleet";
+import { poNumberProblem } from "@/lib/inventory";
 import {
   OPEN_STATUSES,
   discountLabel,
@@ -17,14 +18,15 @@ import {
 import { formatPeso, formatQuoteDay, manilaDateKey, newLineId } from "@/lib/quotations";
 import { compareParts, planningCost } from "@/lib/suppliers";
 import { listInventory, recordStockMove } from "./inventory";
-import { logJobEvent } from "./job-orders";
+import { logJobEvent, setJobLinesChecked } from "./job-orders";
 import { assertPurposes, purchaseWording } from "./job-purchases";
 import { InputError, insertWithRef } from "./refs";
 import { verifySession } from "./session";
-import { findSupplier, listSupplierItems, recordCost } from "./suppliers";
+import { ensureSupplier, findSupplier, findSupplierByName, listSupplierItems, recordCost } from "./suppliers";
 import { tenantScope } from "./tenant";
 import type {
   BillDocument,
+  PurchaseDetailsInput,
   PurchaseOrder,
   PurchaseOrderDocument,
   PurchaseOrderInput,
@@ -308,11 +310,11 @@ export async function findReceipt(ref: string): Promise<Receipt | null> {
   return doc ? toReceipt(doc, names) : null;
 }
 
-/** An earlier receipt with the same supplier receipt number, so a receipt is not entered twice. */
-export async function findDuplicateReceipt(supplierRef: string, receiptNo: string): Promise<string | null> {
+/** Another receipt with the same supplier receipt number, so a receipt is not entered twice. */
+export async function findDuplicateReceipt(supplierRef: string, receiptNo: string, exceptRef?: string): Promise<string | null> {
   if (!receiptNo.trim()) return null;
   const collection = await receipts();
-  const doc = await collection.findOne({ supplierRef, receiptNo: receiptNo.trim() });
+  const doc = await collection.findOne({ supplierRef, receiptNo: receiptNo.trim(), ...(exceptRef ? { ref: { $ne: exceptRef } } : {}) });
   return doc?.ref ?? null;
 }
 
@@ -505,6 +507,8 @@ export async function removePurchase(ref: string, lineId: string): Promise<strin
 
   const jobRef = line.purpose?.use === "job" ? line.purpose.jobOrderRef : null;
   if (jobRef) {
+    // Ticked again when it is entered again.
+    if (line.purpose?.jobLineId) await setJobLinesChecked(jobRef, [line.purpose.jobLineId], false);
     const supplier = await findSupplier(doc.supplierRef);
     await logJobEvent(
       jobRef,
@@ -550,6 +554,100 @@ export async function savePurchaseCost(ref: string, lineId: string, listCents: n
   return jobRef;
 }
 
+/**
+ * Changes who a part was bought from and on what PO and invoice, when it is
+ * ticked again on its job order, and ticks it. Left as they were, it is only
+ * ticked, so a billed part can be. Changed, it is on the same terms as
+ * removing it. Other parts on the same receipt keep theirs: the part moves to
+ * a receipt of its own. A repeated invoice number comes back to confirm.
+ */
+export async function savePurchaseDetails(
+  ref: string,
+  lineId: string,
+  input: PurchaseDetailsInput,
+  confirmedDuplicate: boolean,
+): Promise<{ jobRef: string | null; duplicateOf: string | null; addedSupplier: string | null }> {
+  const collection = await receipts();
+  const found = await collection.findOne({ ref });
+  const purpose = found?.lines.find((entry) => entry.id === lineId)?.purpose;
+  if (!found || !purpose) throw new InputError("That entry is no longer on file. Reload the page.");
+  const jobRef = purpose.use === "job" ? purpose.jobOrderRef : null;
+  const tick = async () => {
+    if (jobRef && purpose.jobLineId) await setJobLinesChecked(jobRef, [purpose.jobLineId], true);
+  };
+
+  const known = await findSupplierByName(input.supplierName);
+  const sameSupplier = known?.ref === found.supplierRef;
+  const sameInvoice = sameSupplier && input.receiptNo === found.receiptNo;
+  const samePo = input.poNumber === (found.poNumber ?? "");
+  if (sameInvoice && samePo) {
+    await tick();
+    return { jobRef, duplicateOf: null, addedSupplier: null };
+  }
+
+  const { doc, line } = await correctable(ref, lineId);
+  const poProblem = input.poNumber && !samePo ? poNumberProblem(input.poNumber) : null;
+  if (poProblem) throw new InputError(poProblem);
+  if (known && !sameInvoice && !confirmedDuplicate) {
+    const duplicateOf = await findDuplicateReceipt(known.ref, input.receiptNo, ref);
+    if (duplicateOf) return { jobRef, duplicateOf, addedSupplier: null };
+  }
+
+  const { ref: supplierRef, added } = await ensureSupplier(input.supplierName);
+  let savedRef = ref;
+  if (doc.lines.length === 1) {
+    await collection.updateOne(
+      { ref },
+      {
+        $set: { supplierRef, receiptNo: input.receiptNo, ...(input.poNumber ? { poNumber: input.poNumber } : {}) },
+        ...(input.poNumber ? {} : { $unset: { poNumber: "" } }),
+      },
+    );
+  } else {
+    const { userId } = await verifySession();
+    const now = new Date();
+    savedRef = await insertWithRef(collection, "GR-", 1001, (next) =>
+      collection.insertOne({
+        ref: next,
+        supplierRef,
+        purchaseOrderRef: null,
+        receiptNo: input.receiptNo,
+        ...(input.poNumber ? { poNumber: input.poNumber } : {}),
+        receivedDate: doc.receivedDate,
+        lines: [line],
+        status: "Posted",
+        stocked: doc.stocked,
+        notes: "",
+        createdBy: userId,
+        createdAt: now,
+        postedAt: now,
+      }),
+    );
+    await collection.updateOne({ ref }, { $pull: { lines: { id: lineId } } });
+  }
+
+  // The new supplier's price book has it; the other keeps its cost until the next purchase, as when an entry is removed.
+  if (!sameSupplier) {
+    await recordCost({
+      supplierRef,
+      description: line.description,
+      sku: line.sku,
+      unit: line.unit,
+      costCents: line.unitCostCents,
+      source: "purchase",
+      documentRef: [savedRef, input.receiptNo && `No. ${input.receiptNo}`].filter(Boolean).join(" · "),
+    });
+  }
+  await tick();
+  if (jobRef) {
+    const before = await findSupplier(doc.supplierRef);
+    const was = purchaseWording({ ...line, supplierName: before?.name ?? doc.supplierRef, poNumber: doc.poNumber ?? "", receiptNo: doc.receiptNo });
+    const is = purchaseWording({ ...line, supplierName: known?.name ?? input.supplierName, poNumber: input.poNumber, receiptNo: input.receiptNo });
+    await logJobEvent(jobRef, "purchase", `Changed to ${is}, was ${was}.`);
+  }
+  return { jobRef, duplicateOf: null, addedSupplier: added ? input.supplierName : null };
+}
+
 /** A purchase entered on a job order that may still change, or the reason it may not. */
 async function correctable(ref: string, lineId: string) {
   const collection = await receipts();
@@ -561,7 +659,7 @@ async function correctable(ref: string, lineId: string) {
   if (doc.purchaseOrderRef) throw new InputError(`${line.description} is on ${doc.purchaseOrderRef}, which keeps what was ordered.`);
   const billCollection = await bills();
   const bill = await billCollection.findOne({ $or: [{ receiptRef: ref }, { voidedReceiptRef: ref }] });
-  if (bill) throw new InputError(`${ref} is billed in Finance as ${bill.ref}, so its amount can no longer change here.`);
+  if (bill) throw new InputError(`${ref} is billed in Finance as ${bill.ref}, so it can no longer change here.`);
   return { collection, doc, line };
 }
 

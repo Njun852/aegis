@@ -86,6 +86,14 @@ export async function findSupplierByName(name: string): Promise<Supplier | null>
   return doc ? toSupplier(doc) : null;
 }
 
+/** The supplier by that name, added to Suppliers when it is not on file yet. */
+export async function ensureSupplier(name: string): Promise<{ ref: string; added: boolean }> {
+  const known = await findSupplierByName(name);
+  if (known) return { ref: known.ref, added: false };
+  const ref = await createSupplier({ name, contactPerson: "", phone: "", email: "", terms: "", leadTimeDays: null, notes: "" });
+  return { ref, added: true };
+}
+
 export async function createSupplier(input: SupplierInput): Promise<string> {
   const collection = await suppliers();
   const nameKey = supplierNameKey(input.name);
