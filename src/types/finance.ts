@@ -98,6 +98,8 @@ export interface InvoiceDocument {
    */
   opening: boolean;
   followUp: ArFollowUp;
+  /** What the daily sales sheet notes beside it ("CASH=1655", "FACEBOOK"), typed as its job order was finished. */
+  salesNote?: string;
   /** As with bills: a void invoice gives up its job order so the work can be invoiced again. */
   voidedJobOrderRef?: string;
   /** The intake item (IN-…) it was posted from, when it was read from a photo or PDF. */
@@ -689,10 +691,44 @@ export interface InvoiceInput {
   responsiblePerson: string;
   remarks: string;
   nextFollowUpDate: DateKey | null;
+  /** Its remarks on the daily sales sheet, for a finished job order. */
+  salesNote?: string;
   /** Collected in full when it was entered: a cash sale. */
   collectedInto: { accountRef: string; paidOn: DateKey; fee: PaymentFeeInput | null; paymentType: string } | null;
   /** As on a bill: the possible duplicates the person saved past. */
   confirmedDuplicates: string[];
+}
+
+/** One line of the daily sales sheet. */
+export interface DailySale {
+  /** INV-… */
+  ref: string;
+  dateKey: DateKey;
+  /** "DR#7825", or the invoice number when it has no DR. */
+  label: string;
+  customer: string;
+  makeModel: string;
+  plate: string;
+  /** How it was paid that day: "QR / Cash". Empty when charged. */
+  paymentType: string;
+  /** Collected the day of the sale. */
+  paidCents: number;
+  /** The rest, on account. */
+  chargeCents: number;
+  remarks: string;
+  /** ISO 8601, for the order within the day. */
+  createdAt: string;
+}
+
+/** One day of the daily sales sheet, with the totals ruled under it. */
+export interface DailySalesDay {
+  dateKey: DateKey;
+  rows: DailySale[];
+  paidCents: number;
+  chargeCents: number;
+  totalCents: number;
+  /** Every sale of the month up to and with this day. */
+  monthCents: number;
 }
 
 /** A collection is a bill payment in the other direction: money into an account, with how it was paid. */

@@ -7,7 +7,7 @@ import { MAX_ORDER_LINES, MAX_UNITS } from "@/lib/purchasing";
 import { MAX_AMOUNT_CENTS, isDateKey, manilaDateKey } from "@/lib/quotations";
 import { requireModule } from "@/lib/dal/businesses";
 import { assignPurchase, recordJobPurchase } from "@/lib/dal/costing";
-import { saveJobLineCost, setJobDrNos } from "@/lib/dal/job-orders";
+import { saveJobLineCost, saveStockPapers, setJobDrNos } from "@/lib/dal/job-orders";
 import { findDuplicateReceipt, removePurchase, savePurchaseCost, savePurchaseDetails } from "@/lib/dal/purchasing";
 import { InputError } from "@/lib/dal/refs";
 import { findSupplierByName } from "@/lib/dal/suppliers";
@@ -108,6 +108,32 @@ export async function recordJobPurchaseAction(
     const result = await recordJobPurchase(String(jobRef), input);
     refresh([String(jobRef)]);
     return { ok: true, ...result };
+  } catch (error) {
+    if (error instanceof InputError) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
+/**
+ * Ticks a part taken from stock, with the supplier, PO and invoice it was
+ * bought on. Nothing is recorded as bought again, and no supplier is added.
+ */
+export async function saveStockPapersAction(jobRef: string, lineId: string, raw: PurchaseDetailsInput): Promise<Result> {
+  await requireModule("quotes");
+  try {
+    const supplierName = text(raw?.supplierName, 120);
+    const poNumber = cleanPoNumber(text(raw?.poNumber, 200));
+    const problem = poNumber ? poNumberProblem(poNumber) : null;
+    if (problem) throw new InputError(problem);
+    const supplier = supplierName ? await findSupplierByName(supplierName) : null;
+    await saveStockPapers(String(jobRef), String(lineId), {
+      supplierName: supplier?.name ?? supplierName,
+      supplierRef: supplier?.ref ?? null,
+      poNumber,
+      receiptNo: text(raw?.receiptNo, 40),
+    });
+    refresh([String(jobRef)]);
+    return { ok: true };
   } catch (error) {
     if (error instanceof InputError) return { ok: false, error: error.message };
     throw error;

@@ -238,6 +238,7 @@ export async function createInvoice(input: InvoiceInput, actor: FinanceActor): P
         status: "open",
         opening: false,
         followUp,
+        ...(input.salesNote?.trim() ? { salesNote: input.salesNote.trim() } : {}),
         createdBy: actor.name,
         createdAt: now,
         updatedAt: now,

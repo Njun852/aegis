@@ -92,6 +92,8 @@ export interface QuoteEditorProps {
   events: QuoteEvent[];
   /** Its job order was cancelled, which leaves the quotation fixed. */
   jobOrderCancelled?: boolean;
+  /** Its job order is finished and this is its sale in Finance, which fixes the quotation too. */
+  jobOrderSale?: string | null;
 }
 
 interface Draft {
@@ -226,6 +228,7 @@ export function QuoteEditor({
   revisions,
   events,
   jobOrderCancelled = false,
+  jobOrderSale = null,
 }: QuoteEditorProps) {
   const router = useRouter();
   const toast = useToast();
@@ -242,8 +245,8 @@ export function QuoteEditor({
   const flow = useQuoteFlow({ quotation, isAdmin, bookingsEnabled });
   /** Once a job order is made from it, the quotation is the record of what was agreed. */
   // A recorded job order follows its quotation, so the quotation stays editable;
-  // only a cancelled job order leaves it fixed as it was.
-  const locked = Boolean(quotation?.jobOrderRef) && jobOrderCancelled;
+  // only a cancelled or finished job order leaves it fixed as it was.
+  const locked = Boolean(quotation?.jobOrderRef) && (jobOrderCancelled || jobOrderSale !== null);
   const storedStatus: StoredQuoteStatus | null = quotation
     ? quotation.status === "Expired"
       ? "Sent"
@@ -622,7 +625,11 @@ export function QuoteEditor({
       )}
 
       {locked && quotation && (
-        <Notice tone="info">{quotation.jobOrderRef} was cancelled, so this quotation stays as it was. Start a new one for new work.</Notice>
+        <Notice tone="info">
+          {jobOrderCancelled
+            ? `${quotation.jobOrderRef} was cancelled, so this quotation stays as it was. Start a new one for new work.`
+            : `${quotation.jobOrderRef} is finished and its sale is in Finance as ${jobOrderSale}, so this quotation stays as it was. Void the sale there to change it.`}
+        </Notice>
       )}
       {!locked && quotation?.jobOrderRef && (
         <Notice tone="info">

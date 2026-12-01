@@ -97,7 +97,8 @@ import {
   monthsOfYear,
 } from "@/lib/finance-periods";
 import { PAYMENT_TYPES, paymentTypeProblem, pickPaymentType, suggestPaymentTypes, tidyPaymentType } from "@/lib/payment-types";
-import type { ArFollowUp, ExpenseCategory, MoneyAccount } from "@/types";
+import { dailySales, saleLabel, saleParticulars } from "@/lib/daily-sales";
+import type { ArFollowUp, DailySale, ExpenseCategory, MoneyAccount } from "@/types";
 
 const peso = (amount: number) => Math.round(amount * 100);
 
@@ -845,5 +846,44 @@ try {
   }
   await mongo.close();
 }
+
+// ---- The daily sales sheet, on the shop's own page for 26 Nov 2026 ---------------------------
+
+const sheetSale = (dateKey: string, at: number, label: string, paid: number, charge = 0): DailySale => ({
+  ref: label,
+  dateKey,
+  label,
+  customer: "Sumifru",
+  makeModel: "Hilux",
+  plate: "WQN-730",
+  paymentType: paid ? "Cash" : "",
+  paidCents: paid,
+  chargeCents: charge,
+  remarks: "",
+  createdAt: new Date(Date.UTC(2026, 10, 26, 1, at)).toISOString(),
+});
+const sheetDays = dailySales(
+  [
+    sheetSale("2026-11-26", 0, "DR#7539", 0, 3_933_000),
+    ...[45_000, 50_000, 120_000, 465_500, 319_900, 340_000, 50_000].map((paid, i) => sheetSale("2026-11-26", i + 1, `DR#${7825 + i}`, paid)),
+    sheetSale("2026-11-02", 0, "DR#7000", 186_836_533),
+    sheetSale("2026-12-01", 0, "DR#7900", 10_000),
+  ],
+  "2026-11-26",
+  "2026-12-01",
+);
+assert.deepEqual(
+  [sheetDays[0].paidCents, sheetDays[0].chargeCents, sheetDays[0].totalCents, sheetDays[0].monthCents],
+  [1_390_400, 3_933_000, 5_323_400, 192_159_933],
+  "13,904.00 paid, 39,330.00 charged, 53,234.00 for the day, 1,921,599.33 for the month",
+);
+assert.equal(sheetDays[0].rows.at(-1)?.label, "DR#7539", "charged DRs come last");
+assert.equal(sheetDays[0].rows[0].label, "DR#7825");
+assert.deepEqual(sheetDays.map((day) => day.dateKey), ["2026-11-26", "2026-12-01"], "earlier days only count toward the month");
+assert.equal(sheetDays[1].monthCents, 10_000, "the month starts again");
+assert.equal(saleParticulars(sheetDays[0].rows[0]), "SUMIFRU / HILUX / WQN-730");
+assert.equal(saleLabel(["7825"], "DR 7825"), "DR#7825");
+assert.equal(saleLabel([], "0099"), "0099");
+console.log("✓ the daily sales sheet adds up as the shop's own does");
 
 console.log("\nFinance check passed.");

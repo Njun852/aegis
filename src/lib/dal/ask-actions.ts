@@ -8,7 +8,7 @@ import {
   type AskProposal,
   type AskScreen,
 } from "@/lib/ask";
-import { bookingMoveRefusal } from "@/lib/job-orders";
+import { bookingMoveRefusal, finishedRefusal, saleRecorded } from "@/lib/job-orders";
 import {
   MAX_AMOUNT_CENTS,
   MAX_QTY,
@@ -142,7 +142,7 @@ async function propose(raw: RawAskAction, id: string, allowed: AskActionKind[]):
     }
 
     case "job_status": {
-      // A job order is a record with no progress of its own; cancelling is its one change.
+      // Finishing one takes its DR No. and payment, so only cancelling is offered here.
       const job = ref ? await findJobOrder(ref) : null;
       if (!job) return blocked({ ...base, title: `Job order ${ref || "?"}` }, "That job order is not on file.");
       const proposal = {
@@ -152,9 +152,10 @@ async function propose(raw: RawAskAction, id: string, allowed: AskActionKind[]):
         params: { ref: job.ref, status: "Cancelled" },
       };
       if (raw.status.trim().toLowerCase() !== "cancelled") {
-        return blocked(proposal, "Job orders are records now, with nothing to start or complete. Only cancelling one can be done here.");
+        return blocked(proposal, "Only cancelling a job order can be done here. Finish it on its own page, where its DR No. and payment are entered.");
       }
       if (job.status === "Cancelled") return blocked(proposal, "It was cancelled already.");
+      if (saleRecorded(job)) return blocked(proposal, finishedRefusal(job));
       return { ...proposal, blocked: null };
     }
 

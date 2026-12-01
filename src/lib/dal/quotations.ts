@@ -3,6 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { parseDrNos } from "@/lib/costing";
 import { formatStamp } from "@/lib/format";
+import { finishedRefusal, saleRecorded } from "@/lib/job-orders";
 import {
   DEFAULT_VALID_DAYS,
   MAX_SIGNERS,
@@ -438,6 +439,7 @@ async function reviseRecordedJob(
 ): Promise<{ revision: number; revised: boolean; jobOrderRef: string | null }> {
   const jobRef = doc.jobOrderRef as string;
   const job = await (await jobOrders()).findOne({ ref: jobRef });
+  if (job && saleRecorded(job)) throw new InputError(finishedRefusal(job));
   if (job?.status === "Cancelled") {
     throw new InputError(`${jobRef} was cancelled, so ${doc.ref} can no longer change. Start a new quotation for new work.`);
   }

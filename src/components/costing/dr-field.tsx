@@ -17,12 +17,15 @@ export function DrField({
   drNos,
   disabled,
   unchecked,
+  finished = false,
 }: {
   jobRef: string;
   drNos: string[];
   disabled?: boolean;
   /** Parts not checked yet. */
   unchecked: number;
+  /** Its sale in Finance goes by this number, so it no longer changes. */
+  finished?: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -64,10 +67,12 @@ export function DrField({
       style={{ ...CELL, width: 130, opacity: pending ? 0.7 : 1 }}
       value={text}
       maxLength={120}
-      disabled={disabled || (unchecked > 0 && drNos.length === 0)}
+      disabled={disabled || finished || (unchecked > 0 && drNos.length === 0)}
       placeholder="DR No."
       title={
-        unchecked > 0
+        finished
+          ? "Finished: its sale in Finance goes by this DR No."
+          : unchecked > 0
           ? "Check every part before writing the DR No."
           : "The paper delivery receipt. More than one: 5067-69, or 3742, 3743"
       }

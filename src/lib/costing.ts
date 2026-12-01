@@ -214,6 +214,7 @@ export function recordsOfJob(job: JobCosting): CostingRecord[] {
         source: "stock",
         poNumber: row.stock.poNumber || row.po,
         supplierName: row.stock.supplier,
+        receiptNo: row.stock.receiptNo,
         qty: row.stock.qty,
         unitCostCents: Math.round(row.stock.cents / row.stock.qty),
         totalCents: row.stock.cents,
@@ -309,7 +310,14 @@ export function jobCostingRows(
       typedSupplier: line.supplierName || line.quotedSupplier || "",
       po: line.po ?? "",
       stock: held
-        ? { qty: held.quantity, cents: held.costCents, poNumber: each((batch) => batch.poNumber), supplier: each((batch) => batch.supplier) }
+        ? {
+            qty: held.quantity,
+            cents: held.costCents,
+            // What was written when it was ticked, else what its batches say.
+            poNumber: line.stockPo || each((batch) => batch.poNumber),
+            supplier: line.supplierName || each((batch) => batch.supplier),
+            receiptNo: line.stockReceiptNo ?? "",
+          }
         : null,
       // A PO No. on the quotation, or a cost typed on the job order, says it was bought, with nothing more to enter.
       status:

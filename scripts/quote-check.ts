@@ -26,7 +26,11 @@ import { QUOTATION_INDEXES } from "@/lib/data/quotations";
 import {
   bookingMoveRefusal,
   jobOrderCosting,
+  defaultPayAccount,
+  finishProblem,
   jobOrderLabel,
+  saleNumber,
+  saleRecorded,
   linesToTake,
   stockStateOf,
   usedForLabel,
@@ -185,6 +189,31 @@ assert.ok(bookingMoveRefusal("Cancelled", recordedJob)?.includes("JO-1001"), "a 
 assert.equal(bookingMoveRefusal("Cancelled", [{ ref: "JO-1001", status: "Cancelled" }]), null, "a cancelled job order lets it go");
 assert.equal(jobOrderLabel("In progress"), "Recorded", "older statuses read as recorded");
 assert.equal(jobOrderLabel("Cancelled"), "Cancelled");
+assert.equal(jobOrderLabel("Completed"), "Finished");
+
+const toFinish = {
+  ref: "JO-1001",
+  status: "Open" as const,
+  invoiceRef: null as string | null,
+  approvedTotalCents: 100,
+  lines: [{ section: "parts" as const, checked: true }, { section: "labor" as const, checked: false }],
+};
+assert.equal(finishProblem(toFinish), null, "labor is never ticked, so it holds nothing up");
+assert.ok(finishProblem({ ...toFinish, lines: [{ section: "parts", checked: false }] })?.includes("1 left"));
+assert.ok(finishProblem({ ...toFinish, status: "Cancelled" }));
+assert.ok(finishProblem({ ...toFinish, status: "Completed", invoiceRef: "INV-1" })?.includes("INV-1"), "a sale is recorded once");
+assert.equal(finishProblem({ ...toFinish, status: "Completed" }), null, "a voided sale can be recorded again");
+assert.ok(finishProblem({ ...toFinish, approvedTotalCents: 0 }));
+assert.equal(saleRecorded({ status: "Completed", invoiceRef: "INV-1" }), true);
+assert.equal(saleRecorded({ status: "Completed", invoiceRef: null }), false);
+
+assert.equal(saleNumber(["6842"], "JO-1001", ["0099"]), "DR 6842");
+assert.equal(saleNumber(["6842"], "JO-1002", ["dr 6842"]), "DR 6842 JO-1002", "a DR covering two cars");
+assert.equal(saleNumber(["6842"], "JO-1002", ["DR 6842", "DR 6842 JO-1002"]), "DR 6842 JO-1002 (2)", "a voided number is never reused");
+assert.equal(saleNumber(["5067", "5068", "5069", "5070"], "JO-1001", []), "DR 5067 +3");
+assert.ok(saleNumber(["A".repeat(20)], "JO-100001", ["DR " + "A".repeat(20)]).length <= 40);
+assert.equal(defaultPayAccount([{ name: "GCash" }, { name: "Daily Sales Report" }])?.name, "Daily Sales Report");
+assert.equal(defaultPayAccount([{ name: "GCash" }])?.name, "GCash");
 
 console.log("✓ job orders are records: bookings move themselves, and only cancelling one under a recorded job order is refused");
 

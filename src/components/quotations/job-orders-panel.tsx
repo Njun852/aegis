@@ -12,12 +12,13 @@ import type { JobOrderStatus, JobOrderSummary } from "@/types";
 const GRID =
   "grid gap-3 items-center grid-cols-[92px_minmax(150px,1.3fr)_110px_20px] wide:grid-cols-[92px_minmax(170px,1.4fr)_minmax(0,1fr)_120px_110px_130px_22px]";
 
-/** A job order is recorded or cancelled; it has no progress of its own. */
-export function jobStatusTone(status: JobOrderStatus): "positive" | "negative" {
-  return status === "Cancelled" ? "negative" : "positive";
+/** A job order is recorded, then finished or cancelled. */
+export function jobStatusTone(status: JobOrderStatus): "info" | "positive" | "negative" {
+  if (status === "Cancelled") return "negative";
+  return status === "Completed" ? "positive" : "info";
 }
 
-const LABELS = ["Recorded", "Cancelled"] as const;
+const LABELS = ["Recorded", "Finished", "Cancelled"] as const;
 
 /**
  * Every job order, newest activity first, narrowed by status and by the search

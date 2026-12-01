@@ -868,6 +868,8 @@ export function billPaymentProblem(
 export function nextInvoiceNumber(numbers: string[]): string {
   let best: { prefix: string; digits: string; value: number } | null = null;
   for (const number of numbers) {
+    // A finished job's sale goes by its DR No., which is another booklet.
+    if (/^DR\s/i.test(number.trim())) continue;
     const match = number.trim().match(/^(.*?)(\d+)$/);
     if (!match) continue;
     const value = Number(match[2]);

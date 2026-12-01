@@ -16,19 +16,22 @@ import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Icon } from "@/components/ui";
 import { CELL, NUMBER_CELL, Notice } from "@/components/forms/form-kit";
 import { MatchList, matchKeys, type MatchOption } from "@/components/forms/match-list";
-import { jobOrderLabel, uncheckedParts } from "@/lib/job-orders";
+import { finishProblem, jobOrderLabel, saleRecorded, uncheckedParts } from "@/lib/job-orders";
 import { formatPeso } from "@/lib/quotations";
+import { FinishModal } from "./finish-modal";
 import { jobStatusTone } from "./job-orders-panel";
 import { PartCost } from "./part-cost";
 import { ScanBeside, ScanPane, SideBySideToggle, useSideBySide } from "./scan-beside";
 import { purchasesCost } from "@/lib/job-orders";
 import type {
   BookingStatus,
+  FeeRule,
   JobChoice,
   JobCosting,
   JobOrder,
   JobOrderEvent,
   JobOrderLineView,
+  JobPayAccount,
   JobPurchase,
   QuotePhotoView,
 } from "@/types";
@@ -49,6 +52,7 @@ export function JobOrderView({
   suppliers,
   costing,
   jobChoices,
+  finishing,
   todayKey,
 }: {
   jobOrder: JobOrder;
@@ -66,6 +70,8 @@ export function JobOrderView({
   costing: JobCosting | null;
   /** Other job orders, for moving a purchase entered on the wrong one. */
   jobChoices: JobChoice[];
+  /** Where a finished job can be paid. Null when it is finished or cancelled, or the person has no Finance. */
+  finishing: { accounts: JobPayAccount[]; feeRules: FeeRule[] } | null;
   /** Today in Manila. */
   todayKey: string;
 }) {
@@ -75,17 +81,19 @@ export function JobOrderView({
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [target, setTarget] = useState<AssignTarget | null>(null);
   const costingEnabled = costing !== null;
-  // Ticking one of these asks where it was bought first, or shows what was entered to be changed. A part from stock asks nothing.
-  const toAsk = costing?.rows.filter((row) => row.lineId && (row.outstandingQty > 0 || row.purchases.length > 0)) ?? [];
+  // Ticking one of these asks for its supplier, PO and invoice first, or shows what was entered to be changed. A part from stock is asked for too.
+  const toAsk = costing?.rows.filter((row) => row.lineId && (row.outstandingQty > 0 || row.purchases.length > 0 || row.stock)) ?? [];
   const checking = toAsk.find((row) => row.lineId === checkingId);
   const unchecked = uncheckedParts(jobOrder.lines).length;
   const editPurchase = costingEnabled && jobOrder.status !== "Cancelled" ? (purchase: JobPurchase) => setTarget(targetOfPurchase(purchase)) : null;
   const [pending, startTransition] = useTransition();
   const [sideBySide, setSideBySide] = useSideBySide();
   const cancelled = jobOrder.status === "Cancelled";
+  const finished = saleRecorded(jobOrder);
+  const [finishOpen, setFinishOpen] = useState(false);
+  const notReady = finishProblem(jobOrder);
   const holding = jobOrder.lines.filter((line) => line.stockState === "taken").length;
 
-  // A job order is a record of the agreed work: nothing to start or complete. Cancelling is its one change.
   const cancel = () => {
     const giveBack =
       holding === 1
@@ -169,7 +177,7 @@ export function JobOrderView({
         <Badge tone={jobStatusTone(jobOrder.status)}>{jobOrderLabel(jobOrder.status)}</Badge>
         {photo && <SideBySideToggle on={sideBySide} onChange={setSideBySide} />}
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {!cancelled && (
+          {!cancelled && !finished && (
             <Link
               href={`/quotations/${encodeURIComponent(jobOrder.quotationRef)}`}
               className="inline-flex items-center gap-1.5"
@@ -184,10 +192,27 @@ export function JobOrderView({
               Costing
             </Button>
           )}
-          {!cancelled && (
+          {!cancelled && !finished && (
             <Button variant="ghost" disabled={pending} onClick={cancel}>
               Cancel job
             </Button>
+          )}
+          {finished && jobOrder.invoiceRef && (
+            <Link
+              href={`/finance?tab=receivables&invoice=${encodeURIComponent(jobOrder.invoiceRef)}`}
+              className="inline-flex items-center gap-1.5"
+              style={{ fontSize: "12.5px", color: "var(--accent-primary)", textDecoration: "none", fontWeight: 600 }}
+            >
+              <Icon name="wallet" size={14} />
+              Sale {jobOrder.invoiceRef}
+            </Link>
+          )}
+          {finishing && (
+            <span title={notReady ?? undefined}>
+              <Button icon="check-circle-2" disabled={pending || notReady !== null} onClick={() => setFinishOpen(true)}>
+                {jobOrder.status === "Completed" ? "Record its sale" : "Finish job order"}
+              </Button>
+            </span>
           )}
         </div>
       </div>
@@ -230,7 +255,7 @@ export function JobOrderView({
         <Fact label="Vehicle" value={vehicle || "—"} />
         <Fact
           label="DR No."
-          value={<DrField jobRef={jobOrder.ref} drNos={jobOrder.drNos} disabled={cancelled} unchecked={unchecked} />}
+          value={<DrField jobRef={jobOrder.ref} drNos={jobOrder.drNos} disabled={cancelled} unchecked={unchecked} finished={finished} />}
           sub={!cancelled && unchecked > 0 ? `Check every part first: ${unchecked} left` : undefined}
         />
         <Fact label="Approved" value={formatPeso(jobOrder.approvedTotalCents)} sub={`${jobOrder.poNumber ? `PO ${jobOrder.poNumber} · ` : ""}${jobOrder.approvedByCustomer} · ${jobOrder.approvedAt}`} />
@@ -294,6 +319,7 @@ export function JobOrderView({
                       jobRef={jobOrder.ref}
                       line={line}
                       locked={cancelled}
+                      finished={finished}
                       suppliers={suppliers}
                       costingEnabled={costingEnabled}
                       onEditPurchase={editPurchase}
@@ -385,6 +411,15 @@ export function JobOrderView({
           onClose={() => setCheckingId(null)}
         />
       )}
+      {finishing && finishOpen && (
+        <FinishModal
+          jobOrder={jobOrder}
+          accounts={finishing.accounts}
+          feeRules={finishing.feeRules}
+          today={todayKey}
+          onClose={() => setFinishOpen(false)}
+        />
+      )}
       {target && <AssignModal target={target} jobs={jobChoices} onClose={() => setTarget(null)} />}
     </div>
   );
@@ -421,6 +456,7 @@ function ChecklistRow({
   jobRef,
   line,
   locked,
+  finished,
   suppliers,
   costingEnabled,
   onEditPurchase,
@@ -429,6 +465,8 @@ function ChecklistRow({
   jobRef: string;
   line: JobOrderLineView;
   locked: boolean;
+  /** Its parts stay checked; what they cost can still be corrected. */
+  finished: boolean;
   suppliers: SupplierOption[];
   costingEnabled: boolean;
   onEditPurchase: ((purchase: JobPurchase) => void) | null;
@@ -450,6 +488,12 @@ function ChecklistRow({
   const part = line.section === "parts";
   // A part taken from Inventory has its cost from the batches it drew.
   const costFromStock = line.stockState === "taken";
+  const po = (costFromStock && line.stockPo) || line.po;
+  const papers = [
+    po && `PO ${po}`,
+    line.supplierName || line.quotedSupplier,
+    costFromStock && line.stockReceiptNo && `invoice ${line.stockReceiptNo}`,
+  ].filter(Boolean);
 
   const save = (typed: { checked: boolean; supplierName: string; cost: string }) => {
     // With Costing on the cost has boxes of its own, so ticking must not write back an older one.
@@ -516,10 +560,8 @@ function ChecklistRow({
         {line.purchases.map((purchase) => (
           <PurchaseLine key={`${purchase.receiptRef}:${purchase.receiptLineId}`} purchase={purchase} onEdit={onEditPurchase} />
         ))}
-        {costingEnabled && line.purchases.length === 0 && (line.po || line.supplierName || line.quotedSupplier) && (
-          <span style={{ display: "block", fontSize: "11px", color: "var(--text-muted)", marginTop: 2 }}>
-            {[line.po && `PO ${line.po}`, line.supplierName || line.quotedSupplier].filter(Boolean).join(" · ")}
-          </span>
+        {costingEnabled && line.purchases.length === 0 && papers.length > 0 && (
+          <span style={{ display: "block", fontSize: "11px", color: "var(--text-muted)", marginTop: 2 }}>{papers.join(" · ")}</span>
         )}
         {part && costingEnabled && line.purchases.length === 0 && !costFromStock && (
           <PartCost
@@ -603,7 +645,7 @@ function ChecklistRow({
           <input
             type="checkbox"
             checked={checked}
-            disabled={locked || saving}
+            disabled={locked || saving || (finished && checked)}
             aria-label={`Part in hand: ${line.description}`}
             style={{ display: "block", margin: "1px auto 0", width: 16, height: 16, cursor: locked ? "default" : "pointer", accentColor: "var(--accent-primary)" }}
             onChange={(event) => {

@@ -1,3 +1,4 @@
+import type { MoneyAccount, PaymentFeeInput } from "./finance";
 import type { StockMoveKind } from "./inventory";
 import type { LineDiscount, PurchaseUse } from "./purchasing";
 import type { JobPurchase, QuoteSection } from "./quotations";
@@ -95,8 +96,8 @@ export interface JobCostingRow {
   typedSupplier: string;
   /** The PO No. written on the quotation's line: the part is bought, at the quotation's cost. */
   po: string;
-  /** The shelf stock it took. Null when none. */
-  stock: { qty: number; cents: number; poNumber: string; supplier: string } | null;
+  /** The shelf stock it took, with the papers it was bought on. Null when none. */
+  stock: { qty: number; cents: number; poNumber: string; supplier: string; receiptNo: string } | null;
   status: CostingStatus;
 }
 
@@ -138,6 +139,24 @@ export interface JobPurchaseLineInput {
 
 /** Who a part was bought from and the papers it was bought on, as changed when it is ticked again. */
 export type PurchaseDetailsInput = Pick<JobPurchaseInput, "supplierName" | "poNumber" | "receiptNo">;
+
+/** How a finished job order was paid or charged, entered as it is finished. */
+export interface FinishJobInput {
+  /** The job order's, as it may be changed while finishing; it is saved on the job order. */
+  drNo: string;
+  /** The day of the sale: "2026-12-01". */
+  saleDate: string;
+  /** Paid in full that day, or null when it is charged and owed until `dueDate`. */
+  paid: { accountRef: string; fee: PaymentFeeInput | null; paymentType: string } | null;
+  dueDate: string;
+  /** For the daily sales sheet. */
+  remarks: string;
+  /** Possible duplicate sales the person saved past. */
+  confirmedDuplicates: string[];
+}
+
+/** An account a finished job can be paid into: only what the form needs of it. */
+export type JobPayAccount = Pick<MoneyAccount, "ref" | "type" | "name" | "institution">;
 
 /** What was bought for one job from one supplier, on one invoice. */
 export interface JobPurchaseInput {

@@ -2,7 +2,7 @@ import "server-only";
 
 import { formatStamp } from "@/lib/format";
 import { drNosProblem, parseDrNos } from "@/lib/costing";
-import { jobOrderCosting, lineCost, linesToTake, purchasesCost, stockStateOf, typedCost, uncheckedParts, usedForLabel, type BookingJob } from "@/lib/job-orders";
+import { finishedRefusal, jobOrderCosting, lineCost, linesToTake, purchasesCost, saleRecorded, stockStateOf, typedCost, uncheckedParts, usedForLabel, type BookingJob } from "@/lib/job-orders";
 import { discountLabel, lineTotal, netCost, readDiscount } from "@/lib/purchasing";
 import { formatManilaStamp, formatPeso, priceItemKey } from "@/lib/quotations";
 import { recordStockMove, returnJobStock } from "./inventory";
@@ -33,13 +33,12 @@ import type {
  * Job orders: the work a customer approved, made from a quotation by
  * `convertToJobOrder` (`./quotations`) and never typed in from scratch.
  *
- * A job order carries no money of its own into the ledger. The sale is the
- * booking's, recorded once; a job order without a booking records no sale
- * yet, which is for invoicing to do. That is what keeps a converted
- * quotation from counting twice.
+ * Making one records no sale. Finishing it (`./job-finish`, 1 Dec 2026) puts
+ * its sale in Finance once, as an invoice collected the same day; the
+ * dashboard's revenue stays the booking's, so neither counts it twice.
  *
- * Nor does it have progress of its own (20 Nov 2026): it is the record of
- * the agreed work, with no start or complete; the booking moves itself. When
+ * It has no other progress of its own: it is the record of the agreed work,
+ * and the booking moves itself. When
  * its quotation is changed afterwards, the job order follows it and its
  * history says what changed (`syncJobOrderWithQuotation`).
  *
@@ -50,7 +49,7 @@ import type {
 const jobOrders = () => tenantScope<JobOrderDocument>("jobOrders");
 
 /** A claim older than this is from a request that died; another may take over. */
-const STALE_CLAIM_MS = 2 * 60 * 1000;
+export const STALE_CLAIM_MS = 2 * 60 * 1000;
 
 function lineView(line: CostedJobLine): JobOrderLineView {
   const stockState = stockStateOf(line);
@@ -78,6 +77,8 @@ function lineView(line: CostedJobLine): JobOrderLineView {
     boughtListCents: typedCost(line).listCents,
     boughtDiscount: typedCost(line).discount,
     po: line.po ?? "",
+    stockPo: line.stockPo ?? "",
+    stockReceiptNo: line.stockReceiptNo ?? "",
     quotedSupplier: line.quotedSupplier ?? "",
     purchases: line.purchases ?? [],
   };
@@ -104,6 +105,7 @@ function toJobOrder(doc: JobOrderDocument, purchases: JobPurchase[]): JobOrder {
     approvedByCustomer: doc.approvedByCustomer,
     poNumber: doc.poNumber ?? null,
     drNos: doc.drNos ?? [],
+    invoiceRef: doc.invoiceRef ?? null,
     unmatchedPurchases: bought.unmatched,
     quotedCostCents: costing.quoted.costCents,
     quotedMarginCents: costing.quoted.marginCents,
@@ -187,6 +189,7 @@ export async function setJobDrNos(
   if (!doc) throw new InputError(`${ref} is no longer on file.`);
   const before = doc.drNos ?? [];
   if (before.join() === drNos.join()) return { takenBy: null };
+  if (saleRecorded(doc)) throw new InputError(finishedRefusal(doc));
 
   const added = drNos.filter((no) => !before.includes(no));
   const unchecked = added.length ? uncheckedParts(doc.lines) : [];
@@ -466,8 +469,14 @@ export async function cancelJobOrder(ref: string): Promise<{ stockNote: string |
   const doc = await collection.findOne({ ref });
   if (!doc) throw new InputError(`${ref} is no longer on file.`);
   if (doc.status === "Cancelled") throw new InputError(`${ref} was cancelled already.`);
+  if (saleRecorded(doc)) throw new InputError(finishedRefusal(doc));
 
-  await collection.updateOne({ ref }, { $set: { status: "Cancelled", updatedAt: new Date() } });
+  // Not while another person is finishing it.
+  const cancelled = await collection.updateOne(
+    { ref, status: doc.status, invoiceRef: doc.invoiceRef ?? null },
+    { $set: { status: "Cancelled", updatedAt: new Date() } },
+  );
+  if (cancelled.matchedCount === 0) throw new InputError(`${ref} was changed just now. Reload and try again.`);
   await logJobEvent(ref, "cancelled", `${ref} cancelled.`);
 
   const { returned, failed } = await returnJobOrderStock(ref);
@@ -500,6 +509,8 @@ export async function saveJobLineChecklist(ref: string, lineId: string, input: J
   const line = doc.lines.find((entry) => entry.id === lineId);
   if (!line) throw new InputError("That line is no longer on the job order. Reload the page.");
 
+  if (saleRecorded(doc) && line.checked && !input.checked) throw new InputError(`${ref} is finished, so its parts stay checked.`);
+
   const part = line.section === "parts";
   const supplierName = part ? input.supplierName.trim().slice(0, 120) : "";
   const supplierRef = part && supplierName ? input.supplierRef : null;
@@ -529,6 +540,47 @@ export async function saveJobLineChecklist(ref: string, lineId: string, input: J
     const cost = boughtCostCents === null ? "cost not given" : `for ${formatPeso(boughtCostCents)}`;
     await logJobEvent(ref, "stock", `${line.description}: bought ${from}, ${cost}.`);
   }
+}
+
+export interface StockPapersInput {
+  supplierName: string;
+  supplierRef: string | null;
+  poNumber: string;
+  receiptNo: string;
+}
+
+/**
+ * Ticks a part taken from Inventory and keeps the supplier, PO and invoice it
+ * was bought on. It was bought when it came into stock, so nothing is
+ * recorded as a purchase and its cost stays what its batches cost.
+ */
+export async function saveStockPapers(ref: string, lineId: string, input: StockPapersInput): Promise<void> {
+  const collection = await jobOrders();
+  const doc = await collection.findOne({ ref });
+  if (!doc) throw new InputError(`${ref} is no longer on file.`);
+  if (doc.status === "Cancelled") throw new InputError(`${ref} was cancelled, so its checklist is closed.`);
+  const line = doc.lines.find((entry) => entry.id === lineId);
+  if (!line || line.section !== "parts") throw new InputError("That part is no longer on the job order. Reload the page.");
+  if (stockStateOf(line) !== "taken") throw new InputError(`${line.description} is no longer from stock. Reload the page.`);
+
+  await collection.updateOne(
+    { ref, "lines.id": lineId },
+    {
+      $set: {
+        "lines.$.checked": true,
+        "lines.$.supplierName": input.supplierName,
+        "lines.$.supplierRef": input.supplierName ? input.supplierRef : null,
+        "lines.$.stockPo": input.poNumber,
+        "lines.$.stockReceiptNo": input.receiptNo,
+        updatedAt: new Date(),
+      },
+    },
+  );
+  const changed =
+    input.supplierName !== (line.supplierName ?? "") || input.poNumber !== (line.stockPo ?? "") || input.receiptNo !== (line.stockReceiptNo ?? "");
+  if (!changed) return;
+  const papers = [input.supplierName, input.poNumber && `PO ${input.poNumber}`, input.receiptNo && `invoice ${input.receiptNo}`].filter(Boolean);
+  await logJobEvent(ref, "stock", `${line.description}, from stock: ${papers.length ? papers.join(", ") : "supplier, PO and invoice cleared"}.`);
 }
 
 /** Ticks or unticks parts, as their purchases are entered or removed. A line no longer there is passed over. */
@@ -626,6 +678,7 @@ export async function syncJobOrderWithQuotation(
   const doc = await collection.findOne({ ref });
   if (!doc) throw new InputError(`${ref} is no longer on file.`);
   if (doc.status === "Cancelled") throw new InputError(`${ref} was cancelled; it no longer follows ${quote.ref}.`);
+  if (saleRecorded(doc)) throw new InputError(finishedRefusal(doc));
 
   const oldById = new Map(doc.lines.map((line) => [line.id, line]));
   const priced = quote.lines.filter((line) => line.unitPriceCents !== null);
@@ -657,6 +710,8 @@ export async function syncJobOrderWithQuotation(
       built.checked = old.checked ?? false;
       built.supplierName = old.supplierName ?? "";
       built.supplierRef = old.supplierRef ?? null;
+      built.stockPo = old.stockPo ?? "";
+      built.stockReceiptNo = old.stockReceiptNo ?? "";
       built.boughtUnit = old.boughtUnit ?? null;
       // Typed for each, so it follows the quantity.
       built.boughtCostCents = old.boughtUnit

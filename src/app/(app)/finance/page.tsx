@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { AccountsPanel } from "@/components/finance/accounts-panel";
+import { DailySalesPanel } from "@/components/finance/daily-sales-panel";
 import { FinanceWorkspace } from "@/components/finance/finance-workspace";
 import { FINANCE_TABS, defaultFinanceTab, type FinanceTab } from "@/lib/finance-tabs";
 import { IncomePanel } from "@/components/finance/income-panel";
@@ -13,12 +14,14 @@ import { StandingPanel } from "@/components/finance/standing-panel";
 import { isAiConfigured } from "@/lib/ai/client";
 import { cachedFinanceSummary } from "@/lib/ai/finance-summary";
 import { manilaDateKey } from "@/lib/booking-slots";
+import { rangeProblem } from "@/lib/costing-sheets";
 import { ModulePage } from "@/components/modules/module-page";
 import { can } from "@/lib/business-roles";
 import { isModuleEnabled } from "@/lib/businesses";
 import { getActiveBusiness } from "@/lib/dal/businesses";
 import { verifySession } from "@/lib/dal/session";
 import { financeActor, listEventsFor } from "@/lib/dal/finance";
+import { loadDailySales } from "@/lib/dal/daily-sales";
 import { listAccountSummaries, listCounts, loadAccountHistory } from "@/lib/dal/finance-accounts";
 import { listAttachmentsFor } from "@/lib/dal/finance-attachments";
 import { listFeeRules } from "@/lib/dal/finance-fees";
@@ -126,6 +129,10 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     // A cache read only: opening a report never pays for a summary.
     const openSummary = openReport ? await cachedFinanceSummary(openReport) : null;
     panel = <ReportsPanel archive={archive} openReport={openReport} openSummary={openSummary} aiReady={isAiConfigured()} />;
+  } else if (tab === "sales") {
+    const asked = { from: String(params.from ?? ""), to: String(params.to ?? "") };
+    const range = rangeProblem(asked.from, asked.to) ? { from: `${currentMonth}-01`, to: today } : asked;
+    panel = <DailySalesPanel days={await loadDailySales(range.from, range.to)} {...range} today={today} />;
   } else if (tab === "accounts") {
     const paymentRef = typeof params.payment === "string" ? params.payment : null;
     const openRef = typeof params.account === "string" ? params.account : null;

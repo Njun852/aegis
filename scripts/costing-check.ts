@@ -206,7 +206,13 @@ assert.deepEqual(
   ],
   "labor shows only when something was bought for it",
 );
-assert.deepEqual(rows[2].stock, { qty: 2, cents: 230_000, poNumber: "37332", supplier: "Sanden" });
+assert.deepEqual(rows[2].stock, { qty: 2, cents: 230_000, poNumber: "37332", supplier: "Sanden", receiptNo: "" });
+const papered = jobCostingRows([jobLine({ stock, supplierName: "Denso", stockPo: "40001", stockReceiptNo: "512" })], [], () => ({ poNumber: "37332", supplier: "Sanden" }));
+assert.deepEqual(
+  [papered[0].stock?.poNumber, papered[0].stock?.supplier, papered[0].stock?.receiptNo, papered[0].cost?.source, papered[0].outstandingQty],
+  ["40001", "Denso", "512", "stock", 0],
+  "papers written when a stock part is ticked stand before its batch's, and nothing is bought again",
+);
 assert.equal(rows[5].chargedCents, null);
 const totals = jobCostingTotals(rows);
 assert.equal(totals.costCents, 260_000 + 260_000 + 230_000 + 240_000 + 260_000 + 20_000);

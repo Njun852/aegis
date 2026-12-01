@@ -37,6 +37,7 @@ import { InputError } from "@/lib/dal/refs";
 import { EXPENSE_CATEGORIES, FEE_KINDS, MONEY_NATURES } from "@/lib/finance";
 import { PAYMENT_TYPE_MAX_LENGTH } from "@/lib/payment-types";
 import { PCV_MAX_LENGTH } from "@/lib/pcv";
+import { readFee } from "@/lib/read-fee";
 import type {
   AiFailure,
   ArFollowUp,
@@ -55,7 +56,6 @@ import type {
   MoneyAccountInput,
   MoneyEntryInput,
   MoneyNature,
-  PaymentFeeInput,
   TransferInput,
 } from "@/types";
 
@@ -87,19 +87,6 @@ async function guard<T>(work: () => Promise<Result<T>>): Promise<Result<T>> {
 }
 
 const FEE_KEYS: FeeKind[] = FEE_KINDS.map((entry) => entry.key);
-
-/** A fee as the browser sent it, or null for none. The amount is checked against the payment on the server. */
-function readFee(raw: unknown): PaymentFeeInput | null {
-  if (!raw || typeof raw !== "object") return null;
-  const fee = raw as Partial<PaymentFeeInput>;
-  const amount = cents(fee.cents);
-  if (amount === 0) return null;
-  return {
-    cents: amount,
-    kind: FEE_KEYS.includes(fee.kind as FeeKind) ? (fee.kind as FeeKind) : ("" as FeeKind),
-    ruleRef: text(fee.ruleRef, 20) || null,
-  };
-}
 
 function refs(raw: unknown): string[] {
   return Array.isArray(raw) ? raw.slice(0, 20).map((ref) => text(ref, 20)).filter(Boolean) : [];

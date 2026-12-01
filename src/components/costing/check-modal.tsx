@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useId, useMemo, useState, useTransition } from "react";
-import { recordJobPurchaseAction, savePurchaseDetailsAction } from "@/app/actions/costing";
+import { recordJobPurchaseAction, savePurchaseDetailsAction, saveStockPapersAction } from "@/app/actions/costing";
 import { Field, INPUT, Modal, Notice } from "@/components/forms/form-kit";
 import { MatchList, matchKeys } from "@/components/forms/match-list";
 import { useToast } from "@/components/layout/toast-provider";
@@ -20,6 +20,10 @@ const MAX_SUPPLIER_MATCHES = 6;
  * one typed under the part, else the quoted cost, corrected there later.
  *
  * A part ticked again shows what was entered for it, to be changed or kept.
+ *
+ * A part from stock was bought already: its supplier, PO and invoice are kept
+ * on the job order (starting on what its batch says), and nothing is recorded
+ * as bought again.
  */
 export function CheckModal({
   jobRef,
@@ -42,9 +46,10 @@ export function CheckModal({
   const toast = useToast();
   // As it was when the dialog opened: one entered elsewhere meanwhile is never overwritten.
   const [entered] = useState(purchase);
-  const [supplier, setSupplier] = useState(entered?.supplierName ?? row.typedSupplier);
-  const [poNumber, setPoNumber] = useState(entered ? entered.poNumber : row.po);
-  const [receiptNo, setReceiptNo] = useState(entered?.receiptNo ?? "");
+  const [stock] = useState(!purchase && row.outstandingQty === 0 ? row.stock : null);
+  const [supplier, setSupplier] = useState(entered?.supplierName ?? stock?.supplier ?? row.typedSupplier);
+  const [poNumber, setPoNumber] = useState(entered ? entered.poNumber : stock?.poNumber || row.po);
+  const [receiptNo, setReceiptNo] = useState(entered?.receiptNo ?? stock?.receiptNo ?? "");
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -69,6 +74,20 @@ export function CheckModal({
     close();
   };
   const keys = matchKeys({ count: matches.length, active, setActive, onPick: pick, onClose: close });
+
+  const saveStock = () => {
+    setError(null);
+    startTransition(async () => {
+      const result = await saveStockPapersAction(jobRef, row.lineId as string, { supplierName: supplier, poNumber, receiptNo });
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      toast({ tone: "success", title: `${row.description} checked`, key: "job-check" });
+      router.refresh();
+      onClose();
+    });
+  };
 
   const save = (confirmDuplicate = false) => {
     if (!supplier.trim()) {
@@ -139,7 +158,7 @@ export function CheckModal({
           <Button variant="ghost" onClick={onClose} disabled={pending}>
             Close
           </Button>
-          <Button icon="check" onClick={() => save()} disabled={pending}>
+          <Button icon="check" onClick={() => (stock ? saveStock() : save())} disabled={pending}>
             {pending ? "Saving…" : "Save and check"}
           </Button>
         </>
@@ -148,7 +167,12 @@ export function CheckModal({
       {error && <Notice tone="error">{error}</Notice>}
       {/* Room for the suppliers listed under the box. */}
       <div className="flex flex-col gap-3" style={{ minHeight: 250 }}>
-        <Field label="Supplier name" required hint={isNew ? "New: added to Suppliers when saved." : undefined} className="relative">
+        <Field
+          label="Supplier name"
+          required={!stock}
+          hint={stock ? "From stock: its cost stays what its batch cost." : isNew ? "New: added to Suppliers when saved." : undefined}
+          className="relative"
+        >
           <input
             style={INPUT}
             value={supplier}

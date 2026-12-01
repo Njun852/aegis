@@ -14,7 +14,7 @@ import { Badge, Avatar, Button, Icon, IconButton, Select } from "@/components/ui
 import { useToast } from "@/components/layout/toast-provider";
 import { formatCode } from "@/lib/booking-slots";
 import { formatMoney, getStatusStyle } from "@/lib/bookings";
-import { activeJobs, bookingMoveRefusal, type BookingJob } from "@/lib/job-orders";
+import { activeJobs, bookingMoveRefusal, jobOrderLabel, type BookingJob } from "@/lib/job-orders";
 import type {
   AdCampaignOption,
   Booking,
@@ -286,7 +286,7 @@ export function BookingDrawer({
                     href={`/quotations/jobs/${encodeURIComponent(job.ref)}`}
                     style={{ color: "var(--accent-primary)", textDecoration: "none" }}
                   >
-                    {job.ref} · {job.status}
+                    {job.ref} · {jobOrderLabel(job.status)}
                   </Link>
                 ))}
               </span>

@@ -1472,9 +1472,11 @@ lines. Finance is unchanged (one bill per receipt).
   is the one typed under the part, else the quoted cost, corrected under the
   part afterwards; with neither, the part cannot be ticked yet. Ticked again,
   it shows what was entered, to be kept or changed (`savePurchaseDetails`:
-  refused once billed, and a part sharing a receipt moves to one of its own). A
-  part from stock ticks without asking; removing or moving its purchase unticks
-  it. There is no entry for parts the job order does not list, or labor sent
+  refused once billed, and a part sharing a receipt moves to one of its own).
+  A part from stock asks too, starting on what its batch says
+  (`saveStockPapers`): the papers are kept on its line (`stockPo`,
+  `stockReceiptNo`, `supplierName`), nothing is recorded as bought again and its
+  cost stays its batches'. Removing or moving a purchase unticks its part. There is no entry for parts the job order does not list, or labor sent
   out. It makes a supplier receipt (cost only,
   no stock), so the price book and Finance's unbilled receipts follow. A new
   supplier name is added; a part already entered is refused; a repeated invoice
@@ -1550,6 +1552,35 @@ quotation, both histories say so, and the toast gives the CU- ref.
   job order stands; saving the quotation again retries.
 
 Check: `npm run crm:check`.
+
+## Finishing a job order (1 Dec 2026)
+
+**Finish job order** (`finish-modal.tsx`, `src/lib/dal/job-finish.ts`) opens once
+every part is ticked. It asks for the DR No. (filled in, can be changed, saved
+on the job order), the date, the account (the one named "Daily Sales" first)
+and the payment type and fee as Money In does; or that it is charged, with a due
+date, which leaves it in Receivables. Remarks go on the daily sales sheet
+(`salesNote`).
+
+- **The sale, not the profit, goes into Finance:** an invoice for the approved
+  total, numbered "DR 6842", collected the same day. Cost is already in Finance
+  as bills. The dialog and the history show sale, cost and profit.
+- A number is used once in Finance, so a DR covering two cars, or one whose sale
+  was voided, adds the job order ("DR 6842 JO-1002"). `nextInvoiceNumber` skips
+  DR numbers.
+- **Finished (`Completed` with an `invoiceRef`) locks** the quotation, the DR No.,
+  the ticks and cancelling; costs can still be corrected. Voiding the sale in
+  Finance opens all of it again, and "Record its sale" redoes it.
+- Recorded once: a claim (`finishClaimAt`) plus the unique `jobOrderRef` index.
+  If it stops halfway, Finance lists it as an uninvoiced job.
+- Needs Quotations and Finance. Texts the owner, as the alert already offered.
+- **Not built:** a partial payment while finishing (charge it, then collect the
+  part in Receivables).
+- **Finance > Daily Sales** (`daily-sales-panel.tsx`, `src/lib/daily-sales.ts`)
+  shows the shop's daily sales sheet, read only: each sale on its day (DR,
+  customer / car / plate, payment type), paid that day beside charged, remarks in
+  red, then the day's totals and the month to date. A charge paid later adds no
+  row. Open to everyone with Finance.
 
 ## Known issue
 

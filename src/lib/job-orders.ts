@@ -205,7 +205,64 @@ export function inJobPeriod(createdAt: string, period: JobPeriod, now: Date): bo
   return start === null || Date.parse(createdAt) >= start.getTime();
 }
 
-/** What a job order shows: it is recorded, or it was cancelled. Older ones stored Open, In progress or Completed. */
-export function jobOrderLabel(status: JobOrderStatus): "Recorded" | "Cancelled" {
-  return status === "Cancelled" ? "Cancelled" : "Recorded";
+/** What a job order shows: recorded, finished, or cancelled. Older ones stored Open or In progress. */
+export function jobOrderLabel(status: JobOrderStatus): "Recorded" | "Finished" | "Cancelled" {
+  if (status === "Cancelled") return "Cancelled";
+  return status === "Completed" ? "Finished" : "Recorded";
+}
+
+// ---- Finishing ----------------------------------------------------------------------
+
+/**
+ * Finished with its sale in Finance, so what the sale was made from (the
+ * lines, the total, the DR No.) no longer changes. Voiding the sale there
+ * opens the job order again.
+ */
+export function saleRecorded(job: { status: JobOrderStatus; invoiceRef: string | null }): boolean {
+  return job.status === "Completed" && Boolean(job.invoiceRef);
+}
+
+/** Why a finished job order is not changed, and what opens it again. */
+export function finishedRefusal(job: { ref: string; invoiceRef: string | null }): string {
+  return `${job.ref} is finished and its sale is in Finance as ${job.invoiceRef}. Void the sale there first.`;
+}
+
+/** Why a job order cannot be finished as it stands, or null when it can. */
+export function finishProblem(job: {
+  ref: string;
+  status: JobOrderStatus;
+  invoiceRef: string | null;
+  approvedTotalCents: number;
+  lines: Pick<JobOrderLine, "section" | "checked">[];
+}): string | null {
+  if (job.status === "Cancelled") return `${job.ref} was cancelled.`;
+  if (job.invoiceRef) return `${job.ref} already has its sale in Finance: ${job.invoiceRef}.`;
+  const left = uncheckedParts(job.lines).length;
+  if (left) return `Check every part first: ${left} left.`;
+  if (job.approvedTotalCents <= 0) return `${job.ref} has no amount to record as a sale.`;
+  return null;
+}
+
+/** The longest list of DR numbers written out in a sale's number; more are counted ("DR 5067 +6"). */
+const SALE_DR_MAX = 20;
+
+/**
+ * The number a finished job's sale carries in Finance: "DR 6842". Each is
+ * used once there, so a DR covering two cars, or one whose sale was voided,
+ * also says the job order.
+ */
+export function saleNumber(drNos: string[], jobRef: string, used: string[]): string {
+  const all = drNos.join(", ");
+  const plain = `DR ${all.length <= SALE_DR_MAX ? all : `${drNos[0].slice(0, 12)} +${drNos.length - 1}`}`;
+  const taken = new Set(used.map((number) => number.trim().toLowerCase()));
+  if (!taken.has(plain.toLowerCase())) return plain;
+  for (let copy = 1; ; copy += 1) {
+    const number = `${plain} ${jobRef}${copy > 1 ? ` (${copy})` : ""}`;
+    if (!taken.has(number.toLowerCase())) return number;
+  }
+}
+
+/** Where a finished job is paid by default: the Daily Sales account when there is one, else the first. */
+export function defaultPayAccount<T extends { name: string }>(accounts: T[]): T | undefined {
+  return accounts.find((account) => /daily\s*sales/i.test(account.name)) ?? accounts[0];
 }

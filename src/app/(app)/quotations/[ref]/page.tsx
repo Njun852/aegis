@@ -3,6 +3,7 @@ import { ModulePage } from "@/components/modules/module-page";
 import { QuoteEditor } from "@/components/quotations/quote-editor";
 import { getActiveBusiness } from "@/lib/dal/businesses";
 import { findJobOrder } from "@/lib/dal/job-orders";
+import { saleRecorded } from "@/lib/job-orders";
 import { findPhotoView, findQuotation, listQuoteEvents, listRevisionSummaries } from "@/lib/dal/quotations";
 import { loadEditorData } from "../load-editor";
 
@@ -33,6 +34,7 @@ export default async function QuotationPage(props: PageProps<"/quotations/[ref]"
       revisions={revisions}
       events={events}
       jobOrderCancelled={job?.status === "Cancelled"}
+      jobOrderSale={job && saleRecorded(job) ? job.invoiceRef : null}
       {...data}
     />
   );
