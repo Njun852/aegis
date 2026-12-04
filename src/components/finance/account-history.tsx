@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState, useTransition } from "react";
 import type { CSSProperties } from "react";
 import { attachFileAction, voidPaymentAction } from "@/app/actions/finance";
+import { DropOverlay, useFileDrop } from "@/components/forms/file-drop";
 import { INPUT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button, Icon } from "@/components/ui";
@@ -322,10 +323,21 @@ function HistoryLine({
     });
   };
 
+  const drop = useFileDrop({
+    accept: "image/*,application/pdf",
+    disabled: !isPayment || attaching,
+    disabledReason: attaching ? "Still attaching the last file." : undefined,
+    onFiles: ([picked]) => void attach(picked),
+  });
+
   const details = [line.reference, line.paymentType, line.feeCents > 0 ? `incl. ${formatMoney(line.feeCents)} fee` : "", line.note].filter(Boolean);
 
   return (
-    <div style={{ borderBottom: "1px solid var(--gray-50)", padding: "10px 12px", display: "flex", gap: 10 }}>
+    <div
+      {...(isPayment ? drop.dropProps : {})}
+      style={{ position: "relative", borderBottom: "1px solid var(--gray-50)", padding: "10px 12px", display: "flex", gap: 10 }}
+    >
+      {drop.over && <DropOverlay label={`Drop to attach to ${attachTo}`} radius={0} compact />}
       <span style={{ ...BADGE, background: style.bg, color: style.fg }}>
         <Icon name={style.icon} size={14} />
       </span>
@@ -404,7 +416,13 @@ function HistoryLine({
           {isPayment && (
             <>
               <input ref={file} type="file" accept="image/*,application/pdf" hidden onChange={(event) => void attach(event.target.files?.[0])} />
-              <button type="button" onClick={() => file.current?.click()} disabled={attaching} style={{ ...CHIP, cursor: "pointer", borderStyle: "dashed" }}>
+              <button
+                type="button"
+                onClick={() => file.current?.click()}
+                disabled={attaching}
+                title="Pick a photo or PDF, or drag one onto this line"
+                style={{ ...CHIP, cursor: "pointer", borderStyle: "dashed" }}
+              >
                 <Icon name="paperclip" size={12} />
                 {attaching ? "Attaching…" : "Attach"}
               </button>

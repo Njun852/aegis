@@ -90,6 +90,14 @@ export function addDays(dateKey: string, days: number): string {
 }
 
 /** A quotation that has left the shop. Changing one starts a new revision rather than editing what the customer holds. */
+/**
+ * What a quotation is called wherever people see it: the number the shop typed
+ * in, free form. Quotations from before it was asked for fall back to their ref.
+ */
+export function quoteLabel(quote: { quoteNumber?: string; ref: string }): string {
+  return quote.quoteNumber?.trim() || quote.ref;
+}
+
 export function hasLeftShop(status: StoredQuoteStatus): boolean {
   return status !== "Draft";
 }
@@ -280,6 +288,9 @@ export function quoteTotals(lines: QuoteLine[], discountCents: number): QuoteTot
   const marginBase = costedSalesCents - discount;
   const marginPercent =
     costedLines > 0 && marginBase > 0 ? Math.round(((marginCents - discount) / marginBase) * 1000) / 10 : null;
+  // The same profit over what those lines cost: ₱500 on ₱3,000 is 16.7%.
+  const markupPercent =
+    costedLines > 0 && costCents > 0 ? Math.round(((marginCents - discount) / costCents) * 1000) / 10 : null;
   return {
     partsCents,
     laborCents,
@@ -290,6 +301,7 @@ export function quoteTotals(lines: QuoteLine[], discountCents: number): QuoteTot
     costCents,
     marginCents: marginCents - discount,
     marginPercent,
+    markupPercent,
     costedLines,
     pricedLines,
   };
@@ -304,42 +316,6 @@ export function belowCostLines(lines: QuoteLine[]): QuoteLine[] {
       line.costCents !== null &&
       line.unitPriceCents < line.costCents,
   );
-}
-
-/**
- * What an administrator signs off when they approve special pricing: the
- * discount and every line below cost, exactly. Empty when there is nothing to
- * approve. An approval is kept with the key it was given for, so changing any
- * of these figures afterwards needs a fresh one, while editing an ordinary
- * line does not.
- */
-export function specialPricingKey(lines: QuoteLine[], discountCents: number): string {
-  const below = belowCostLines(lines);
-  if (discountCents <= 0 && below.length === 0) return "";
-  const parts = below
-    .map((line) => `${line.id}:${line.qty}:${line.unitPriceCents}:${line.costCents}`)
-    .sort();
-  return `d${Math.max(discountCents, 0)};${parts.join(",")}`;
-}
-
-/** Why a quotation needs an administrator's approval before it goes out, as a sentence. Null when it does not. */
-export function specialPricingReason(lines: QuoteLine[], discountCents: number): string | null {
-  const below = belowCostLines(lines).length;
-  const reasons = [
-    discountCents > 0 ? `a discount of ${formatPeso(discountCents)}` : "",
-    below ? `${below} ${below === 1 ? "line" : "lines"} priced below cost` : "",
-  ].filter(Boolean);
-  return reasons.length ? `It has ${reasons.join(" and ")}.` : null;
-}
-
-/** Whether a quotation may go out as it is, as far as pricing goes: nothing special, or approved exactly as it stands. */
-export function pricingCleared(quote: {
-  lines: QuoteLine[];
-  discountCents: number;
-  pricingApproval: { key: string } | null;
-}): boolean {
-  const key = specialPricingKey(quote.lines, quote.discountCents);
-  return key === "" || quote.pricingApproval?.key === key;
 }
 
 /** The lines a customer agreed to, in their original order. */
@@ -593,6 +569,7 @@ export function filterQuotations(
     if (!term) return true;
     return (
       quote.ref.toLowerCase().includes(term) ||
+      quote.quoteNumber.toLowerCase().includes(term) ||
       (quote.poNumber ?? "").toLowerCase().includes(term) ||
       quote.customer.toLowerCase().includes(term) ||
       quote.company.toLowerCase().includes(term) ||
@@ -631,6 +608,7 @@ export function filterJobOrders(
 export function defaultQuoteEmail(
   quote: {
     ref: string;
+    quoteNumber?: string;
     billTo: { name: string; company: string };
     vehicle: { plate: string; makeModel: string };
     totals: { totalCents: number };
@@ -645,7 +623,7 @@ export function defaultQuoteEmail(
   const body = [
     who ? `Good day ${who},` : "Good day,",
     "",
-    `Please find attached our quotation ${quote.ref}${car ? ` for your ${car}` : ""}, with a total of PHP ${formatAmount(quote.totals.totalCents)}.`,
+    `Please find attached our quotation ${quoteLabel(quote)}${car ? ` for your ${car}` : ""}, with a total of PHP ${formatAmount(quote.totals.totalCents)}.`,
     "",
     "Let us know if you have any questions or would like to go ahead.",
     "",
@@ -653,5 +631,5 @@ export function defaultQuoteEmail(
     businessName,
     ...(contact.trim() ? [contact.trim()] : []),
   ].join("\n");
-  return { subject: `Quotation ${quote.ref} from ${businessName}`, body };
+  return { subject: `Quotation ${quoteLabel(quote)} from ${businessName}`, body };
 }

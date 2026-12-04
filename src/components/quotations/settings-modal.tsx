@@ -7,6 +7,7 @@ import { useToast } from "@/components/layout/toast-provider";
 import { Button } from "@/components/ui";
 import { shrinkImage } from "@/lib/image-resize";
 import { PDF_COLOR_FIELDS, PDF_COLOR_PRESETS, priceFromCost, formatAmount, signerFor } from "@/lib/quotations";
+import { DropOverlay, useFileDrop } from "@/components/forms/file-drop";
 import { Field, INPUT, Modal, Notice } from "@/components/forms/form-kit";
 import type { QuotationSettings, QuotePdfColors } from "@/types";
 import { SignaturesPanel } from "./signatures-panel";
@@ -63,6 +64,11 @@ export function QuoteSettingsModal({
     }
   };
 
+  const logoDrop = useFileDrop({
+    accept: "image/png,image/jpeg,image/webp",
+    onFiles: ([picked]) => void pickLogo(picked),
+  });
+
   const save = () => {
     if (!Number.isFinite(markupValue) || markup.trim() === "") {
       setError("The markup must be a number, such as 50.");
@@ -110,7 +116,8 @@ export function QuoteSettingsModal({
       {error && <Notice tone="error">{error}</Notice>}
 
       <Field label="Logo" hint={`Printed at the top right. Without one, the PDF prints ${businessName} in a dark box.`}>
-        <div className="flex flex-wrap items-center gap-3">
+        <div {...logoDrop.dropProps} className="relative flex flex-wrap items-center gap-3">
+          {logoDrop.over && <DropOverlay label="Drop to use as the logo" radius="var(--radius-md)" compact />}
           <div
             style={{
               width: 220,
@@ -129,7 +136,9 @@ export function QuoteSettingsModal({
               // eslint-disable-next-line @next/next/no-img-element
               <img src={shownLogo} alt="Quotation logo" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} />
             ) : (
-              <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>No logo</span>
+              <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                No logo<span className="aegis-drop-hint"> · drag one here</span>
+              </span>
             )}
           </div>
           <input

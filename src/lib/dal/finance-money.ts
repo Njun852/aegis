@@ -1,7 +1,17 @@
 import "server-only";
 
 import { manilaDateKey } from "@/lib/booking-slots";
-import { MONEY_NATURES, feeKindLabel, findDuplicates, moneyEntryProblem, moneyNatureLabel } from "@/lib/finance";
+import {
+  MONEY_NATURES,
+  changeSummary,
+  feeKindLabel,
+  fieldChanges,
+  findDuplicates,
+  moneyEntryProblem,
+  moneyNatureLabel,
+  paperFields,
+  papersProblem,
+} from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { paymentTypeProblem, tidyPaymentType } from "@/lib/payment-types";
 import { formatQuoteDay } from "@/lib/quotations";
@@ -11,7 +21,7 @@ import { createBill } from "./finance-bills";
 import { checkFee } from "./finance-fees";
 import { createInvoice } from "./finance-invoices";
 import { InputError, insertWithRef } from "./refs";
-import type { FinanceActor, MoneyEntryInput, PaymentDetail, PaymentDocument } from "@/types";
+import type { FinanceActor, MoneyEntryInput, PaymentDetail, PaymentDocument, PaymentPapers } from "@/types";
 
 /**
  * Money In and Money Out entered on their own, without an invoice or bill
@@ -142,6 +152,46 @@ export async function recordMoney(input: MoneyEntryInput, actor: FinanceActor): 
       .join(", "),
   );
   return { kind: "payment", ref };
+}
+
+/**
+ * The cheque and OR on a bill payment or a collection, filled in or corrected
+ * after it was recorded: a supplier issues its OR when the cheque is picked
+ * up, often days later. They move no money, so unlike the amount they can
+ * change; each change goes into the history of the bill or invoice it settles.
+ */
+export async function setPaymentPapers(ref: string, input: PaymentPapers, actor: FinanceActor): Promise<void> {
+  const problem = papersProblem(input, todayKey());
+  if (problem) throw new InputError(problem);
+  const collection = await payments();
+  const doc = await collection.findOne({ ref });
+  if (!doc) throw new InputError("That payment is no longer on record.");
+  if (doc.status === "void") throw new InputError("A void payment cannot be changed.");
+  if (doc.kind !== "bill" && doc.kind !== "collection") {
+    throw new InputError("Cheque and OR details are kept on bill payments and collections only.");
+  }
+  const next = paperFields(input);
+  const day = (value: string | null | undefined) => (value ? formatQuoteDay(value) : "");
+  const changes = fieldChanges([
+    { field: "Cheque no.", from: doc.checkNo ?? "", to: next.checkNo ?? "" },
+    { field: "Cheque date", from: day(doc.checkDate), to: day(next.checkDate) },
+    { field: "OR no.", from: doc.orNo ?? "", to: next.orNo ?? "" },
+    { field: "OR date", from: day(doc.orDate), to: day(next.orDate) },
+  ]);
+  if (changes.length === 0) throw new InputError("Nothing was changed, so nothing was saved.");
+
+  const cleared = (["checkNo", "checkDate", "orNo", "orDate"] as const).filter((key) => !next[key]);
+  await collection.updateOne(
+    { ref, status: "recorded" },
+    {
+      ...(Object.keys(next).length ? { $set: next } : {}),
+      ...(cleared.length ? { $unset: Object.fromEntries(cleared.map((key) => [key, ""])) } : {}),
+    },
+  );
+  await logFinanceEvent(actor, "payment.papers", doc.billRef ?? doc.invoiceRef ?? ref, `${ref}: ${changeSummary(changes)}`, {
+    changes,
+    reason: "Cheque / OR details of a recorded payment",
+  });
 }
 
 /** One payment with both accounts' names and its audit line, for the payment drawer. */

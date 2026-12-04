@@ -14,6 +14,9 @@ import {
   findDuplicates,
   followUpProblems,
   invoiceInputProblem,
+  paperFields,
+  papersLabel,
+  papersProblem,
   isOver90,
   ar90Problems,
   type DuplicateCandidate,
@@ -97,6 +100,10 @@ function toSummary(
     customerName: doc.customerName,
     customerRef: doc.customerRef ?? null,
     jobOrderRef: doc.jobOrderRef ?? doc.voidedJobOrderRef ?? null,
+    drNumber: doc.drNumber ?? "",
+    poNumber: doc.poNumber ?? "",
+    unit: doc.unit ?? "",
+    soaDate: doc.soaDate ?? null,
     invoiceDate: doc.invoiceDate,
     dueDate: doc.dueDate,
     amountCents: doc.amountCents,
@@ -142,6 +149,24 @@ export async function listInvoiceNumbers(): Promise<string[]> {
   return docs.map((doc) => String(doc.number));
 }
 
+/** "TOYOTA HILUX / LHB-907": a job's vehicle as the AR sheet's Asset/Unit column writes it. */
+export function jobUnit(job: Pick<JobOrderDocument, "vehicle">): string {
+  return [job.vehicle.makeModel, job.vehicle.plate].map((part) => part?.trim()).filter(Boolean).join(" / ");
+}
+
+/** The AR sheet's columns as an invoice stores them: only those given. */
+function sheetFields(input: Pick<InvoiceInput, "drNumber" | "poNumber" | "unit" | "soaDate">) {
+  const drNumber = input.drNumber?.trim() ?? "";
+  const poNumber = input.poNumber?.trim() ?? "";
+  const unit = input.unit?.trim() ?? "";
+  return {
+    ...(drNumber ? { drNumber } : {}),
+    ...(poNumber ? { poNumber } : {}),
+    ...(unit ? { unit } : {}),
+    ...(input.soaDate ? { soaDate: input.soaDate } : {}),
+  };
+}
+
 /** Completed job orders with no live invoice, newest first, so finished work is not left unbilled. */
 export async function listUninvoicedJobs(): Promise<UninvoicedJob[]> {
   const [jobCollection, invoiceCollection] = await Promise.all([jobOrders(), invoices()]);
@@ -157,6 +182,9 @@ export async function listUninvoicedJobs(): Promise<UninvoicedJob[]> {
       customerName: billedName(job),
       customerRef: job.billTo.customerRef,
       vehicle: [job.vehicle.plate, job.vehicle.makeModel].filter(Boolean).join(" · "),
+      unit: jobUnit(job),
+      poNumber: job.poNumber?.trim() ?? "",
+      drNumber: (job.drNos ?? []).join(", "),
       approvedTotalCents: job.approvedTotalCents,
       approvedDate: manilaDateKey(job.approvedAt),
     }));
@@ -239,6 +267,7 @@ export async function createInvoice(input: InvoiceInput, actor: FinanceActor): P
         opening: false,
         followUp,
         ...(input.salesNote?.trim() ? { salesNote: input.salesNote.trim() } : {}),
+        ...sheetFields(input),
         createdBy: actor.name,
         createdAt: now,
         updatedAt: now,
@@ -294,10 +323,13 @@ export async function recordCollection(ref: string, input: CollectionInput, acto
   if (problem) throw new InputError(problem);
   const typed = paymentTypeProblem(input.paymentType);
   if (typed) throw new InputError(typed);
+  const papersWrong = input.papers ? papersProblem(input.papers, todayKey()) : null;
+  if (papersWrong) throw new InputError(papersWrong);
+  const papers = paperFields(input.papers);
   const fee = await checkFee(input.fee, input.amountCents, "in");
   const account = await assertCanPayIn(input.accountRef, input.paidOn);
 
-  const base = `Invoice ${invoice.number} · ${invoice.customerName}`;
+  const base = [`Invoice ${invoice.number} · ${invoice.customerName}`, papersLabel(papers)].filter(Boolean).join(" · ");
   const collection = await payments();
   const paymentRef = await insertWithRef(collection, "PY-", 1001, (next) =>
     collection.insertOne({
@@ -310,6 +342,7 @@ export async function recordCollection(ref: string, input: CollectionInput, acto
       paidOn: input.paidOn,
       invoiceRef: ref,
       paymentType: tidyPaymentType(input.paymentType),
+      ...papers,
       note: input.note.trim() ? `${base} · ${input.note.trim()}` : base,
       status: "recorded",
       createdBy: actor.name,
@@ -322,6 +355,8 @@ export async function recordCollection(ref: string, input: CollectionInput, acto
     "invoice.collected",
     ref,
     `${formatMoney(input.amountCents)} collected into ${account.name} by ${tidyPaymentType(input.paymentType)}, ${formatQuoteDay(input.paidOn)} (${paymentRef})${
+      papersLabel(papers) ? `, ${papersLabel(papers)}` : ""
+    }${
       fee ? `, less ${feeKindLabel(fee.kind).toLowerCase()} ${formatMoney(fee.cents)}: ${formatMoney(input.amountCents - fee.cents)} deposited` : ""
     }`,
   );
@@ -336,7 +371,7 @@ export async function recordCollection(ref: string, input: CollectionInput, acto
  */
 export async function updateInvoice(
   ref: string,
-  changes: Pick<InvoiceInput, "customerName" | "number" | "invoiceDate" | "dueDate" | "amountCents">,
+  changes: Pick<InvoiceInput, "customerName" | "number" | "invoiceDate" | "dueDate" | "amountCents" | "drNumber" | "poNumber" | "unit" | "soaDate">,
   reason: string,
   actor: FinanceActor,
 ): Promise<void> {
@@ -344,6 +379,7 @@ export async function updateInvoice(
   if (!invoice) throw new InputError("That invoice is no longer on record.");
   if (invoice.state === "Void") throw new InputError("A void invoice cannot be changed.");
   const problem = invoiceInputProblem({ ...changes, nextFollowUpDate: null }, todayKey());
+  const sheet = { drNumber: changes.drNumber?.trim() ?? "", poNumber: changes.poNumber?.trim() ?? "", unit: changes.unit?.trim() ?? "", soaDate: changes.soaDate || null };
   if (problem) throw new InputError(problem);
   const moneyChanged = changes.amountCents !== invoice.amountCents || changes.invoiceDate !== invoice.invoiceDate;
   if (moneyChanged && invoice.collectedCents > 0) {
@@ -357,6 +393,10 @@ export async function updateInvoice(
     { field: "Invoice date", from: formatQuoteDay(invoice.invoiceDate), to: formatQuoteDay(changes.invoiceDate) },
     { field: "Due date", from: formatQuoteDay(invoice.dueDate), to: formatQuoteDay(changes.dueDate) },
     { field: "Amount", from: formatMoney(invoice.amountCents), to: formatMoney(changes.amountCents) },
+    { field: "DR No.", from: invoice.drNumber, to: sheet.drNumber },
+    { field: "PO No.", from: invoice.poNumber, to: sheet.poNumber },
+    { field: "Asset / unit", from: invoice.unit, to: sheet.unit },
+    { field: "SOA date", from: invoice.soaDate ? formatQuoteDay(invoice.soaDate) : "", to: sheet.soaDate ? formatQuoteDay(sheet.soaDate) : "" },
   ]);
   if (changed.length === 0) throw new InputError("Nothing was changed, so nothing was saved.");
 
@@ -371,6 +411,7 @@ export async function updateInvoice(
           invoiceDate: changes.invoiceDate,
           dueDate: changes.dueDate,
           amountCents: changes.amountCents,
+          ...sheet,
           updatedBy: actor.name,
           updatedAt: new Date(),
         },

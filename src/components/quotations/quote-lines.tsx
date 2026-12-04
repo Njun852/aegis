@@ -13,7 +13,7 @@ import {
   priceFromCost,
 } from "@/lib/quotations";
 import { CELL, ColumnLabel, NUMBER_CELL, Panel } from "@/components/forms/form-kit";
-import { checkLineCost, findCostSource, type CostCheck } from "@/lib/quote-costing";
+import { checkLineCost, findCostSource, markupOf, type CostCheck } from "@/lib/quote-costing";
 import type { QuoteCostSource, QuoteLine, QuoteLineOrigin, QuotePriceItem, QuoteSection } from "@/types";
 
 /** A line as the editor holds it: the numbers kept as typed until the save reads them. */
@@ -24,7 +24,7 @@ export interface EditorLine extends QuoteLine {
 }
 
 const GRID =
-  "grid items-start gap-2 grid-cols-[64px_minmax(180px,1fr)_60px_64px_100px_100px_96px_28px]";
+  "grid items-start gap-2 grid-cols-[64px_minmax(180px,1fr)_60px_64px_100px_100px_96px_60px_28px]";
 
 const ORIGIN_NOTE: Partial<Record<QuoteLineOrigin, { text: string; color: string }>> = {
   "price-list": { text: "Price from the price list", color: "var(--text-muted)" },
@@ -159,7 +159,7 @@ export function QuoteLines({
       </datalist>
 
       <div className="overflow-x-auto">
-        <div className="flex min-w-[740px] flex-col gap-1.5">
+        <div className="flex min-w-[808px] flex-col gap-1.5">
           <div className={GRID} style={{ padding: "0 2px 6px", borderBottom: "1px solid var(--border-subtle)" }}>
             <ColumnLabel>P.O.</ColumnLabel>
             <ColumnLabel>Description</ColumnLabel>
@@ -170,6 +170,11 @@ export function QuoteLines({
             <ColumnLabel align="right">
               <span title="What it costs the business. Never printed or emailed.">
                 Cost <Icon name="eye-off" size={10} style={{ verticalAlign: "-1px" }} />
+              </span>
+            </ColumnLabel>
+            <ColumnLabel align="right">
+              <span title="The price over the cost, as a share of the cost. Printed on the internal copy only.">
+                Markup <Icon name="eye-off" size={10} style={{ verticalAlign: "-1px" }} />
               </span>
             </ColumnLabel>
             <span />
@@ -185,6 +190,7 @@ export function QuoteLines({
             const note = ORIGIN_NOTE[line.origin];
             const loss =
               typeof price === "number" && typeof cost === "number" && price < cost;
+            const markup = typeof price === "number" && typeof cost === "number" ? markupOf(price, cost) : null;
             const check =
               described && price !== undefined && cost !== undefined
                 ? checkLineCost(
@@ -290,6 +296,25 @@ export function QuoteLines({
                   onChange={(event) => patch(line.id, { costText: event.target.value, costNote: "" })}
                   onBlur={() => offerPrice(line)}
                 />
+                <span
+                  aria-label="Markup, internal"
+                  title={markup === null ? "Needs a price and a cost." : `The business markup is ${markupPercent}%.`}
+                  style={{
+                    ...NUMBER_CELL,
+                    border: "1px solid transparent",
+                    background: "var(--gray-25)",
+                    color:
+                      markup === null
+                        ? "var(--text-muted)"
+                        : markup < 0
+                          ? "var(--status-negative)"
+                          : markup < markupPercent
+                            ? "var(--status-warning)"
+                            : "var(--text-primary)",
+                  }}
+                >
+                  {markup === null ? "—" : `${markup}%`}
+                </span>
                 <button
                   type="button"
                   aria-label={`Remove ${line.description || noun}`}

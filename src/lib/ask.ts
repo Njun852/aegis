@@ -45,7 +45,6 @@ export const ASK_ACTION_KINDS = [
   "booking_status",
   "draft_quotation",
   "quote_mark_given",
-  "approve_pricing",
   "make_job_order",
   "job_status",
 ] as const;

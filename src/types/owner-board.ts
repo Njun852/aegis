@@ -43,6 +43,22 @@ export interface BoardSection {
   empty: string;
 }
 
+export type BoardActivityKind = "mail" | "chat" | "booking" | "sale" | "quote";
+
+/** Something that happened lately in a business, for the board's activity feed. */
+export interface BoardActivity {
+  kind: BoardActivityKind;
+  /** "New email received" */
+  title: string;
+  /** "Juan Cruz · Quotation for the Hilux" */
+  detail: string;
+  href: string;
+  /** ISO time it happened, for ordering across businesses. */
+  at: string;
+  /** "09:15" today in Manila, else "Dec 2". */
+  time: string;
+}
+
 /** One business's headline figures, for the board's charts. Zero for a module it does not have. */
 export interface BusinessFigures {
   chatsWaiting: number;
@@ -50,6 +66,10 @@ export interface BusinessFigures {
   bookingsToday: number;
   pendingBookings: number;
   openJobs: number;
+  /** Quotations sent and not yet answered. */
+  quotesAwaiting: number;
+  /** Finished job orders with no invoice yet. */
+  uninvoicedJobs: number;
   positionCents: number;
   receivableCents: number;
   payableCents: number;
@@ -69,6 +89,10 @@ export interface BusinessBoard {
   figures: BusinessFigures;
   /** Bookings on each of the board's `days`, cancelled ones left out. */
   bookingsByDay: number[];
+  /** Sales invoiced on each of the board's `days`, in centavos; void ones left out. */
+  salesByDay: number[];
+  /** The last two days' events, newest first. */
+  activity: BoardActivity[];
   sections: BoardSection[];
 }
 
@@ -79,6 +103,8 @@ export interface BoardTotals {
   bookingsToday: number;
   pendingBookings: number;
   openJobs: number;
+  quotesAwaiting: number;
+  uninvoicedJobs: number;
   positionCents: number;
   receivableCents: number;
   payableCents: number;
@@ -91,6 +117,8 @@ export interface BoardTotals {
 export interface OwnerBoard {
   /** ISO time the board was read. */
   readAt: string;
+  /** The person looking at it, for the welcome line. */
+  viewerName: string;
   /** The fourteen Manila days the bookings chart covers, oldest first: "2026-10-13". */
   days: string[];
   totals: BoardTotals;

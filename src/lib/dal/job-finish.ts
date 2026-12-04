@@ -8,7 +8,7 @@ import { formatQuoteDay } from "@/lib/quotations";
 import { invoices } from "./finance";
 import { assertCanPayIn } from "./finance-accounts";
 import { checkFee } from "./finance-fees";
-import { createInvoice, listInvoiceNumbers } from "./finance-invoices";
+import { createInvoice, jobUnit, listInvoiceNumbers } from "./finance-invoices";
 import { STALE_CLAIM_MS, chargeTo, findJobOrder, logJobEvent, setJobDrNos } from "./job-orders";
 import { InputError } from "./refs";
 import { tenantScope } from "./tenant";
@@ -82,6 +82,9 @@ export async function finishJobOrder(
         remarks: [ref, vehicle].filter(Boolean).join(" · "),
         nextFollowUpDate: null,
         salesNote: input.remarks,
+        drNumber: drNos.join(", "),
+        poNumber: job.poNumber ?? "",
+        unit: jobUnit(job),
         collectedInto: input.paid ? { ...input.paid, paidOn: input.saleDate } : null,
         confirmedDuplicates: input.confirmedDuplicates,
       },
@@ -103,7 +106,7 @@ export async function finishJobOrder(
   await collection.updateOne({ ref }, { $set: { finishClaimAt: null } });
 
   const cost = job.actualCostCents;
-  const how = input.paid ? `by ${tidyPaymentType(input.paid.paymentType)} into ${account?.name}` : `charged, due ${formatQuoteDay(input.dueDate)}`;
+  const how = input.paid ? `by ${tidyPaymentType(input.paid.paymentType)} into ${account?.name}` : `on A/R, due ${formatQuoteDay(input.dueDate)}`;
   await logJobEvent(
     ref,
     "finished",

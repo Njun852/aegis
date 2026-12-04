@@ -1,0 +1,421 @@
+/*
+ * The owner board as a command console: numbered stage cards, status rows,
+ * glowing progress bars and a live feed. Every colour is an app token, so it
+ * follows the light and dark themes; only the brand panel and the welcome
+ * banner sit on the navy of the AEGIS logo.
+ */
+
+.board {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  /*
+   * The logo's own navy and blues: the light theme's blue-900, gray-900,
+   * blue-500 and blue-300, held fixed because the dark theme flips those
+   * scales and the brand pieces must stay dark in both.
+   */
+  --brand-navy: #0a2350;
+  --brand-ink: #171c25;
+  --brand-blue: #2c6ef2;
+  --brand-sky: #8fb4ff;
+}
+
+/* ---- Header strip ----------------------------------------------------------------------- */
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 10px 14px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: 14px;
+  position: relative;
+  overflow: hidden;
+}
+/* A thin accent rule along the bottom edge, brightest in the middle. */
+.topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent-primary), transparent);
+  opacity: 0.55;
+}
+
+.wordmark {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.32em;
+  color: var(--text-primary);
+}
+
+.eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.muted {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* The overview row: one column, then two, then four side by side on a wide screen. */
+.lowerRow {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (min-width: 1024px) {
+  .lowerRow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1800px) {
+  .lowerRow {
+    grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ---- Panels ------------------------------------------------------------------------------ */
+
+.panel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: 14px;
+  box-shadow: var(--shadow-card);
+  position: relative;
+}
+
+.panelHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--accent-primary);
+}
+.live::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 45%, transparent);
+  animation: pulse 2s ease-out infinite;
+}
+
+@keyframes pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-primary) 45%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+
+/* ---- Brand panel and banner, on the logo's navy ------------------------------------------- */
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 14px;
+  background: radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--brand-blue) 22%, transparent) 0%, transparent 60%),
+    linear-gradient(180deg, var(--brand-navy) 0%, var(--brand-ink) 100%);
+  border: 1px solid color-mix(in srgb, var(--brand-blue) 35%, transparent);
+  color: #fff;
+  text-align: center;
+}
+
+.brandName {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  line-height: 1.7;
+  color: rgba(255, 255, 255, 0.78);
+}
+.brandName b {
+  color: var(--brand-sky);
+  font-weight: 700;
+}
+
+.banner {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  align-items: center;
+  padding: 16px 20px;
+  border-radius: 16px;
+  color: #fff;
+  background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--brand-blue) 30%, transparent) 0%, transparent 65%),
+    linear-gradient(90deg, var(--brand-ink) 0%, var(--brand-navy) 50%, var(--brand-ink) 100%);
+  border: 1px solid color-mix(in srgb, var(--brand-blue) 40%, transparent);
+  position: relative;
+  overflow: hidden;
+}
+@media (min-width: 1024px) {
+  .banner {
+    grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr) minmax(200px, 1fr);
+  }
+}
+
+.welcome {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  text-align: center;
+}
+.welcome b {
+  color: var(--brand-sky);
+  font-weight: 800;
+}
+
+.cta {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--brand-sky) 55%, transparent);
+  background: color-mix(in srgb, var(--brand-blue) 16%, transparent);
+  color: #fff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast, 120ms) ease, border-color var(--dur-fast, 120ms) ease;
+}
+.cta:hover {
+  background: color-mix(in srgb, var(--brand-blue) 30%, transparent);
+  border-color: var(--brand-sky);
+}
+.ctaArrow {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--brand-sky) 60%, transparent);
+}
+
+/* ---- Stage cards ----------------------------------------------------------------------------- */
+
+.stageNumber {
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--stage-color);
+  padding-right: 10px;
+  border-right: 1px solid var(--border-default);
+}
+
+.ring {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  margin: 4px auto 2px;
+}
+.ring > span {
+  position: absolute;
+  border-radius: 999px;
+}
+.ringOuter {
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--stage-color) 30%, transparent);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--stage-color) 14%, transparent);
+}
+.ringTicks {
+  inset: 7px;
+  border: 3px dotted color-mix(in srgb, var(--stage-color) 40%, transparent);
+  animation: spin 40s linear infinite;
+}
+.ringArc {
+  inset: 15px;
+  border: 2px solid transparent;
+  border-top-color: var(--stage-color);
+  border-right-color: color-mix(in srgb, var(--stage-color) 45%, transparent);
+  animation: spin 6s linear infinite reverse;
+}
+.ringCore {
+  inset: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--stage-color) 12%, var(--surface-card));
+  border: 1px solid color-mix(in srgb, var(--stage-color) 40%, transparent);
+  color: var(--stage-color);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---- Rows, bars ----------------------------------------------------------------------------- */
+
+.checkRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-align: left;
+}
+button.checkRow {
+  cursor: pointer;
+  border-radius: 6px;
+}
+button.checkRow:hover {
+  color: var(--text-primary);
+}
+.checkValue {
+  margin-left: auto;
+  font-weight: 700;
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-inset);
+  overflow: hidden;
+}
+.barFill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--bar-color) 55%, transparent), var(--bar-color));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--bar-color) 50%, transparent);
+  transition: width 600ms var(--ease-standard, ease);
+}
+
+/* ---- Overview tiles --------------------------------------------------------------------- */
+
+.tile {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-inset);
+}
+.tileValue {
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pulseLine {
+  stroke-dasharray: 220;
+  stroke-dashoffset: 220;
+  animation: trace 2.6s ease-in-out infinite;
+}
+@keyframes trace {
+  0% {
+    stroke-dashoffset: 220;
+  }
+  55%,
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* ---- Lists ----------------------------------------------------------------------------------- */
+
+.listItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 6px;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.listItem:last-child {
+  border-bottom: none;
+}
+.listItem:hover {
+  background: var(--surface-hover);
+}
+
+.iconTile {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tile-color, var(--accent-primary));
+  background: color-mix(in srgb, var(--tile-color, var(--accent-primary)) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tile-color, var(--accent-primary)) 30%, transparent);
+}
+
+.clip {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ringTicks,
+  .ringArc,
+  .live::before,
+  .pulseLine {
+    animation: none;
+  }
+  .pulseLine {
+    stroke-dashoffset: 0;
+  }
+}

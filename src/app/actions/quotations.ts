@@ -23,16 +23,15 @@ import {
   takeJobStock,
 } from "@/lib/dal/job-orders";
 import { notifyOwner } from "@/lib/dal/owner-alerts";
-import { approvalNeededText, jobText, quoteAnsweredText, quoteSentText } from "@/lib/owner-alerts";
+import { jobText, quoteAnsweredText, quoteSentText } from "@/lib/owner-alerts";
 import {
-  approveSpecialPricing,
   convertToJobOrder,
   countBilledPhotosToday,
   createQuotation,
-  currentQuoteActor,
   deletePriceItem,
   deleteQuotation,
   findQuotation,
+  quoteNumberOwner,
   linkPhoto,
   listPriceItems,
   markQuotationSent,
@@ -50,7 +49,6 @@ import {
 import { InputError } from "@/lib/dal/refs";
 import { findSupplierByName } from "@/lib/dal/suppliers";
 import { parseCents } from "@/lib/format";
-import { hasCapability } from "@/lib/dal/session";
 import { explainSendFailure } from "@/lib/mail/failures";
 import { sendMail } from "@/lib/mail/ingest";
 import { quotePdfFilename, renderQuotePdf } from "@/lib/quote-pdf";
@@ -73,10 +71,8 @@ import {
   isHexColor,
   manilaDateKey,
   parseManilaDateTime,
-  pricingCleared,
+  quoteLabel,
   quoteTotals,
-  specialPricingKey,
-  specialPricingReason,
 } from "@/lib/quotations";
 import type {
   QuotationConfig,
@@ -108,9 +104,6 @@ function blockedFromSending(quotation: NonNullable<Awaited<ReturnType<typeof fin
   if (quotation.jobOrderRef) return `${quotation.ref} is already job order ${quotation.jobOrderRef}.`;
   if (quotation.lines.length === 0) return "This quotation has no lines to send.";
   if (quotation.totals.unpricedCount > 0) return "Price every line before sending this quotation.";
-  if (!pricingCleared(quotation)) {
-    return `${specialPricingReason(quotation.lines, quotation.discountCents) ?? ""} An administrator must approve the pricing before it goes to the customer.`.trim();
-  }
   return null;
 }
 
@@ -258,6 +251,7 @@ async function readInput(
   return {
     quoteDate,
     validUntil,
+    quoteNumber: text(raw.quoteNumber, 40),
     drNumber: text(raw.drNumber, 30),
     bookingRef,
     billTo: {
@@ -293,11 +287,29 @@ async function guard<T>(work: () => Promise<Result<T>>): Promise<Result<T>> {
   }
 }
 
-/** Creates the quotation when `ref` is null, otherwise saves over it. */
-export async function saveQuotationAction(
+type SaveResult = Result<{ ref: string; revision: number; revised: boolean; jobNote: string | null }>;
+
+/**
+ * The editor's save: creates the quotation when `ref` is null, otherwise saves
+ * over it. It needs a quotation number nobody else uses.
+ */
+export async function saveQuotationAction(ref: string | null, raw: QuotationInput): Promise<SaveResult> {
+  return saveQuotation(ref, raw, { requireNumber: true });
+}
+
+/**
+ * A new Draft written by Ask AEGIS, with no quotation number yet: whoever
+ * opens it types one in before saving it from the editor.
+ */
+export async function saveSuggestedQuotationAction(raw: QuotationInput): Promise<SaveResult> {
+  return saveQuotation(null, raw, { requireNumber: false });
+}
+
+async function saveQuotation(
   ref: string | null,
   raw: QuotationInput,
-): Promise<Result<{ ref: string; revision: number; revised: boolean; jobNote: string | null }>> {
+  options: { requireNumber: boolean },
+): Promise<SaveResult> {
   const business = await requireModule("quotes");
   return guard(async () => {
     const input = await readInput(raw, {
@@ -311,19 +323,24 @@ export async function saveQuotationAction(
     if (input.lines.length === 0) {
       throw new InputError("Add at least one part or labor line.");
     }
+    // The typed number is the shop's own: required, and two quotations may
+    // not share one. A draft Ask AEGIS writes has none until a person saves it.
+    if (options.requireNumber && !input.quoteNumber) {
+      throw new InputError("Type the quotation number before saving.");
+    }
+    const taken = await quoteNumberOwner(input.quoteNumber, ref);
+    if (taken) {
+      throw new InputError(`Quotation number ${input.quoteNumber} is already used by another quotation. Type a different one.`);
+    }
 
     if (ref) {
-      const { revision, revised, jobOrderRef } = await updateQuotation(ref, input, {
-        canApprovePricing: await hasCapability("approvePricing"),
-      });
-      await alertIfApprovalNeeded(business.name, ref);
+      const { revision, revised, jobOrderRef } = await updateQuotation(ref, input);
       let jobNote: string | null = null;
       if (jobOrderRef) jobNote = await followQuotation(ref, jobOrderRef, business);
       refresh(ref);
       return { ok: true, ref, revision, revised, jobNote };
     }
     const created = await createQuotation(input);
-    await alertIfApprovalNeeded(business.name, created);
     refresh(created);
     return { ok: true, ref: created, revision: 1, revised: false, jobNote: null };
   });
@@ -380,23 +397,6 @@ async function followQuotation(ref: string, jobOrderRef: string, business: Await
   if (stockNote) revalidatePath("/inventory");
   const parts = [summary ? `${jobOrderRef} updated.` : null, customerNote, stockNote, bookingNote].filter(Boolean);
   return parts.length ? parts.join(" ") : null;
-}
-
-/**
- * Someone who cannot approve pricing saved a discount or a below-cost price:
- * the owner is texted once for exactly that pricing, so they can open it and
- * approve. Someone who can approve it is not texted about their own work.
- */
-async function alertIfApprovalNeeded(businessName: string, ref: string): Promise<void> {
-  if (await hasCapability("approvePricing")) return;
-  const actor = await currentQuoteActor();
-  const quotation = await findQuotation(ref);
-  if (!quotation || pricingCleared(quotation)) return;
-  await notifyOwner(
-    "approvals",
-    `approval:${ref}:${specialPricingKey(quotation.lines, quotation.discountCents)}`,
-    approvalNeededText(businessName, ref, specialPricingReason(quotation.lines, quotation.discountCents) ?? "", actor.name),
-  );
 }
 
 /** "QT-1004 sent to Juan Cruz", once per revision however many times it is sent. */
@@ -458,7 +458,7 @@ export async function sendQuotationAction(
     const pdf = await renderQuotePdf({ quotation, settings, businessName: business.name });
     const failure = await sendMail(to, subject, body, [
       {
-        filename: quotePdfFilename(business.name, quotation.ref, quotation.revision),
+        filename: quotePdfFilename(business.name, quoteLabel(quotation), quotation.revision),
         content: pdf,
         contentType: "application/pdf",
       },
@@ -489,21 +489,6 @@ export async function markQuotationGivenAction(ref: string, how: string): Promis
     if (blocked) throw new InputError(blocked);
     await markQuotationSent(ref, method, "hand");
     await alertSent(business.name, ref);
-    refresh(ref);
-    return { ok: true };
-  });
-}
-
-// ---- Approvals --------------------------------------------------------------------
-
-/** Owners and administrators. Anyone else can type a discount but not agree to it. */
-export async function approveSpecialPricingAction(ref: string, key: string): Promise<Result> {
-  await requireModule("quotes");
-  return guard(async () => {
-    if (!(await hasCapability("approvePricing"))) {
-      throw new InputError("Only an owner or an administrator can approve a discount or a price below cost.");
-    }
-    await approveSpecialPricing(ref, typeof key === "string" ? key : "");
     refresh(ref);
     return { ok: true };
   });
@@ -652,7 +637,7 @@ export async function convertToJobOrderAction(
  * there is no handing over and no customer answer to wait for. The checked
  * quotation is marked as given ("Paper job order") and made into the job
  * order at once, with every rule the two steps have on their own: every line
- * priced, special pricing approved, parts taken from stock.
+ * priced, parts taken from stock.
  */
 export async function recordPaperJobOrderAction(
   ref: string,
@@ -892,6 +877,7 @@ export async function createQuotationFromPhotoAction(
       {
         quoteDate,
         validUntil: addDays(quoteDate, settings.validDays),
+        quoteNumber: "",
         drNumber: "",
         bookingRef: null,
         billTo,

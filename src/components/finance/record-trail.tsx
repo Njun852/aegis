@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { attachFileAction } from "@/app/actions/finance";
+import { DropOverlay, useFileDrop } from "@/components/forms/file-drop";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button, Icon } from "@/components/ui";
 import { shrinkImage } from "@/lib/image-resize";
@@ -130,9 +131,17 @@ export function RecordTrailPanel({
     }
   };
 
+  const drop = useFileDrop({
+    accept: "image/*,application/pdf",
+    disabled: !canAttach || busy,
+    disabledReason: busy ? "Still attaching the last file." : undefined,
+    onFiles: ([file]) => void attach(file),
+  });
+
   return (
     <>
-      <section className="flex flex-col gap-2">
+      <section {...(canAttach ? drop.dropProps : {})} className="relative flex flex-col gap-2">
+        {drop.over && <DropOverlay label={`Drop to attach to ${recordRef}`} />}
         <div className="flex items-center justify-between gap-2">
           <h3 style={HEADING}>Supporting documents</h3>
           {canAttach && (
@@ -145,7 +154,10 @@ export function RecordTrailPanel({
           )}
         </div>
         {trail.attachments.length === 0 ? (
-          <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>No document attached yet.</span>
+          <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+            No document attached yet.
+            {canAttach && <span className="aegis-drop-hint"> Drag a photo or PDF here to attach it.</span>}
+          </span>
         ) : (
           <div style={{ border: "1px solid var(--border-default)", borderRadius: 12, overflow: "hidden" }}>
             {trail.attachments.map((file) => (

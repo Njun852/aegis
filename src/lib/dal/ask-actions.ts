@@ -14,9 +14,6 @@ import {
   MAX_QTY,
   QUOTE_HANDOVER_METHODS,
   formatPeso,
-  pricingCleared,
-  specialPricingKey,
-  specialPricingReason,
 } from "@/lib/quotations";
 import { getBooking } from "./bookings";
 import { findJobOrder, listJobsForBooking } from "./job-orders";
@@ -42,13 +39,12 @@ export interface RawAskAction {
   lines: { section: string; description: string; qty: number; unit_price: number }[];
 }
 
-export function actionsFor(business: Business, isAdmin: boolean): AskActionKind[] {
+export function actionsFor(business: Business): AskActionKind[] {
   const has = (key: string) => business.modules.includes(key as Business["modules"][number]);
   const kinds: AskActionKind[] = ["open"];
   if (has("bookings")) kinds.push("booking_status");
   if (has("quotes")) {
     kinds.push("draft_quotation", "quote_mark_given", "make_job_order", "job_status");
-    if (isAdmin) kinds.push("approve_pricing");
   }
   return kinds;
 }
@@ -89,7 +85,6 @@ async function propose(raw: RawAskAction, id: string, allowed: AskActionKind[]):
     }
 
     case "quote_mark_given":
-    case "approve_pricing":
     case "make_job_order": {
       const quote = ref ? await findQuotation(ref) : null;
       if (!quote) return blocked({ ...base, title: `Quotation ${ref || "?"}` }, "That quotation is not on file.");
@@ -106,20 +101,6 @@ async function propose(raw: RawAskAction, id: string, allowed: AskActionKind[]):
           return blocked(proposal, `The customer has already answered (${quote.status}).`);
         }
         if (quote.totals.unpricedCount > 0) return blocked(proposal, "Price every line first.");
-        if (!pricingCleared(quote)) return blocked(proposal, "Its special pricing needs an administrator's approval first.");
-        return { ...proposal, blocked: null };
-      }
-
-      if (kind === "approve_pricing") {
-        const key = specialPricingKey(quote.lines, quote.discountCents);
-        const proposal = {
-          ...base,
-          title: `Approve special pricing on ${quote.ref}`,
-          details: [about, specialPricingReason(quote.lines, quote.discountCents) ?? "", quote.discountReason ? `Reason: ${quote.discountReason}` : ""].filter(Boolean),
-          params: { ref: quote.ref, pricingKey: key },
-        };
-        if (!key) return blocked(proposal, "It has no discount or below-cost price to approve.");
-        if (pricingCleared(quote)) return blocked(proposal, "Its pricing is already approved.");
         return { ...proposal, blocked: null };
       }
 
@@ -200,10 +181,9 @@ async function propose(raw: RawAskAction, id: string, allowed: AskActionKind[]):
 /** Checked proposals, in the order the model gave them; unknown kinds are dropped. */
 export async function buildProposals(
   business: Business,
-  isAdmin: boolean,
   raw: RawAskAction[],
 ): Promise<AskProposal[]> {
-  const allowed = actionsFor(business, isAdmin);
+  const allowed = actionsFor(business);
   const proposals: AskProposal[] = [];
   for (const [index, action] of raw.slice(0, 4).entries()) {
     const proposal = await propose(action, `p${Date.now().toString(36)}${index}`, allowed);

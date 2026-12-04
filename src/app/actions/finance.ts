@@ -7,7 +7,7 @@ import { hasCapability } from "@/lib/dal/session";
 import { addAttachment } from "@/lib/dal/finance-attachments";
 import { createFeeRule, updateFeeRule } from "@/lib/dal/finance-fees";
 import { addIntake, discardIntake, postIntake, readIntake, scanForEntry } from "@/lib/dal/finance-intake";
-import { recordMoney, type MoneyEntryResult } from "@/lib/dal/finance-money";
+import { recordMoney, setPaymentPapers, type MoneyEntryResult } from "@/lib/dal/finance-money";
 import {
   createAccount,
   nextPcvNumber,
@@ -56,6 +56,7 @@ import type {
   MoneyAccountInput,
   MoneyEntryInput,
   MoneyNature,
+  PaymentPapers,
   TransferInput,
 } from "@/types";
 
@@ -188,6 +189,28 @@ export async function voidPaymentAction(ref: string, reason: string): Promise<Re
   });
 }
 
+/** The cheque and official receipt, as typed: short text, and days that the DAL checks. */
+function readPapers(raw: unknown): PaymentPapers {
+  const papers = raw && typeof raw === "object" ? (raw as Partial<PaymentPapers>) : {};
+  return {
+    checkNo: text(papers.checkNo, 40),
+    checkDate: text(papers.checkDate, 10),
+    orNo: text(papers.orNo, 40),
+    orDate: text(papers.orDate, 10),
+  };
+}
+
+/** Fills in or corrects a bill payment's or collection's cheque and OR, such as an OR received later. */
+export async function setPaymentPapersAction(ref: string, raw: PaymentPapers): Promise<Result> {
+  await requireModule("finance");
+  return guard(async () => {
+    const actor = await financeActor();
+    await setPaymentPapers(text(ref, 20), readPapers(raw), actor);
+    refresh();
+    return { ok: true };
+  });
+}
+
 export async function recordCountAction(
   accountRef: string,
   asOf: string,
@@ -210,6 +233,7 @@ function readBill(raw: BillInput): Omit<BillInput, "supplierRef" | "receiptRef" 
   return {
     payee: text(raw.payee, 120),
     reference: text(raw.reference, 80),
+    poNumber: text(raw.poNumber, 40),
     billDate: text(raw.billDate, 10),
     dueDate: text(raw.dueDate, 10),
     amountCents: cents(raw.amountCents),
@@ -271,6 +295,7 @@ export async function payBillAction(ref: string, raw: BillPaymentInput): Promise
         paidOn: text(raw.paidOn, 10),
         note: text(raw.note, 200),
         pcvNo: text(raw.pcvNo, PCV_MAX_LENGTH),
+        papers: readPapers(raw.papers),
       },
       actor,
     );
@@ -332,6 +357,7 @@ export async function createInvoiceAction(raw: InvoiceInput): Promise<Result<{ r
         responsiblePerson: text(raw.responsiblePerson, 80),
         remarks: text(raw.remarks, 1000),
         nextFollowUpDate: day(raw.nextFollowUpDate) || null,
+        ...readSheet(raw),
         collectedInto,
         confirmedDuplicates: refs(raw.confirmedDuplicates),
       },
@@ -341,6 +367,16 @@ export async function createInvoiceAction(raw: InvoiceInput): Promise<Result<{ r
     revalidatePath("/quotations");
     return { ok: true, ref };
   });
+}
+
+/** The AR sheet's columns of an invoice, as typed. */
+function readSheet(raw: InvoiceInput): Pick<InvoiceInput, "drNumber" | "poNumber" | "unit" | "soaDate"> {
+  return {
+    drNumber: text(raw.drNumber, 80),
+    poNumber: text(raw.poNumber, 40),
+    unit: text(raw.unit, 120),
+    soaDate: day(raw.soaDate) || null,
+  };
 }
 
 /** A correction: the reason and every changed field go into the invoice's history. */
@@ -356,6 +392,7 @@ export async function updateInvoiceAction(ref: string, raw: InvoiceInput, reason
         invoiceDate: day(raw.invoiceDate),
         dueDate: day(raw.dueDate),
         amountCents: cents(raw.amountCents),
+        ...readSheet(raw),
       },
       text(reason, 300),
       actor,
@@ -399,6 +436,7 @@ export async function collectInvoiceAction(ref: string, raw: CollectionInput): P
         paidOn: day(raw.paidOn),
         paymentType: text(raw.paymentType, PAYMENT_TYPE_MAX_LENGTH),
         note: text(raw.note, 200),
+        papers: readPapers(raw.papers),
       },
       actor,
     );

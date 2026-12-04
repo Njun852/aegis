@@ -9,7 +9,6 @@ import {
   MAX_SIGNERS,
   addDays,
   approvedLinesOf,
-  belowCostLines,
   descriptionKey,
   effectiveStatus,
   formatManilaStamp,
@@ -21,8 +20,6 @@ import {
   quoteSettingsOf,
   quoteTotals,
   signerKey,
-  specialPricingKey,
-  specialPricingReason,
 } from "@/lib/quotations";
 import { businessesCollection } from "./db";
 import { InputError, insertWithRef, isDuplicateKey } from "./refs";
@@ -105,6 +102,7 @@ function toQuotation(doc: QuotationDocument): Quotation {
     quoteDate: doc.quoteDate,
     quoteDay: formatQuoteDay(doc.quoteDate),
     validUntil,
+    quoteNumber: doc.quoteNumber ?? "",
     drNumber: doc.drNumber,
     bookingRef: doc.bookingRef ?? null,
     billTo: doc.billTo,
@@ -142,6 +140,7 @@ function toSummary(doc: QuotationDocument): QuotationSummary {
   const totals = quoteTotals(doc.lines, doc.discountCents);
   return {
     ref: doc.ref,
+    quoteNumber: doc.quoteNumber ?? "",
     revision: doc.revision ?? 1,
     status: effectiveStatus(doc.status, validUntilOf(doc), todayKey()),
     quoteDay: formatQuoteDay(doc.quoteDate),
@@ -175,6 +174,19 @@ export async function findQuotation(ref: string): Promise<Quotation | null> {
   return doc ? toQuotation(doc) : null;
 }
 
+/**
+ * The quotation already using a typed number, other than `exceptRef`, or
+ * null. Compared without regard to case or spaces at the ends, so "q-100" and
+ * "Q-100 " are the same number. Revisions of one quotation share its number.
+ */
+export async function quoteNumberOwner(quoteNumber: string, exceptRef: string | null): Promise<string | null> {
+  const wanted = quoteNumber.trim();
+  if (!wanted) return null;
+  const pattern = new RegExp(`^\\s*${wanted.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "i");
+  const doc = await (await quotations()).findOne({ quoteNumber: pattern, ...(exceptRef ? { ref: { $ne: exceptRef } } : {}) });
+  return doc?.ref ?? null;
+}
+
 async function requireDocument(ref: string): Promise<QuotationDocument> {
   const collection = await quotations();
   const doc = await collection.findOne({ ref });
@@ -201,6 +213,7 @@ function contentOf(doc: QuotationDocument): QuoteContent {
   return {
     quoteDate: doc.quoteDate,
     validUntil: validUntilOf(doc),
+    quoteNumber: doc.quoteNumber ?? "",
     drNumber: doc.drNumber,
     bookingRef: doc.bookingRef ?? null,
     billTo: doc.billTo,
@@ -219,6 +232,7 @@ function contentFromInput(input: QuotationInput, lines: QuoteLine[]): QuoteConte
   return {
     quoteDate: input.quoteDate,
     validUntil: input.validUntil,
+    quoteNumber: input.quoteNumber,
     drNumber: input.drNumber,
     bookingRef: input.bookingRef,
     billTo: input.billTo,
@@ -297,6 +311,7 @@ export async function createQuotation(
       status: "Draft",
       quoteDate: input.quoteDate,
       validUntil: input.validUntil,
+      ...(input.quoteNumber ? { quoteNumber: input.quoteNumber } : {}),
       drNumber: input.drNumber,
       bookingRef: input.bookingRef,
       billTo: input.billTo,
@@ -350,11 +365,10 @@ export async function createQuotation(
 export async function updateQuotation(
   ref: string,
   input: QuotationInput,
-  options: { canApprovePricing: boolean } = { canApprovePricing: false },
 ): Promise<{ revision: number; revised: boolean; jobOrderRef: string | null }> {
   const actor = await currentQuoteActor();
   const doc = await requireDocument(ref);
-  if (doc.jobOrderRef) return reviseRecordedJob(doc, input, actor, options);
+  if (doc.jobOrderRef) return reviseRecordedJob(doc, input, actor);
 
   const collection = await quotations();
   const lines = storedLines(input.lines);
@@ -394,8 +408,7 @@ export async function updateQuotation(
     const result = await collection.updateOne(atRevision(doc), {
       $set: { ...content, revision: next, status: "Draft", updatedAt: now },
       // The answer and the sending belong to the version they were given for,
-      // which the revision just written keeps. The pricing approval stays: it
-      // is tied to exact figures and lapses by itself if they changed.
+      // which the revision just written keeps.
       $unset: { sentAt: "", sentTo: "", response: "" },
     });
     if (result.matchedCount === 0) throw new InputError(RACE);
@@ -427,15 +440,12 @@ export async function updateQuotation(
  * 20 Nov 2026: the job order follows it rather than locking it). The version
  * the job order was made from is kept as a revision, the quotation stays
  * Approved for the whole of the new version, and the caller brings the job
- * order in line (`syncJobOrderWithQuotation`). Every line must keep a price,
- * and new special pricing needs someone who can approve it, who approves it
- * by saving.
+ * order in line (`syncJobOrderWithQuotation`). Every line must keep a price.
  */
 async function reviseRecordedJob(
   doc: QuotationDocument,
   input: QuotationInput,
   actor: QuoteActor,
-  options: { canApprovePricing: boolean },
 ): Promise<{ revision: number; revised: boolean; jobOrderRef: string | null }> {
   const jobRef = doc.jobOrderRef as string;
   const job = await (await jobOrders()).findOne({ ref: jobRef });
@@ -455,22 +465,6 @@ async function reviseRecordedJob(
   }
 
   const now = new Date();
-  const key = specialPricingKey(lines, input.discountCents);
-  let pricingApproval = doc.pricingApproval ?? null;
-  if (key && pricingApproval?.key !== key) {
-    if (!options.canApprovePricing) {
-      throw new InputError(
-        `${specialPricingReason(lines, input.discountCents) ?? "This pricing"} needs an owner or administrator: ${doc.ref} is recorded as job order ${jobRef}, so it cannot wait for approval.`,
-      );
-    }
-    pricingApproval = {
-      key,
-      by: actorOf(actor),
-      at: now,
-      discountCents: input.discountCents,
-      belowCostLines: belowCostLines(lines).length,
-    };
-  }
 
   const history = await revisions();
   try {
@@ -510,7 +504,6 @@ async function reviseRecordedJob(
       revision: next,
       status: "Approved",
       ...(response ? { response } : {}),
-      pricingApproval,
       updatedAt: now,
     },
   });
@@ -581,44 +574,6 @@ export async function markQuotationSent(ref: string, to: string, how: "email" | 
 }
 
 // ---- Special pricing -------------------------------------------------------------
-
-/**
- * An administrator signs off the discount and any line below cost. `seenKey`
- * is the pricing the approver was looking at: if it changed under them, they
- * approve nothing.
- */
-export async function approveSpecialPricing(ref: string, seenKey: string): Promise<void> {
-  const actor = await currentQuoteActor();
-  const doc = await requireDocument(ref);
-  if (doc.jobOrderRef) throw new InputError(`${ref} is already job order ${doc.jobOrderRef}.`);
-  const key = specialPricingKey(doc.lines, doc.discountCents);
-  if (!key) throw new InputError("There is no discount or below-cost line to approve. Save the quotation first.");
-  if (key !== seenKey) throw new InputError("The pricing changed since this screen was loaded. Reload it and check again.");
-  if (doc.pricingApproval?.key === key) return;
-
-  const below = belowCostLines(doc.lines);
-  const collection = await quotations();
-  const result = await collection.updateOne(atRevision(doc), {
-    $set: {
-      pricingApproval: {
-        key,
-        by: actorOf(actor),
-        at: new Date(),
-        discountCents: doc.discountCents,
-        belowCostLines: below.length,
-      },
-    },
-  });
-  if (result.matchedCount === 0) throw new InputError(RACE);
-
-  const parts = [
-    doc.discountCents > 0
-      ? `discount of ${formatPeso(doc.discountCents)}${doc.discountReason ? ` (${doc.discountReason})` : ""}`
-      : "",
-    ...below.map((line) => `“${line.description}” at ${formatPeso(line.unitPriceCents ?? 0)}, below its cost of ${formatPeso(line.costCents ?? 0)}`),
-  ].filter(Boolean);
-  await logEvent(ref, doc.revision ?? 1, "pricing-approved", `Special pricing approved: ${parts.join("; ")}.`, actor);
-}
 
 // ---- The customer's answer -------------------------------------------------------
 

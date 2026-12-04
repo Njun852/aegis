@@ -224,6 +224,26 @@ function Confirmation({ slug, code, when }: { slug: string; code: string; when: 
     }
   };
 
+  // A small text file the customer can keep, for phones where a screenshot
+  // gets lost among the rest.
+  const save = () => {
+    const link = `${window.location.origin}/book/${slug}/status`;
+    const body = [
+      `Booking code: ${code}`,
+      `Requested time: ${when} (Asia/Manila)`,
+      "",
+      "Check your booking with this code and your mobile number at:",
+      link,
+      "",
+    ].join("\n");
+    const url = URL.createObjectURL(new Blob([body], { type: "text/plain" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `booking-${code}.txt`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className={styles.card} role="status">
       <div className={styles.sectionHead} style={{ marginBottom: 0 }}>
@@ -233,8 +253,7 @@ function Confirmation({ slug, code, when }: { slug: string; code: string; when: 
         <span>
           <h2 className={styles.sectionTitle}>Request sent</h2>
           <p className={styles.sectionHelp}>
-            Your booking is pending until our team confirms it. Keep this code with your mobile
-            number to check on it.
+            Your booking is pending until our team confirms it. Here is your booking code.
           </p>
         </span>
       </div>
@@ -244,15 +263,34 @@ function Confirmation({ slug, code, when }: { slug: string; code: string; when: 
           <span className={styles.codeLabel}>Your booking code</span>
           <span className={styles.code}>{code}</span>
         </span>
-        <Button variant="secondary" size="sm" icon={copied === "yes" ? "check" : "copy"} onClick={copy}>
-          {copied === "yes" ? "Copied" : "Copy code"}
-        </Button>
+        <span className={styles.codeActions}>
+          <Button variant="secondary" size="sm" icon={copied === "yes" ? "check" : "copy"} onClick={copy}>
+            {copied === "yes" ? "Copied" : "Copy code"}
+          </Button>
+          <Button variant="secondary" size="sm" icon="download" onClick={save}>
+            Save
+          </Button>
+        </span>
       </div>
       {copied === "no" && (
         <p className={styles.hint} style={{ margin: "-8px 0 16px" }}>
           Copying isn&apos;t available here. Please write the code down.
         </p>
       )}
+
+      <div className={styles.saveNotice}>
+        <span className={styles.saveNoticeIcon}>
+          <Icon name="alert-triangle" size={16} />
+        </span>
+        <span>
+          <strong>Save this code before you leave this page.</strong> It won&apos;t be shown again.
+          <ul>
+            <li>Take a screenshot, copy it, or write it down.</li>
+            <li>You&apos;ll need it with your mobile number to check or follow up on your booking.</li>
+            <li>Show it to our team when you arrive.</li>
+          </ul>
+        </span>
+      </div>
 
       <dl className={styles.summary}>
         <dt>Requested time</dt>

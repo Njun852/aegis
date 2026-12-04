@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { Fragment, useMemo, useState, useTransition } from "react";
 import { Modal, Notice } from "@/components/forms/form-kit";
 import { Button, SearchInput } from "@/components/ui";
-import { AP_STATUS_GROUPS, dueLabel, expenseCategoryLabel } from "@/lib/finance";
+import { AP_STATUS_GROUPS, dueLabel, expenseCategoryLabel, paperColumns } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
 import { BillDrawer } from "./bill-drawer";
@@ -54,7 +54,9 @@ const billMatches = (bill: BillSummary, query: string) =>
       bill.payee,
       bill.ref,
       bill.reference,
+      bill.poNumber,
       bill.receiptRef,
+      ...bill.payments.flatMap((payment) => [payment.checkNo, payment.orNo]),
       expenseCategoryLabel(bill.category),
       bill.responsiblePerson,
       bill.remarks,
@@ -112,6 +114,8 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
   ];
 
   const searching = query.trim() !== "";
+  /** The AP sheet's columns; the List layout adds the supplier in front, since it mixes suppliers. */
+  const columns = layout === "list" ? 11 : 10;
   const shown = useMemo(() => {
     const inView =
       view === "paid"
@@ -186,7 +190,7 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
             })}
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <SearchInput placeholder="Search payee, invoice no., category..." value={query} onChange={setQuery} width={260} />
+            <SearchInput placeholder="Search supplier, CSI/DR, PO, cheque, OR..." value={query} onChange={setQuery} width={260} />
             <LayoutToggle layout={layout} onChange={setLayout} />
             {receipts.length > 0 && (
               <Button variant="secondary" icon="truck" onClick={() => setChoosingReceipt(true)}>
@@ -235,20 +239,19 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
             />
           )}
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", minWidth: 1180, borderCollapse: "collapse" }}>
+            <table style={{ width: "100%", minWidth: layout === "list" ? 1180 : 1020, borderCollapse: "collapse" }}>
               <thead>
                 <tr>
-                  <th style={TH}>Supplier / payee</th>
-                  <th style={TH}>Invoice / ref</th>
-                  <th style={TH}>Invoice date</th>
+                  {layout === "list" && <th style={TH}>Supplier</th>}
+                  <th style={TH}>Date</th>
+                  <th style={TH}>CSI / DR / SI #</th>
+                  <th style={TH}>PO #</th>
+                  <th style={{ ...TH, textAlign: "right" }}>Amount</th>
                   <th style={TH}>Due date</th>
-                  <th style={{ ...TH, textAlign: "right" }}>Original</th>
-                  <th style={{ ...TH, textAlign: "right" }}>Paid</th>
-                  <th style={{ ...TH, textAlign: "right" }}>Outstanding</th>
-                  <th style={TH}>Category</th>
-                  <th style={TH}>Due in / overdue</th>
-                  <th style={TH}>Status</th>
-                  <th style={TH}>Responsible</th>
+                  <th style={TH}>OR date</th>
+                  <th style={TH}>OR #</th>
+                  <th style={TH}>Check #</th>
+                  <th style={{ ...TH, textAlign: "right" }}>Balance</th>
                   <th style={TH}>Remarks</th>
                 </tr>
               </thead>
@@ -261,14 +264,14 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
                         open={isOpen(group.key)}
                         noun="bill"
                         alertLabel="overdue"
-                        colSpan={12}
+                        colSpan={columns}
                         onToggle={() => expanded.toggle(group.key)}
                         onAdd={() => setAddingFor({ name: group.folder!.name, ref: group.bills[0]?.supplierRef ?? null })}
                       />
                     )}
                     {group.label && (
                       <tr>
-                        <td colSpan={12} style={{ padding: "12px 10px 6px", background: "var(--gray-25)", borderBottom: "1px solid var(--border-subtle)" }}>
+                        <td colSpan={columns} style={{ padding: "12px 10px 6px", background: "var(--gray-25)", borderBottom: "1px solid var(--border-subtle)" }}>
                           <span className="flex items-center gap-2">
                             <span
                               style={{
@@ -292,7 +295,10 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
                       </tr>
                     )}
                     {(!group.folder || isOpen(group.key)) &&
-                      group.bills.map((bill) => (
+                      group.bills.map((bill) => {
+                      const paper = paperColumns(bill.payments);
+                      const overdue = bill.outstandingCents > 0 && bill.daysUntilDue < 0;
+                      return (
                       <tr
                         key={bill.ref}
                         tabIndex={0}
@@ -302,45 +308,56 @@ export function PayablesPanel({ bills, accounts, payees, receipts, openRef, trai
                         }}
                         style={{ cursor: "pointer", background: bill.ref === openRef ? "var(--surface-active)" : "transparent" }}
                       >
+                        {layout === "list" && (
+                          <td style={TD}>
+                            <span className="flex flex-col leading-tight">
+                              <span style={{ fontWeight: 600 }}>{bill.payee}</span>
+                              <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" }}>{bill.ref}</span>
+                            </span>
+                          </td>
+                        )}
+                        <td style={{ ...TD, whiteSpace: "nowrap" }}>{formatQuoteDay(bill.billDate)}</td>
                         <td style={TD}>
                           <span className="flex flex-col leading-tight">
-                            <span style={{ fontWeight: 600 }}>{bill.payee}</span>
-                            <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" }}>{bill.ref}</span>
+                            <span>{bill.reference || "—"}</span>
+                            {layout === "folders" && (
+                              <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" }}>{bill.ref}</span>
+                            )}
                           </span>
                         </td>
-                        <td style={TD}>{bill.reference || "—"}</td>
-                        <td style={{ ...TD, whiteSpace: "nowrap" }}>{formatQuoteDay(bill.billDate)}</td>
-                        <td style={{ ...TD, whiteSpace: "nowrap" }}>{formatQuoteDay(bill.dueDate)}</td>
+                        <td style={{ ...TD, whiteSpace: "nowrap" }}>{bill.poNumber || "—"}</td>
                         <td style={MONEY}>{formatMoney(bill.amountCents)}</td>
-                        <td style={MONEY}>{formatMoney(bill.paidCents)}</td>
-                        <td style={{ ...MONEY, fontWeight: 700 }}>{formatMoney(bill.outstandingCents)}</td>
-                        <td style={{ ...TD, whiteSpace: "nowrap" }}>{expenseCategoryLabel(bill.category)}</td>
-                        <td
-                          style={{
-                            ...TD,
-                            whiteSpace: "nowrap",
-                            color: bill.outstandingCents > 0 && bill.daysUntilDue < 0 ? "var(--status-negative)" : "var(--text-primary)",
-                            fontWeight: bill.outstandingCents > 0 && bill.daysUntilDue < 0 ? 600 : 400,
-                          }}
-                        >
-                          {bill.outstandingCents > 0 ? dueLabel(bill.dueDate, today) : "—"}
-                        </td>
-                        <td style={TD}>
-                          <StateBadge state={bill.state} />
-                        </td>
-                        <td style={{ ...TD, whiteSpace: "nowrap" }}>{bill.responsiblePerson || "—"}</td>
-                        <td style={{ ...TD, maxWidth: 220, color: "var(--text-secondary)" }}>
-                          <span style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
-                            {bill.remarks || "—"}
+                        <td style={{ ...TD, whiteSpace: "nowrap" }}>
+                          <span className="flex flex-col leading-tight">
+                            <span>{formatQuoteDay(bill.dueDate)}</span>
+                            {bill.outstandingCents > 0 && (
+                              <span style={{ fontSize: "11px", color: overdue ? "var(--status-negative)" : "var(--text-muted)", fontWeight: overdue ? 600 : 400 }}>
+                                {dueLabel(bill.dueDate, today)}
+                              </span>
+                            )}
                           </span>
+                        </td>
+                        <td style={{ ...TD, whiteSpace: "nowrap" }}>{paper.orDate ? formatQuoteDay(paper.orDate) : "—"}</td>
+                        <td style={TD}>{paper.orNo || "—"}</td>
+                        <td style={TD}>{paper.checkNo || "—"}</td>
+                        <td style={{ ...MONEY, fontWeight: 700 }}>{formatMoney(bill.outstandingCents)}</td>
+                        <td style={{ ...TD, maxWidth: 240, color: "var(--text-secondary)" }}>
+                          <span className="flex flex-wrap items-center gap-1.5" style={{ marginBottom: bill.remarks ? 3 : 0 }}>
+                            <StateBadge state={bill.state} />
+                            {paper.checkNo && !paper.orNo && bill.state !== "Void" && <span style={{ fontSize: "11px", color: "var(--status-warning)", fontWeight: 600 }}>OR not in yet</span>}
+                          </span>
+                          {bill.remarks && (
+                            <span style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{bill.remarks}</span>
+                          )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </Fragment>
                 ))}
                 {shown.length === 0 && (
                   <tr>
-                    <td colSpan={12} style={{ padding: "30px 10px", textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)" }}>
+                    <td colSpan={columns} style={{ padding: "30px 10px", textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)" }}>
                       {searching
                         ? `No ${view === "outstanding" ? "outstanding" : view} bills match “${query.trim()}”.`
                         : view === "outstanding"

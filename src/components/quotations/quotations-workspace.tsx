@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { Badge, Button, Icon, SearchInput } from "@/components/ui";
 import { activateOnKey } from "@/lib/interaction";
-import { QUOTE_STATUSES, filterQuotations, formatPeso, manilaDateKey, needsJobOrder, quoteStatusTone } from "@/lib/quotations";
+import { QUOTE_STATUSES, filterQuotations, formatPeso, manilaDateKey, needsJobOrder, quoteLabel, quoteStatusTone } from "@/lib/quotations";
 import { ColumnLabel } from "@/components/forms/form-kit";
 import { JobOrdersPanel } from "./job-orders-panel";
 import { PriceListPanel } from "./price-list-panel";
@@ -123,7 +123,7 @@ export function QuotationsWorkspace({
             </div>
           <div className="flex flex-wrap items-center gap-2.5">
             {tab === "quotations" && (
-              <SearchInput placeholder="Search ref, customer, plate..." value={search} onChange={setSearch} width={240} />
+              <SearchInput placeholder="Search quote no, customer, plate..." value={search} onChange={setSearch} width={240} />
             )}
             {tab === "jobs" && (
               <SearchInput placeholder="Search job no, customer, plate..." value={jobSearch} onChange={setJobSearch} width={240} />
@@ -326,7 +326,7 @@ export function QuotationsWorkspace({
                     key={quote.ref}
                     role="link"
                     tabIndex={0}
-                    aria-label={`${quote.ref}, ${quote.customer || quote.company}, ${quote.status}`}
+                    aria-label={`${quoteLabel(quote)}, ${quote.customer || quote.company}, ${quote.status}`}
                     onClick={open}
                     onKeyDown={activateOnKey(open)}
                     className={GRID}
@@ -338,7 +338,7 @@ export function QuotationsWorkspace({
                     }}
                   >
                     <span className="flex flex-col leading-tight">
-                      <Strong mono>{quote.ref}</Strong>
+                      <Strong mono>{quoteLabel(quote)}</Strong>
                       <Muted>
                         {[quote.revision > 1 ? `Rev ${quote.revision}` : "", quote.source === "photo" ? "From photo" : ""]
                           .filter(Boolean)

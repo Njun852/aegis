@@ -7,7 +7,7 @@ import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Icon, SearchInput } from "@/components/ui";
 import { activateOnKey } from "@/lib/interaction";
 import { NewBookingModal } from "./new-booking-modal";
-import type { AdCampaignOption, Customer, MessengerConversation, VehicleOption } from "@/types";
+import type { Customer, MessengerConversation, VehicleOption } from "@/types";
 
 type ChatFilter = "Waiting" | "From ads" | "All";
 
@@ -16,7 +16,6 @@ export interface MessengerInboxProps {
   vehicles: VehicleOption[];
   customers: Customer[] | null;
   carsEnabled: boolean;
-  campaigns: AdCampaignOption[];
   pageName: string | null;
   /** A chat to open on arrival, from a link such as the owner's board. */
   openChat?: string | null;
@@ -28,7 +27,7 @@ export interface MessengerInboxProps {
  * they do here is turn a chat into a booking request, which carries the ad the
  * chat started from automatically, and confirm it later from Bookings.
  */
-export function MessengerInbox({ conversations, vehicles, customers, carsEnabled, campaigns, pageName, openChat = null }: MessengerInboxProps) {
+export function MessengerInbox({ conversations, vehicles, customers, carsEnabled, pageName, openChat = null }: MessengerInboxProps) {
   const router = useRouter();
   const toast = useToast();
   const linked = openChat ? conversations.find((chat) => chat.psid === openChat) ?? null : null;
@@ -258,7 +257,6 @@ export function MessengerInbox({ conversations, vehicles, customers, carsEnabled
           vehicles={vehicles}
           carsEnabled={carsEnabled}
           customers={customers}
-          campaigns={campaigns}
           fromChat={{
             psid: composing.psid,
             label: composing.label,

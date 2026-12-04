@@ -12,14 +12,13 @@ import { getActiveBusiness } from "@/lib/dal/businesses";
 import { findCustomer, listCustomers } from "@/lib/dal/customers";
 import { findVehicleOption } from "@/lib/dal/fleet";
 import { readQuotationSettings } from "@/lib/dal/quotations";
-import { hasCapability, verifySession } from "@/lib/dal/session";
+import { verifySession } from "@/lib/dal/session";
 import { addDays, emptyLine, manilaDateKey } from "@/lib/quotations";
 import { setBookingStatusAction } from "./bookings";
 import {
-  approveSpecialPricingAction,
   convertToJobOrderAction,
   markQuotationGivenAction,
-  saveQuotationAction,
+  saveSuggestedQuotationAction,
   cancelJobOrderAction,
 } from "./quotations";
 import type { BookingStatus, QuoteBillTo, QuoteLine } from "@/types";
@@ -57,10 +56,7 @@ export async function askAegisAction(question: string, history: AskTurn[]): Prom
     };
   }
 
-  const result = await askAegis(business, text, Array.isArray(history) ? history : [], {
-    // Only proposals this person could carry out themselves are offered.
-    isAdmin: await hasCapability("approvePricing"),
-  });
+  const result = await askAegis(business, text, Array.isArray(history) ? history : []);
   await recordAsk({
     userId,
     question: text,
@@ -113,11 +109,6 @@ async function run(proposal: AskProposal, ref: string, modules: string[]): Promi
     case "quote_mark_given": {
       const result = await markQuotationGivenAction(ref, proposal.params.how ?? "");
       return result.ok ? { ok: true, message: `${ref} marked as given.`, href: `/quotations/${encodeURIComponent(ref)}` } : result;
-    }
-
-    case "approve_pricing": {
-      const result = await approveSpecialPricingAction(ref, proposal.params.pricingKey ?? "");
-      return result.ok ? { ok: true, message: `Pricing on ${ref} approved.`, href: `/quotations/${encodeURIComponent(ref)}` } : result;
     }
 
     case "make_job_order": {
@@ -189,9 +180,10 @@ async function draftQuotation(proposal: AskProposal, modules: string[]): Promise
     unitPriceCents: typeof line.unitPriceCents === "number" ? line.unitPriceCents : null,
   }));
 
-  const result = await saveQuotationAction(null, {
+  const result = await saveSuggestedQuotationAction({
     quoteDate,
     validUntil: addDays(quoteDate, settings.validDays),
+    quoteNumber: "",
     drNumber: "",
     bookingRef: booking?.ref ?? null,
     billTo,

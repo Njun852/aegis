@@ -1,12 +1,12 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { signInAction } from "@/app/actions/auth";
 import type { SignInState } from "@/app/actions/auth";
 import { Button, Icon, IconButton } from "@/components/ui";
 import { ORGANIZATION } from "@/lib/data/workspace";
-import { BootScreen } from "./boot-screen";
+import { BootScreen, cancelBootScreen, queueBootScreen } from "./boot-screen";
 
 const INITIAL: SignInState = { error: null };
 
@@ -15,6 +15,12 @@ export function LoginScreen() {
   const [state, formAction] = useActionState(signInAction, INITIAL);
   const [showPassword, setShowPassword] = useState(false);
 
+  // A sign-in that came back with an error is not going into the app, so
+  // the start-up screen queued for it is taken back.
+  useEffect(() => {
+    if (state.error) cancelBootScreen();
+  }, [state]);
+
   return (
     <>
     <BootScreen />
@@ -22,7 +28,12 @@ export function LoginScreen() {
       className="fixed inset-0 z-[90] flex items-center justify-center overflow-y-auto"
       style={{ background: "var(--bg-app)", padding: "32px 24px" }}
     >
-      <form action={formAction} className="flex w-full max-w-[380px] flex-col gap-4">
+      <form
+        action={formAction}
+        // The start-up screen plays again as the app opens after signing in.
+        onSubmit={() => queueBootScreen()}
+        className="flex w-full max-w-[380px] flex-col gap-4"
+      >
         <div className="flex justify-center">
           {/* eslint-disable-next-line @next/next/no-img-element -- a small fixed brand image */}
           <img

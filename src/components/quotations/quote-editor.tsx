@@ -12,6 +12,7 @@ import {
   QUOTE_SECTIONS,
   addDays,
   amountInput,
+  belowCostLines,
   defaultQuoteEmail,
   discountFromPercent,
   emptyLine,
@@ -22,10 +23,10 @@ import {
   parsePercent,
   parseQty,
   quoteStatusTone,
+  quoteLabel,
   quoteTotals,
-  specialPricingReason,
 } from "@/lib/quotations";
-import { Field, INPUT, Notice, Panel, SELECT } from "@/components/forms/form-kit";
+import { Field, INPUT, Modal, Notice, Panel, SELECT } from "@/components/forms/form-kit";
 import { LinkedNote, MatchList, matchKeys, type MatchOption } from "@/components/forms/match-list";
 import { QuoteLines, type EditorLine } from "./quote-lines";
 import { QuoteScanBox } from "./quote-scan";
@@ -84,8 +85,6 @@ export interface QuoteEditorProps {
   carsEnabled: boolean;
   mailConnected: boolean;
   businessName: string;
-  /** Administrators approve discounts and prices below cost. */
-  isAdmin: boolean;
   /** Superseded versions, newest first. */
   revisions: QuotationRevisionSummary[];
   /** The change log, newest first. */
@@ -96,9 +95,14 @@ export interface QuoteEditorProps {
   jobOrderSale?: string | null;
 }
 
+/** Why a save without a quotation number is refused. */
+const NO_NUMBER = "Type the quotation number before saving.";
+
 interface Draft {
   quoteDate: string;
   validUntil: string;
+  /** Typed in the dialog on the first save, and confirmed on each revision. */
+  quoteNumber: string;
   drNumber: string;
   bookingRef: string | null;
   billTo: QuoteBillTo;
@@ -135,6 +139,7 @@ function initialDraft(quotation: Quotation | null, defaults: QuoteEditorProps["d
     return {
       quoteDate: defaults.quoteDate,
       validUntil: defaults.validUntil,
+      quoteNumber: "",
       drNumber: "",
       bookingRef: prefill?.bookingRef ?? null,
       billTo: prefill?.billTo ?? { customerRef: null, name: "", company: "", address: "", phone: "", email: "" },
@@ -160,6 +165,7 @@ function initialDraft(quotation: Quotation | null, defaults: QuoteEditorProps["d
   return {
     quoteDate: quotation.quoteDate,
     validUntil: quotation.validUntil,
+    quoteNumber: quotation.quoteNumber,
     drNumber: quotation.drNumber,
     bookingRef: quotation.bookingRef,
     billTo: quotation.billTo,
@@ -224,7 +230,6 @@ export function QuoteEditor({
   carsEnabled,
   mailConnected,
   businessName,
-  isAdmin,
   revisions,
   events,
   jobOrderCancelled = false,
@@ -242,7 +247,7 @@ export function QuoteEditor({
   const [saving, startSaving] = useTransition();
   const [deleting, startDeleting] = useTransition();
   // Unsaved edits are saved by the main button before any step, which works on the stored copy.
-  const flow = useQuoteFlow({ quotation, isAdmin, bookingsEnabled });
+  const flow = useQuoteFlow({ quotation, bookingsEnabled });
   /** Once a job order is made from it, the quotation is the record of what was agreed. */
   // A recorded job order follows its quotation, so the quotation stays editable;
   // only a cancelled or finished job order leaves it fixed as it was.
@@ -454,6 +459,7 @@ export function QuoteEditor({
   };
 
   const buildInput = (): QuotationInput | string => {
+    if (!draft.quoteNumber.trim()) return NO_NUMBER;
     if (parsed.error) return parsed.error;
     if (discountCents === undefined) {
       return draft.discountMode === "percent" ? "The discount must be a percentage from 0 to 100." : "The discount is not an amount.";
@@ -464,6 +470,7 @@ export function QuoteEditor({
     return {
       quoteDate: draft.quoteDate,
       validUntil: draft.validUntil,
+      quoteNumber: draft.quoteNumber.trim(),
       drNumber: draft.drNumber,
       bookingRef: draft.bookingRef,
       billTo: draft.billTo,
@@ -483,35 +490,69 @@ export function QuoteEditor({
     };
   };
 
-  /** Saves, and resolves with the ref once the server has it, or null on refusal. */
+  /**
+   * Lines priced below their cost, waiting on the person to save anyway or go
+   * back, with what to do on each answer. Null when nothing is being asked.
+   */
+  const [belowCostAsk, setBelowCostAsk] = useState<{ lines: QuoteLine[]; answer: (go: boolean) => void } | null>(null);
+
+  /** The quotation number field, focused when a save is refused for it. */
+  const numberField = useRef<HTMLInputElement>(null);
+
+  /**
+   * Saves, and resolves with the ref once the server has it, or null on
+   * refusal. Nothing is saved without a quotation number, and the server
+   * refuses one another quotation already uses. A line priced below its cost
+   * is put to the person first: saving anyway goes ahead, going back saves
+   * nothing.
+   */
   const save = (): Promise<string | null> =>
     new Promise((resolve) => {
       const input = buildInput();
       if (typeof input === "string") {
         setError(input);
+        if (input === NO_NUMBER) numberField.current?.focus();
         resolve(null);
         return;
       }
       setError(null);
+      const below = belowCostLines(input.lines);
+      if (below.length === 0) {
+        commit(input, resolve);
+        return;
+      }
+      setBelowCostAsk({
+        lines: below,
+        answer: (go) => {
+          setBelowCostAsk(null);
+          if (go) commit(input, resolve);
+          else resolve(null);
+        },
+      });
+    });
+
+  const commit = (input: QuotationInput, resolve: (ref: string | null) => void) =>
       startSaving(async () => {
         const result = await saveQuotationAction(quotation?.ref ?? null, input);
         if (!result.ok) {
           setError(result.error);
+          if (result.error.startsWith("Quotation number")) numberField.current?.focus();
           toast({ tone: "error", title: "Quotation not saved", description: result.error, key: "quote-save" });
           resolve(null);
           return;
         }
         savedOnce.current = true;
         setDirty(false);
+        const name = quoteLabel({ quoteNumber: input.quoteNumber, ref: result.ref });
         toast({
           tone: "success",
           title: quotation?.jobOrderRef && result.revised
-            ? `${result.ref} saved; ${quotation.jobOrderRef} updated`
+            ? `${name} saved; ${quotation.jobOrderRef} updated`
             : result.revised
-            ? `${result.ref} revision ${result.revision} started`
+            ? `${name} revision ${result.revision} started`
             : quotation
-              ? `${result.ref} saved`
-              : `${result.ref} created`,
+              ? `${name} saved`
+              : `${name} created`,
           description: [
             quotation?.jobOrderRef ? (result.jobNote ?? "") : result.revised ? `Revision ${result.revision - 1} stays on file as it was given to the customer.` : "",
             totals.unpricedCount
@@ -526,11 +567,10 @@ export function QuoteEditor({
         else router.replace(`/quotations/${result.ref}`);
         resolve(result.ref);
       });
-    });
 
   const remove = () => {
     if (!quotation) return;
-    if (!window.confirm(`Delete ${quotation.ref}? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete ${quoteLabel(quotation)}? This cannot be undone.`)) return;
     startDeleting(async () => {
       const result = await deleteQuotationAction(quotation.ref);
       if (!result.ok) {
@@ -538,7 +578,7 @@ export function QuoteEditor({
         return;
       }
       setDirty(false);
-      toast({ tone: "success", title: `${quotation.ref} deleted` });
+      toast({ tone: "success", title: `${quoteLabel(quotation)} deleted` });
       router.push("/quotations");
     });
   };
@@ -555,10 +595,6 @@ export function QuoteEditor({
     email: quotation ? defaultQuoteEmail(quotation, businessName, settings.contact) : null,
     save,
   });
-
-  // Special pricing is judged on the saved copy, which is what the approval
-  // and the send both work on; the progress strip and the next-step button offer the approval.
-  const draftPricingReason = specialPricingReason(parsed.lines, totals.discountCents);
 
   /** Only a first draft nobody outside the shop has seen. */
   const deletable =
@@ -591,7 +627,7 @@ export function QuoteEditor({
             letterSpacing: "-.02em",
           }}
         >
-          {quotation ? quotation.ref : "New quotation"}
+          {quotation ? quoteLabel(quotation) : "New quotation"}
         </h2>
         {quotation && (
           <Badge tone={quoteStatusTone(quotation.status)}>
@@ -643,6 +679,14 @@ export function QuoteEditor({
         </Notice>
       )}
       {error && <Notice tone="error">{error}</Notice>}
+
+      {belowCostAsk && (
+        <BelowCostWarning
+          lines={belowCostAsk.lines}
+          onSave={() => belowCostAsk.answer(true)}
+          onBack={() => belowCostAsk.answer(false)}
+        />
+      )}
 
       <ScanBeside photoRef={photo?.ref ?? null} note={photo?.note} on={sideBySide}>
       <fieldset
@@ -862,6 +906,25 @@ export function QuoteEditor({
                 </Field>
               )}
               <div className="grid grid-cols-2 gap-3">
+                <Field
+                  label="Quotation no."
+                  required
+                  hint={quotation && quotation.revision > 1 ? "Kept from the first save. Change it only if this revision needs its own." : undefined}
+                >
+                  <input
+                    ref={numberField}
+                    style={
+                      error === NO_NUMBER || error?.startsWith("Quotation number")
+                        ? { ...INPUT, borderColor: "var(--status-negative)" }
+                        : INPUT
+                    }
+                    value={draft.quoteNumber}
+                    maxLength={40}
+                    placeholder="e.g. 2026-0457"
+                    aria-invalid={error === NO_NUMBER || error?.startsWith("Quotation number") ? true : undefined}
+                    onChange={(event) => update({ quoteNumber: event.target.value })}
+                  />
+                </Field>
                 <Field label="Odometer (km)" optional>
                   <input
                     style={INPUT}
@@ -1049,9 +1112,6 @@ export function QuoteEditor({
                 {totals.unpricedCount} unpriced {totals.unpricedCount === 1 ? "line" : "lines"} not in the total
               </span>
             )}
-            {dirty && draftPricingReason && (
-              <span style={{ fontSize: "11.5px", color: "var(--status-warning)" }}>Needs admin approval before sending</span>
-            )}
             {/* The next step where pricing ends, so it is under the cursor after the total is checked. */}
             {!locked && <QuoteTotalsAction actions={actions} />}
 
@@ -1074,6 +1134,11 @@ export function QuoteEditor({
                 }
                 tone={totals.costedLines && totals.marginCents < 0 ? "negative" : undefined}
                 strong
+              />
+              <TotalRow
+                label="Markup"
+                value={totals.markupPercent === null ? "—" : `${totals.markupPercent.toFixed(1)}%`}
+                tone={totals.markupPercent !== null && totals.markupPercent < 0 ? "negative" : undefined}
               />
               {totals.pricedLines > 0 && totals.costedLines < totals.pricedLines && (
                 <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
@@ -1174,3 +1239,72 @@ function TotalRow({
     </div>
   );
 }
+
+/**
+ * Asked on saving when a line sells for less than it costs: which lines and
+ * by how much. Saving anyway is allowed, since a loss leader or a goodwill
+ * price is sometimes meant.
+ */
+function BelowCostWarning({
+  lines,
+  onSave,
+  onBack,
+}: {
+  lines: QuoteLine[];
+  onSave: () => void;
+  onBack: () => void;
+}) {
+  const lossCents = lines.reduce(
+    (sum, line) => sum + Math.round(line.qty * ((line.costCents ?? 0) - (line.unitPriceCents ?? 0))),
+    0,
+  );
+  return (
+    <Modal
+      title={lines.length === 1 ? "A line is priced below cost" : `${lines.length} lines are priced below cost`}
+      icon="alert-triangle"
+      width={520}
+      onClose={onBack}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onBack} autoFocus>
+            Go back and fix
+          </Button>
+          <Button variant="danger" onClick={onSave}>
+            Save anyway
+          </Button>
+        </>
+      }
+    >
+      <span style={{ fontSize: "13px", color: "var(--text-primary)", textWrap: "pretty" }}>
+        {lines.length === 1
+          ? "The unit price is lower than what it costs the business, so this line loses "
+          : "The unit price is lower than what it costs the business, so these lines lose "}
+        <strong style={{ color: "var(--status-negative)", whiteSpace: "nowrap" }}>{formatPeso(lossCents)}</strong>
+        {lines.length === 1 ? "." : " in all."}
+      </span>
+      <div
+        className="flex flex-col"
+        style={{ border: "1px solid var(--border-subtle)", borderRadius: "var(--radius-md)", overflow: "hidden" }}
+      >
+        {lines.map((line, index) => (
+          <div
+            key={line.id}
+            className="flex items-baseline gap-3"
+            style={{
+              padding: "8px 11px",
+              fontSize: "12.5px",
+              borderTop: index === 0 ? "none" : "1px solid var(--border-subtle)",
+            }}
+          >
+            <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{line.description || "Untitled line"}</span>
+            <span style={{ whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums", color: "var(--text-secondary)" }}>
+              Price <strong style={{ color: "var(--status-negative)" }}>{formatPeso(line.unitPriceCents ?? 0)}</strong> · Cost{" "}
+              <strong style={{ color: "var(--text-primary)" }}>{formatPeso(line.costCents ?? 0)}</strong>
+            </span>
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+

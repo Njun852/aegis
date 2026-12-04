@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition, type ReactNode } from "react";
 import {
-  approveSpecialPricingAction,
   clearQuoteApprovalAction,
   convertToJobOrderAction,
   recordQuoteApprovalAction,
@@ -21,15 +20,12 @@ import {
   formatPeso,
   formatQuoteDay,
   manilaDateTimeInput,
-  pricingCleared,
-  specialPricingKey,
 } from "@/lib/quotations";
 import type { Quotation } from "@/types";
 
 export interface QuoteFlowOptions {
   /** Null for a quotation not saved yet, which has no steps. */
   quotation: Quotation | null;
-  isAdmin: boolean;
   bookingsEnabled: boolean;
 }
 
@@ -74,7 +70,7 @@ export interface QuoteFlow {
  * decide to. Answers recorded on older quotations (partial approvals,
  * declines) still show.
  */
-export function useQuoteFlow({ quotation, isAdmin, bookingsEnabled }: QuoteFlowOptions): QuoteFlow {
+export function useQuoteFlow({ quotation, bookingsEnabled }: QuoteFlowOptions): QuoteFlow {
   const router = useRouter();
   const toast = useToast();
   /** The handover method the Mark as given dialog opens on, or null when it is closed. */
@@ -91,28 +87,8 @@ export function useQuoteFlow({ quotation, isAdmin, bookingsEnabled }: QuoteFlowO
   const awaiting = quotation.status === "Sent" || quotation.status === "Expired";
   const approved = quotation.status === "Approved" || quotation.status === "Partially Approved";
   const declined = quotation.status === "Declined";
-  const cleared = pricingCleared(quotation);
-  const pricingKey = specialPricingKey(quotation.lines, quotation.discountCents);
-  const approval = pricingKey && quotation.pricingApproval?.key === pricingKey ? quotation.pricingApproval : null;
   const response = quotation.response;
   const unpriced = quotation.totals.unpricedCount;
-
-  const act = (work: () => Promise<{ ok: true } | { ok: false; error: string }>, success: { title: string; description?: string }) =>
-    startTransition(async () => {
-      const result = await work();
-      if (!result.ok) {
-        toast({ tone: "error", title: "Not done", description: result.error, key: "quote-flow" });
-        return;
-      }
-      toast({ tone: "success", ...success, key: "quote-flow" });
-      router.refresh();
-    });
-
-  const approvePricing = () =>
-    act(() => approveSpecialPricingAction(quotation.ref, pricingKey), {
-      title: "Pricing approved",
-      description: `${quotation.ref} can now be printed or sent.`,
-    });
 
   const paper = quotation.paperJobOrder;
 
@@ -146,7 +122,7 @@ export function useQuoteFlow({ quotation, isAdmin, bookingsEnabled }: QuoteFlowO
   };
 
   const give = (method: string = QUOTE_HANDOVER_METHODS[0]) => setGiving(method);
-  const readyToGive = !sent && cleared && unpriced === 0;
+  const readyToGive = !sent && unpriced === 0;
 
   // Step 2: sending, and what stands in its way.
   let sendDetail: ReactNode;
@@ -156,8 +132,6 @@ export function useQuoteFlow({ quotation, isAdmin, bookingsEnabled }: QuoteFlowO
     ) : (
       quotation.sent ?? "Sent"
     );
-  } else if (!cleared) {
-    sendDetail = <span style={{ color: "var(--status-warning)" }}>Needs admin approval</span>;
   } else if (unpriced > 0) {
     sendDetail = <span style={{ color: "var(--status-warning)" }}>Price every line first</span>;
   } else {
@@ -182,14 +156,11 @@ export function useQuoteFlow({ quotation, isAdmin, bookingsEnabled }: QuoteFlowO
       state: quotation.jobOrderRef ? "done" : "current",
       detail:
         jobLink ??
-        (!cleared ? (
-          <span style={{ color: "var(--status-warning)" }}>Needs admin approval</span>
-        ) : unpriced > 0 ? (
+        (unpriced > 0 ? (
           <span style={{ color: "var(--status-warning)" }}>Price every line first</span>
         ) : (
           "Check the lines against the scan, then record it"
         )),
-      note: approval ? `Pricing approved by ${approval.by.name}` : undefined,
     },
   ];
 
@@ -254,7 +225,6 @@ export function useQuoteFlow({ quotation, isAdmin, bookingsEnabled }: QuoteFlowO
       title: "Sent",
       state: sent ? "done" : "current",
       detail: sendDetail,
-      note: approval ? `Pricing approved by ${approval.by.name}` : undefined,
     },
     {
       title: "Approved",
@@ -293,16 +263,8 @@ export function useQuoteFlow({ quotation, isAdmin, bookingsEnabled }: QuoteFlowO
     next = { label: "Make job order", icon: "wrench", run: makeJobOrder };
   } else if (awaiting) {
     next = { label: "Record approval / PO", icon: "check", run: () => setRecording(true) };
-  } else if (paper && cleared && unpriced === 0) {
+  } else if (paper && unpriced === 0) {
     next = { label: "Record job order", icon: "wrench", run: makeJobOrder };
-  } else if (!cleared) {
-    next = isAdmin
-      ? { label: "Approve pricing", icon: "shield-check", run: approvePricing }
-      : {
-          label: "Needs admin approval",
-          icon: "shield-check",
-          blocked: "An administrator must approve the discount or below-cost pricing before it is given.",
-        };
   } else if (unpriced > 0) {
     next = {
       label: "Price every line first",

@@ -10,9 +10,10 @@ import { getDb } from "./db";
 import { readBooksFor, standingOf } from "./finance-books";
 import { redirect } from "next/navigation";
 import { allowedBusinessIds, verifySession } from "./session";
-import { membershipRoles } from "./users";
+import { findUserById, membershipRoles } from "./users";
 import type {
   AdRowDocument,
+  BoardActivity,
   BoardItem,
   BoardSection,
   BoardTotals,
@@ -63,6 +64,8 @@ const NO_FIGURES: BusinessFigures = {
   bookingsToday: 0,
   pendingBookings: 0,
   openJobs: 0,
+  quotesAwaiting: 0,
+  uninvoicedJobs: 0,
   positionCents: 0,
   receivableCents: 0,
   payableCents: 0,
@@ -71,6 +74,11 @@ const NO_FIGURES: BusinessFigures = {
   adSpend30dCents: 0,
   adResults30d: 0,
 };
+
+/** How far back the activity feed reaches. */
+const ACTIVITY_DAYS = 2;
+/** Events kept per business; the board shows the newest across all of them. */
+const ACTIVITY_ITEMS = 8;
 
 function ago(date: Date, now: Date): string {
   const minutes = Math.max(0, Math.round((now.getTime() - date.getTime()) / 60_000));
@@ -88,6 +96,14 @@ function clip(text: string, max = 60): string {
 
 function manilaTime(date: Date): string {
   return date.toLocaleString("en-US", { timeZone: "Asia/Manila", hour: "numeric", minute: "2-digit" });
+}
+
+/** "09:15" for a moment today in Manila, "Dec 2" for an earlier day. */
+function feedTime(date: Date, now: Date): string {
+  if (manilaDateKey(date) === manilaDateKey(now)) {
+    return date.toLocaleTimeString("en-GB", { timeZone: "Asia/Manila", hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+  return date.toLocaleDateString("en-US", { timeZone: "Asia/Manila", month: "short", day: "numeric" });
 }
 
 /** Manila midnight starting `dateKey`, as an instant. */
@@ -254,7 +270,7 @@ async function jobsSection(business: BusinessDocument) {
     })),
     empty: "No jobs in the shop.",
   };
-  return { section, open: jobs.length };
+  return { section, open: jobs.length, quotesAwaiting: sent, uninvoiced };
 }
 
 /**
@@ -311,8 +327,16 @@ async function financeSection(business: BusinessDocument, now: Date) {
     items,
     empty: books.accounts.length === 0 ? "No accounts set up yet." : "Nothing overdue.",
   };
+  // Sales by the day they were invoiced, as the income report counts them:
+  // void invoices and amounts owed at go-live are not sales.
+  const salesOn = new Map<string, number>();
+  for (const invoice of books.invoices) {
+    if (invoice.status === "void" || invoice.opening) continue;
+    salesOn.set(invoice.invoiceDate, (salesOn.get(invoice.invoiceDate) ?? 0) + invoice.amountCents);
+  }
   return {
     section,
+    salesOn,
     position: standing.positionCents,
     receivable: standing.receivable.cents,
     payable: standing.payable.cents,
@@ -442,13 +466,107 @@ async function fleetSection(business: BusinessDocument, now: Date) {
   return { section, due: due.length, overdue };
 }
 
+// ---- Activity -------------------------------------------------------------------------
+
+/**
+ * What happened in the business over the last two days, newest first: email
+ * received, customers writing on Messenger, bookings made, sales invoiced and
+ * quotations sent. Each opens where it lives.
+ */
+async function activityFor(business: BusinessDocument, now: Date, has: (key: string) => boolean): Promise<BoardActivity[]> {
+  const db = await getDb();
+  const since = new Date(now.getTime() - ACTIVITY_DAYS * DAY_MS);
+  const id = business.businessId;
+  const [mail, chats, bookings, invoices, quotes] = await Promise.all([
+    db.collection<MailMessageDocument>("messages").find({ businessId: id, receivedAt: { $gte: since } }).sort({ receivedAt: -1 }).limit(ACTIVITY_ITEMS).toArray(),
+    has("bookings")
+      ? db
+          .collection<MessengerConversationDocument>("messengerConversations")
+          .find({ businessId: id, lastMessageAt: { $gte: since } })
+          .sort({ lastMessageAt: -1 })
+          .limit(ACTIVITY_ITEMS)
+          .toArray()
+      : Promise.resolve([]),
+    has("bookings")
+      ? db.collection<BookingDocument>("bookings").find({ businessId: id, createdAt: { $gte: since } }).sort({ createdAt: -1 }).limit(ACTIVITY_ITEMS).toArray()
+      : Promise.resolve([]),
+    db
+      .collection<{ ref: string; number: string; customerName: string; amountCents: number; status: string; opening: boolean; createdAt: Date; businessId: string }>("invoices")
+      .find({ businessId: id, createdAt: { $gte: since }, status: { $ne: "void" }, opening: { $ne: true } })
+      .sort({ createdAt: -1 })
+      .limit(ACTIVITY_ITEMS)
+      .toArray(),
+    has("quotes")
+      ? db.collection<QuotationDocument>("quotations").find({ businessId: id, sentAt: { $gte: since } }).sort({ sentAt: -1 }).limit(ACTIVITY_ITEMS).toArray()
+      : Promise.resolve([]),
+  ]);
+
+  const events: { at: Date; event: Omit<BoardActivity, "at" | "time"> }[] = [
+    ...mail.map((message) => ({
+      at: message.receivedAt,
+      event: { kind: "mail" as const, title: "New email received", detail: `${message.from || message.email} · ${clip(message.subject, 48)}`, href: "/mail" },
+    })),
+    ...chats
+      .filter((chat) => {
+        const last = chat.messages[chat.messages.length - 1];
+        return last && !last.fromPage;
+      })
+      .map((chat) => ({
+        at: chat.lastMessageAt,
+        event: {
+          kind: "chat" as const,
+          title: "Messenger message",
+          detail: `${chat.name || `Customer · ${chat.psid.slice(-4)}`} · “${clip(chat.messages[chat.messages.length - 1]?.text ?? "", 40)}”`,
+          href: `/bookings/messenger?chat=${encodeURIComponent(chat.psid)}`,
+        },
+      })),
+    ...bookings.map((booking) => ({
+      at: booking.createdAt,
+      event: {
+        kind: "booking" as const,
+        title: "New booking received",
+        detail: `${booking.customer || booking.company || booking.ref} · ${booking.service}`,
+        href: `/bookings?booking=${encodeURIComponent(booking.ref)}`,
+      },
+    })),
+    ...invoices.map((invoice) => ({
+      at: invoice.createdAt,
+      event: {
+        kind: "sale" as const,
+        title: "Sale recorded",
+        detail: `Invoice ${invoice.number} · ${invoice.customerName} · ${formatMoney(invoice.amountCents, false)}`,
+        href: `/finance?tab=receivables&invoice=${encodeURIComponent(invoice.ref)}`,
+      },
+    })),
+    ...quotes.flatMap((quote) =>
+      quote.sentAt
+        ? [
+            {
+              at: quote.sentAt,
+              event: {
+                kind: "quote" as const,
+                title: "Quotation sent",
+                detail: `${quote.quoteNumber?.trim() || quote.ref} · ${quote.billTo.name || quote.billTo.company || "No name"}`,
+                href: `/quotations/${encodeURIComponent(quote.ref)}`,
+              },
+            },
+          ]
+        : [],
+    ),
+  ];
+  return events
+    .sort((a, b) => b.at.getTime() - a.at.getTime())
+    .slice(0, ACTIVITY_ITEMS)
+    .map(({ at, event }) => ({ ...event, detail: withoutEmoji(event.detail), at: at.toISOString(), time: feedTime(at, now) }));
+}
+
 // ---- The board ----------------------------------------------------------------------
 
 async function boardFor(business: BusinessDocument, now: Date, days: string[]) {
   // Stored grants, read the way the app reads them (an old "fleet" grant is CRM).
   const sold = normalizeModules(business.modules);
   const has = (key: string) => sold.includes(key as (typeof sold)[number]);
-  const [messages, bookings, jobs, finance, stock, ads, fleet] = await Promise.all([
+  const [messages, bookings, jobs, finance, stock, ads, fleet, activity] = await Promise.all([
     messagesSection(business, now),
     has("bookings") ? bookingsSection(business, now, days) : Promise.resolve(null),
     has("quotes") ? jobsSection(business) : Promise.resolve(null),
@@ -456,6 +574,7 @@ async function boardFor(business: BusinessDocument, now: Date, days: string[]) {
     has("inventory") ? stockSection(business) : Promise.resolve(null),
     adsSection(business),
     has("crm") ? fleetSection(business, now) : Promise.resolve(null),
+    activityFor(business, now, has),
   ]);
   const board: BusinessBoard = {
     businessId: business.businessId,
@@ -473,6 +592,8 @@ async function boardFor(business: BusinessDocument, now: Date, days: string[]) {
       bookingsToday: bookings?.today ?? 0,
       pendingBookings: bookings?.pending ?? 0,
       openJobs: jobs?.open ?? 0,
+      quotesAwaiting: jobs?.quotesAwaiting ?? 0,
+      uninvoicedJobs: jobs?.uninvoiced ?? 0,
       positionCents: finance?.position ?? 0,
       receivableCents: finance?.receivable ?? 0,
       payableCents: finance?.payable ?? 0,
@@ -482,6 +603,8 @@ async function boardFor(business: BusinessDocument, now: Date, days: string[]) {
       adResults30d: ads?.results ?? 0,
     },
     bookingsByDay: bookings?.byDay ?? days.map(() => 0),
+    salesByDay: days.map((day) => finance.salesOn.get(day) ?? 0),
+    activity,
     sections: [messages.section, bookings?.section, jobs?.section, finance?.section, stock?.section, ads?.section, fleet?.section]
       .filter((section): section is BoardSection => Boolean(section))
       .map((section) => ({
@@ -529,6 +652,8 @@ export async function loadOwnerBoard(now = new Date()): Promise<OwnerBoard> {
             modules: normalizeModules(business.modules),
             figures: NO_FIGURES,
             bookingsByDay: days.map(() => 0),
+            salesByDay: days.map(() => 0),
+            activity: [],
             sections: [
               {
                 key: "messages" as const,
@@ -552,6 +677,8 @@ export async function loadOwnerBoard(now = new Date()): Promise<OwnerBoard> {
     bookingsToday: 0,
     pendingBookings: 0,
     openJobs: 0,
+    quotesAwaiting: 0,
+    uninvoicedJobs: 0,
     positionCents: 0,
     receivableCents: 0,
     payableCents: 0,
@@ -567,6 +694,8 @@ export async function loadOwnerBoard(now = new Date()): Promise<OwnerBoard> {
     totals.bookingsToday += result.bookings?.today ?? 0;
     totals.pendingBookings += result.bookings?.pending ?? 0;
     totals.openJobs += result.jobs?.open ?? 0;
+    totals.quotesAwaiting += result.jobs?.quotesAwaiting ?? 0;
+    totals.uninvoicedJobs += result.jobs?.uninvoiced ?? 0;
     totals.positionCents += result.finance?.position ?? 0;
     totals.receivableCents += result.finance?.receivable ?? 0;
     totals.payableCents += result.finance?.payable ?? 0;
@@ -576,8 +705,10 @@ export async function loadOwnerBoard(now = new Date()): Promise<OwnerBoard> {
     totals.adSpend30dCents += result.ads?.spend ?? 0;
   }
 
+  const viewer = await findUserById(userId);
   return {
     readAt: now.toISOString(),
+    viewerName: viewer?.name || viewer?.username || "",
     days,
     totals,
     businesses: results.map((result) => result.board).sort((a, b) => b.attention - a.attention || a.name.localeCompare(b.name)),

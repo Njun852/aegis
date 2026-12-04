@@ -2,7 +2,6 @@ import { redirect } from "next/navigation";
 import { MessengerInbox } from "@/components/bookings/messenger-inbox";
 import { ModulePage } from "@/components/modules/module-page";
 import { readActiveMetaAdsStatus } from "@/lib/dal/ad-account";
-import { listMetaCampaignOptions } from "@/lib/dal/ads";
 import { getActiveBusiness } from "@/lib/dal/businesses";
 import { listCustomers } from "@/lib/dal/customers";
 import { listVehicleOptions } from "@/lib/dal/fleet";
@@ -15,10 +14,9 @@ export default async function MessengerPage(props: PageProps<"/bookings/messenge
 
   // ?chat= opens one conversation, as the owner's board links to it.
   const chat = (await props.searchParams).chat;
-  const [conversations, meta, campaigns, vehicles, customers] = await Promise.all([
+  const [conversations, meta, vehicles, customers] = await Promise.all([
     listConversations(),
     readActiveMetaAdsStatus(),
-    listMetaCampaignOptions(),
     business.modules.includes("crm") ? listVehicleOptions() : Promise.resolve([]),
     business.modules.includes("crm") ? listCustomers() : Promise.resolve(null),
   ]);
@@ -30,7 +28,6 @@ export default async function MessengerPage(props: PageProps<"/bookings/messenge
       vehicles={vehicles}
       customers={customers}
       carsEnabled={business.modules.includes("crm")}
-      campaigns={campaigns}
       pageName={meta.pageName}
     />
   );

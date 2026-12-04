@@ -11,7 +11,7 @@ import { saleParticulars } from "@/lib/daily-sales";
 import { formatAmount, formatPeso } from "@/lib/quotations";
 import type { DailySalesDay, DateKey } from "@/types";
 
-const COLUMNS = ["Date", "DR No.", "Customer / Car / Plate", "Payment type", "Paid", "Charge", "Day total", "Month to date", "Remarks"];
+const COLUMNS = ["Date", "DR No.", "Customer / Car / Plate", "Payment type", "Cash", "A/R", "Day total", "Month to date", "Remarks"];
 
 /**
  * The shop's daily sales sheet: one line per DR, paid beside charged, and
@@ -126,8 +126,8 @@ export function DailySalesPanel({ days, from, to, today }: { days: DailySalesDay
       </div>
 
       <span style={{ fontSize: "11px", color: "var(--text-muted)", textWrap: "pretty" }}>
-        Every finished job order and sale recorded in Finance, on its day. Paid is what came in that same day, before any fee; the rest is
-        charged. What a charged customer pays later is a collection, not another sale.
+        Every finished job order and sale recorded in Finance, on its day. Cash is what came in that same day, before any fee; the rest is
+        A/R. What an A/R customer pays later is a collection, not another sale.
       </span>
     </section>
   );

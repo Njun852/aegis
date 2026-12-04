@@ -13,6 +13,9 @@ import {
   feeKindLabel,
   fieldChanges,
   findDuplicates,
+  paperFields,
+  papersLabel,
+  papersProblem,
   termsDays,
   type DuplicateCandidate,
 } from "@/lib/finance";
@@ -99,6 +102,7 @@ function toSummary(
     supplierRef: doc.supplierRef ?? null,
     receiptRef: doc.receiptRef ?? doc.voidedReceiptRef ?? null,
     reference: doc.reference,
+    poNumber: doc.poNumber ?? "",
     billDate: doc.billDate,
     dueDate: doc.dueDate,
     amountCents: doc.amountCents,
@@ -169,6 +173,7 @@ export async function listUnbilledReceipts(): Promise<UnbilledReceipt[]> {
         supplierName: supplier?.name ?? doc.supplierRef,
         terms,
         receiptNo: doc.receiptNo,
+        poNumber: doc.poNumber?.trim() ?? "",
         receivedDate: doc.receivedDate,
         totalCents: receiptTotal(doc),
         suggestedDueDate: days === null ? null : addDaysToKey(doc.receivedDate, days),
@@ -183,11 +188,14 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
   if (problem) throw new InputError(problem);
 
   let supplierRef = input.supplierRef;
+  // The PO No. as typed, else the one on the receipt it is made from.
+  let poNumber = input.poNumber?.trim() ?? "";
   if (input.receiptRef) {
     const receiptCollection = await receipts();
     const receipt = await receiptCollection.findOne({ ref: input.receiptRef });
     if (!receipt || receipt.status !== "Posted") throw new InputError("That supplier receipt is not posted, or no longer on record.");
     supplierRef = receipt.supplierRef;
+    poNumber ||= receipt.poNumber?.trim() ?? "";
   }
   if (supplierRef) {
     const supplierCollection = await suppliers();
@@ -224,6 +232,7 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
     ...(input.receiptRef ? { receiptRef: input.receiptRef } : {}),
     // Paid out of petty cash with no invoice of its own, the bill goes by its voucher.
     reference: input.reference.trim() || pcvNo || "",
+    ...(poNumber ? { poNumber } : {}),
     billDate: input.billDate,
     dueDate: input.dueDate,
     amountCents: input.amountCents,
@@ -272,6 +281,9 @@ export async function recordBillPayment(ref: string, input: BillPaymentInput, ac
     todayKey(),
   );
   if (problem) throw new InputError(problem);
+  const papersWrong = input.papers ? papersProblem(input.papers, todayKey()) : null;
+  if (papersWrong) throw new InputError(papersWrong);
+  const papers = paperFields(input.papers);
   const fee = await checkFee(input.fee, input.amountCents, "out");
   const account = await assertCanPayOut(input.accountRef, input.amountCents + (fee?.cents ?? 0), input.paidOn);
   const pcvNo = await pettyCashVoucher(account, input.pcvNo);
@@ -288,7 +300,8 @@ export async function recordBillPayment(ref: string, input: BillPaymentInput, ac
       paidOn: input.paidOn,
       billRef: ref,
       ...(pcvNo ? { pcvNo } : {}),
-      note: paymentNote(bill, input.note),
+      ...papers,
+      note: paymentNote(bill, [papersLabel(papers), input.note.trim()].filter(Boolean).join(" · ")),
       status: "recorded",
       createdBy: actor.name,
       createdAt: new Date(),
@@ -299,6 +312,8 @@ export async function recordBillPayment(ref: string, input: BillPaymentInput, ac
     "bill.paid",
     paymentRef,
     `${formatMoney(input.amountCents)} on ${ref} from ${account.name}, ${formatQuoteDay(input.paidOn)}${pcvNo ? `, ${pcvNo}` : ""}${
+      papersLabel(papers) ? `, ${papersLabel(papers)}` : ""
+    }${
       fee ? `, plus ${feeKindLabel(fee.kind).toLowerCase()} ${formatMoney(fee.cents)}` : ""
     }`,
   );
@@ -314,7 +329,7 @@ export async function recordBillPayment(ref: string, input: BillPaymentInput, ac
  */
 export async function updateBill(
   ref: string,
-  changes: Pick<BillInput, "payee" | "reference" | "billDate" | "dueDate" | "amountCents" | "category" | "responsiblePerson" | "remarks">,
+  changes: Pick<BillInput, "payee" | "reference" | "poNumber" | "billDate" | "dueDate" | "amountCents" | "category" | "responsiblePerson" | "remarks">,
   reason: string,
   actor: FinanceActor,
 ): Promise<void> {
@@ -329,6 +344,7 @@ export async function updateBill(
   const changed = fieldChanges([
     { field: "Supplier / payee", from: bill.payee, to: changes.payee.trim() },
     { field: "Invoice / reference", from: bill.reference, to: changes.reference.trim() },
+    { field: "PO No.", from: bill.poNumber, to: changes.poNumber?.trim() ?? "" },
     { field: "Invoice date", from: formatQuoteDay(bill.billDate), to: formatQuoteDay(changes.billDate) },
     { field: "Due date", from: formatQuoteDay(bill.dueDate), to: formatQuoteDay(changes.dueDate) },
     { field: "Amount", from: formatMoney(bill.amountCents), to: formatMoney(changes.amountCents) },
@@ -351,6 +367,7 @@ export async function updateBill(
       $set: {
         payee: changes.payee.trim(),
         reference: changes.reference.trim(),
+        poNumber: changes.poNumber?.trim() ?? "",
         billDate: changes.billDate,
         dueDate: changes.dueDate,
         amountCents: changes.amountCents,

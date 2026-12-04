@@ -19,8 +19,6 @@ export type Capability =
   | "financeReports"
   /** Money accounts, voiding entries and resolving count differences. */
   | "financeBooks"
-  /** Approving a discount or below-cost pricing on a quotation. */
-  | "approvePricing"
   /** The Owner Board across the businesses this person owns. */
   | "ownerBoard";
 
@@ -51,9 +49,9 @@ export const BUSINESS_ROLES: RoleDefinition[] = [
   {
     key: "owner",
     label: "Owner",
-    summary: "Every module, the Owner Board, all of Finance and pricing approval.",
+    summary: "Every module, the Owner Board and all of Finance.",
     modules: ALL_MODULES,
-    capabilities: ["financeReports", "financeBooks", "approvePricing", "ownerBoard"],
+    capabilities: ["financeReports", "financeBooks", "ownerBoard"],
   },
   {
     key: "marketing_admin",

@@ -30,6 +30,7 @@ import { findConversation } from "@/lib/dal/messenger";
 import { phoneKey, sameName } from "@/lib/crm";
 import { DEFAULT_INTERVAL_KM, DEFAULT_INTERVAL_MONTHS } from "@/lib/fleet";
 import { BOOKING_CHANNELS, DEFAULT_STAFF_CHANNEL } from "@/lib/data/bookings";
+import { HEARD_FROM, SLOT_MINUTES } from "@/lib/booking-slots";
 import { parseCents } from "@/lib/format";
 import type { BookingSource, BookingStatus } from "@/types";
 
@@ -63,13 +64,17 @@ export async function createBookingAction(
   const mobile = text("mobile");
   const service = text("service");
   const startsAt = text("startsAt");
-  const staff = text("staff");
+  const heardFrom = text("heardFrom");
 
-  if (!customer || !mobile || !service || !startsAt || !staff) {
-    return { error: "Customer, mobile number, service, date and assignee are all required." };
+  if (!customer || !mobile || !service || !startsAt) {
+    return { error: "Customer, mobile number, service and date are all required." };
   }
   if (phoneKey(mobile).length < 7) {
     return { error: "Enter the number the customer can be reached on." };
+  }
+  // Optional; when given, it must be one of the booking page's answers.
+  if (heardFrom && !HEARD_FROM.includes(heardFrom)) {
+    return { error: "Choose how the customer heard about us." };
   }
 
   const when = new Date(startsAt);
@@ -77,19 +82,10 @@ export async function createBookingAction(
     return { error: "That date and time could not be read." };
   }
 
-  const durationMinutes = Number(text("durationMinutes"));
-  if (!Number.isFinite(durationMinutes) || durationMinutes <= 0) {
-    return { error: "Duration must be a positive number of minutes." };
-  }
-
-  const valueCents = parseCents(text("valueCents"));
-  if (valueCents === null) {
-    return { error: "Value must be an amount like 240 or 240.00." };
-  }
-
   // Which campaign the booking is credited to. From a Messenger chat it is
   // read from the stored chat here on the server, never from what the browser
-  // sent, and locked. Otherwise staff may pick one by hand as a fallback.
+  // sent, and locked. A booking typed in by hand is credited to none; staff
+  // can still credit one later from the booking.
   const messengerPsid = text("messengerPsid");
   let source: BookingSource | null = null;
   if (messengerPsid) {
@@ -112,12 +108,6 @@ export async function createBookingAction(
         origin: "messenger",
       };
     }
-  }
-  const pickedCampaign = text("campaignId");
-  if (!source && pickedCampaign) {
-    const campaign = await findMetaCampaign(pickedCampaign);
-    if (!campaign) return { error: "That campaign is no longer in the synced ad account. Choose again." };
-    source = { campaignId: campaign.id, campaignName: campaign.name, adId: null, origin: "manual" };
   }
 
   // The car, as typed. A plate already on file is that car; a new plate needs
@@ -213,9 +203,12 @@ export async function createBookingAction(
     phone: mobile,
     service,
     startsAt: when.toISOString(),
-    durationMinutes,
-    staff,
-    valueCents,
+    // Like an online request: who does it, what it is worth and how long it
+    // takes are set from the booking once staff know.
+    durationMinutes: SLOT_MINUTES,
+    staff: "Unassigned",
+    valueCents: 0,
+    heardFrom,
     channel: messengerPsid ? "Messenger" : BOOKING_CHANNELS.includes(channel) ? channel : DEFAULT_STAFF_CHANNEL,
     notes,
     vehicleRef,

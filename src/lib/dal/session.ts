@@ -141,8 +141,8 @@ export async function allowedBusinessIds(
 }
 
 /**
- * Guards a power beyond opening a screen: Finance's reports and books,
- * approving pricing, the Owner Board. Decided by the role in the active
+ * Guards a power beyond opening a screen: Finance's reports and books, the
+ * Owner Board. Decided by the role in the active
  * business, read back from the database on every request like the rest of
  * the session.
  */

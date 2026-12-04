@@ -4,7 +4,17 @@
  * person may open; exports of a "use client" file reach the server only as
  * references.
  */
-export type FinanceTab = "overview" | "income" | "standing" | "reports" | "sales" | "accounts" | "receivables" | "payables" | "intake";
+export type FinanceTab =
+  | "overview"
+  | "income"
+  | "standing"
+  | "reports"
+  | "sales"
+  | "petty"
+  | "accounts"
+  | "receivables"
+  | "payables"
+  | "intake";
 
 /**
  * The owner's four (overview, the two live reports and the archive) come first and are for
@@ -17,6 +27,8 @@ export const FINANCE_TABS: { id: FinanceTab; label: string; icon: string; adminO
   { id: "reports", label: "Reports", icon: "archive", adminOnly: true },
   // The shop's daily sales sheet, read from the sales below.
   { id: "sales", label: "Daily Sales", icon: "list", adminOnly: false },
+  // The petty cash sheet, read from a cash account's money in and out.
+  { id: "petty", label: "Petty Cash", icon: "wallet", adminOnly: false },
   { id: "accounts", label: "Accounts", icon: "wallet", adminOnly: false },
   { id: "receivables", label: "Receivables", icon: "inbox", adminOnly: false },
   { id: "payables", label: "Payables", icon: "file-text", adminOnly: false },

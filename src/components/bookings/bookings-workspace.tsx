@@ -18,7 +18,7 @@ import {
 } from "@/lib/data/bookings";
 import { useToast } from "@/components/layout/toast-provider";
 import { formatCode } from "@/lib/booking-slots";
-import { dayTally, monthOfKey, monthPrefix } from "@/lib/booking-calendar";
+import { todayTally, monthOfKey, monthPrefix } from "@/lib/booking-calendar";
 import type { CalendarMonth } from "@/lib/booking-calendar";
 import { activateOnKey } from "@/lib/interaction";
 import { BookingDrawer } from "./booking-drawer";
@@ -104,6 +104,9 @@ export function BookingsWorkspace({
   const [selectedDay, setSelectedDay] = useState(todayKey);
   // The day whose "confirmed / booked" count is opened into its bookings.
   const [listedDay, setListedDay] = useState<string | null>(null);
+  // From the "today" tile the list also takes in bookings made today for
+  // another day, so it adds up to the tile; from the calendar it is the day only.
+  const [listedFromTile, setListedFromTile] = useState(false);
 
   const today = useMemo(() => new Date(todayIso), [todayIso]);
   const calendar = view === "Calendar";
@@ -138,7 +141,7 @@ export function BookingsWorkspace({
 
   // Counted over every booking, not the filtered list: "how many today" must
   // not change because a status chip is selected.
-  const todayCount = dayTally(bookings, todayKey);
+  const todayCount = todayTally(bookings, todayKey);
 
   // A booking found by its code may be outside the dates and status chosen.
   const foundOutside = visible.some(
@@ -164,14 +167,17 @@ export function BookingsWorkspace({
     onOpen?: () => void;
   }[] = [
     {
-      label: `Confirmed today · ${todayCount.booked} booked`,
-      // By the server's calendar day, so the tile and the calendar's "today"
-      // cell can never disagree.
+      // Left: confirmed appointments for today. Right: everything for today,
+      // plus bookings made today for another day. By the server's calendar day.
+      label: "Confirmed today / all today",
       value: `${todayCount.confirmed} / ${todayCount.booked}`,
       icon: "calendar",
       bg: "var(--accent-soft)",
       fg: "var(--accent-primary)",
-      onOpen: () => setListedDay(todayKey),
+      onOpen: () => {
+        setListedDay(todayKey);
+        setListedFromTile(true);
+      },
     },
     {
       label: "Awaiting confirmation",
@@ -669,12 +675,26 @@ export function BookingsWorkspace({
           dateKey={listedDay}
           today={listedDay === todayKey}
           bookings={bookings.filter((booking) => booking.dateKey === listedDay)}
+          madeThatDay={
+            listedFromTile
+              ? bookings.filter(
+                  (booking) =>
+                    booking.createdKey === listedDay &&
+                    booking.dateKey !== listedDay &&
+                    booking.status !== "Cancelled",
+                )
+              : undefined
+          }
           histories={histories}
           onOpen={(ref) => {
             setListedDay(null);
+            setListedFromTile(false);
             setOpenRef(ref);
           }}
-          onClose={() => setListedDay(null)}
+          onClose={() => {
+            setListedDay(null);
+            setListedFromTile(false);
+          }}
         />
       )}
 
@@ -700,7 +720,6 @@ export function BookingsWorkspace({
           carsEnabled={carsEnabled}
           customers={customers}
           initialDate={composing || null}
-          campaigns={campaigns}
           onClose={() => setComposing(null)}
           onCreated={(ref, note) => {
             toast({

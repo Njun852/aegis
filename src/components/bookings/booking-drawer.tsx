@@ -270,6 +270,10 @@ export function BookingDrawer({
       label: "Value",
       value: `${formatMoney(booking.valueCents)} · booked via ${booking.channel}`,
     },
+    // An online request shows its own in the request panel.
+    ...(booking.heardFrom && !booking.request
+      ? [{ icon: "megaphone", label: "Heard from", value: booking.heardFrom }]
+      : []),
     ...(booking.source || campaigns.length > 0
       ? [{ icon: "megaphone", label: "Ad source", value: (<AdSource booking={booking} campaigns={campaigns} />) as React.ReactNode }]
       : []),

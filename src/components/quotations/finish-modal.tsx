@@ -90,7 +90,7 @@ export function FinishModal({
       toast({
         tone: "success",
         title: `${jobOrder.ref} finished`,
-        description: `${formatPeso(result.amountCents)} recorded as a sale, ${result.accountName ? `paid into ${result.accountName}` : "charged and owed in Receivables"} (${result.invoiceRef}, No. ${result.number}).`,
+        description: `${formatPeso(result.amountCents)} recorded as a sale, ${result.accountName ? `paid into ${result.accountName}` : "on A/R, owed in Receivables"} (${result.invoiceRef}, No. ${result.number}).`,
         key: "job-finish",
         durationMs: 9000,
       });
@@ -160,12 +160,13 @@ export function FinishModal({
           <input style={INPUT} type="date" value={saleDate} max={today} onChange={(event) => setSaleDate(event.target.value)} />
         </Field>
       </div>
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Paid or charged">
+      {/* Cash lands in Daily Sales' Cash column, A/R in its A/R column. */}
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Cash or A/R">
         <Button variant={charged ? "secondary" : "primary"} onClick={() => setCharged(false)}>
-          Paid
+          Cash
         </Button>
         <Button variant={charged ? "primary" : "secondary"} onClick={() => setCharged(true)}>
-          Charge, not paid yet
+          A/R
         </Button>
       </div>
       {charged ? (

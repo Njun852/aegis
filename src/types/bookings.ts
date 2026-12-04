@@ -107,10 +107,14 @@ export interface Booking {
   request: BookingRequest | null;
   /** The campaign it is credited to. Null when not from an ad. */
   source: BookingSource | null;
+  /** "Facebook", "Friend or family"…: how the customer heard of the shop. Empty when not asked. */
+  heardFrom: string;
   /** The Messenger chat this request was made from, by its page-scoped customer id. */
   messengerPsid: string | null;
   /** ISO 8601, when the booking was made: the date Cost per Booking counts it on. */
   createdAt: string;
+  /** "2026-08-20", the calendar day the booking was made, keyed like `dateKey`. */
+  createdKey: string;
 }
 
 /** What the New Booking form submits. `ref` and status are server-assigned. */
@@ -129,6 +133,7 @@ export interface BookingInput {
   vehicleRef?: string | null;
   customerRef?: string | null;
   source?: BookingSource | null;
+  heardFrom?: string;
   messengerPsid?: string | null;
 }
 
@@ -167,6 +172,8 @@ export interface BookingDocument {
   };
   /** Absent on bookings not credited to a campaign. */
   source?: BookingSource | null;
+  /** How a staff-made booking's customer heard of the shop. Online requests keep theirs in `request`. */
+  heardFrom?: string;
   /** Absent unless the booking was made from a Messenger chat. */
   messengerPsid?: string | null;
   createdAt: Date;

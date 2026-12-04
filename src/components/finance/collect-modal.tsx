@@ -9,6 +9,7 @@ import { Button } from "@/components/ui";
 import { formatMoney } from "@/lib/format";
 import { amountInput, parseAmount } from "@/lib/quotations";
 import { useFee } from "./fee-fields";
+import { usePapers } from "./payment-papers-field";
 import { usePaymentType } from "./payment-type-field";
 import type { FeeRule, InvoiceSummary, MoneyAccountSummary } from "@/types";
 
@@ -42,6 +43,7 @@ export function CollectModal({
   const [pending, startTransition] = useTransition();
   const fee = useFee(feeRules, parseAmount(amount) || 0, "in");
   const payType = usePaymentType(accounts.find((account) => account.ref === accountRef));
+  const paper = usePapers(today, "in");
 
   const save = () => {
     const amountCents = parseAmount(amount);
@@ -57,13 +59,13 @@ export function CollectModal({
       setError(payType.problem);
       return;
     }
-    if (fee.problem) {
-      setError(fee.problem);
+    if (fee.problem ?? paper.problem) {
+      setError(fee.problem ?? paper.problem);
       return;
     }
     setError(null);
     startTransition(async () => {
-      const result = await collectInvoiceAction(invoice.ref, { accountRef, amountCents, fee: fee.fee, paidOn, paymentType: payType.paymentType, note });
+      const result = await collectInvoiceAction(invoice.ref, { accountRef, amountCents, fee: fee.fee, paidOn, paymentType: payType.paymentType, note, papers: paper.papers });
       if (!result.ok) {
         setError(result.error);
         toast({ tone: "error", title: "Collection not recorded", description: result.error, key: "finance-collect" });
@@ -123,10 +125,11 @@ export function CollectModal({
         <Field label="Collected on" required>
           <input style={INPUT} type="date" value={paidOn} min={invoice.invoiceDate} max={today} onChange={(event) => setPaidOn(event.target.value)} />
         </Field>
-        <Field label="Note" hint="Official receipt number, cheque number, GCash reference.">
+        <Field label="Note" hint="GCash or transfer reference, who paid.">
           <input style={INPUT} value={note} maxLength={200} onChange={(event) => setNote(event.target.value)} />
         </Field>
       </div>
+      {paper.fields}
       {payType.field}
       {fee.fields}
     </Modal>

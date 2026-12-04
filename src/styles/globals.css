@@ -212,6 +212,16 @@ body {
   animation: aegis-scan-sweep 1.3s ease-in-out infinite;
 }
 
+/* "Or drag the file here": only where there is a mouse to drag with, not on phones. */
+.aegis-drop-hint {
+  display: none;
+}
+@media (pointer: fine) {
+  .aegis-drop-hint {
+    display: inline;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .aegis-spin,
   .aegis-fade-up,

@@ -27,6 +27,7 @@ import type {
   MonthKey,
   PaymentDocument,
   PaymentFeeInput,
+  PaymentPapers,
   RowChange,
   SourceRow,
   StandingAttention,
@@ -858,6 +859,63 @@ export function billPaymentProblem(
   return null;
 }
 
+// ---- Cheque and official receipt ------------------------------------------------
+
+export const NO_PAPERS: PaymentPapers = { checkNo: "", checkDate: "", orNo: "", orDate: "" };
+
+type PaperFields = Pick<PaymentDocument, "checkNo" | "checkDate" | "orNo" | "orDate">;
+
+/**
+ * Why a payment's cheque and OR details cannot be saved, or null when they
+ * can. A cheque may be post-dated; an official receipt is issued on or
+ * before today.
+ */
+export function papersProblem(papers: PaymentPapers, today: DateKey): string | null {
+  if (papers.checkDate && !DAY.test(papers.checkDate)) return "Choose the cheque's date.";
+  if (papers.orDate && !DAY.test(papers.orDate)) return "Choose the official receipt's date.";
+  if (papers.orDate && papers.orDate > today) return "An official receipt cannot be dated in the future.";
+  if (papers.checkDate && !papers.checkNo.trim()) return "Enter the cheque number for that cheque date.";
+  if (papers.orDate && !papers.orNo.trim()) return "Enter the official receipt number for that OR date.";
+  return null;
+}
+
+/** What a payment document stores for its papers: only the ones given. */
+export function paperFields(papers: PaymentPapers | undefined): PaperFields {
+  if (!papers) return {};
+  const checkNo = papers.checkNo.trim();
+  const orNo = papers.orNo.trim();
+  return {
+    ...(checkNo ? { checkNo } : {}),
+    ...(papers.checkDate ? { checkDate: papers.checkDate } : {}),
+    ...(orNo ? { orNo } : {}),
+    ...(papers.orDate ? { orDate: papers.orDate } : {}),
+  };
+}
+
+/** "Cheque 536555 · OR 548", for notes and history; "" when there are none. */
+export function papersLabel(papers: Pick<PaymentDocument, "checkNo" | "orNo">): string {
+  return [papers.checkNo && `Cheque ${papers.checkNo}`, papers.orNo && `OR ${papers.orNo}`].filter(Boolean).join(" · ");
+}
+
+/**
+ * The OR and cheque columns of an AP or AR sheet row, read from a record's
+ * recorded payments: every distinct number, and the latest date.
+ */
+export function paperColumns(
+  payments: (PaperFields & Pick<PaymentDocument, "status">)[],
+): { checkNo: string; checkDate: DateKey | null; orNo: string; orDate: DateKey | null } {
+  const live = payments.filter((payment) => payment.status === "recorded");
+  const distinct = (values: (string | undefined)[]) => [...new Set(values.filter((value): value is string => Boolean(value)))].join(", ");
+  const latest = (values: (string | undefined)[]) =>
+    values.filter((value): value is string => Boolean(value)).sort().at(-1) ?? null;
+  return {
+    checkNo: distinct(live.map((payment) => payment.checkNo)),
+    checkDate: latest(live.map((payment) => payment.checkDate)),
+    orNo: distinct(live.map((payment) => payment.orNo)),
+    orDate: latest(live.map((payment) => payment.orDate)),
+  };
+}
+
 // ---- Invoices -----------------------------------------------------------------
 
 /**
@@ -881,7 +939,7 @@ export function nextInvoiceNumber(numbers: string[]): string {
 
 /** Why an invoice cannot be saved as typed, or null when it can. */
 export function invoiceInputProblem(
-  input: Pick<InvoiceInput, "customerName" | "number" | "invoiceDate" | "dueDate" | "amountCents" | "nextFollowUpDate">,
+  input: Pick<InvoiceInput, "customerName" | "number" | "invoiceDate" | "dueDate" | "amountCents" | "nextFollowUpDate" | "soaDate">,
   today: DateKey,
 ): string | null {
   if (!input.customerName.trim()) return "Name the customer or company.";
@@ -892,6 +950,8 @@ export function invoiceInputProblem(
   if (!DAY.test(input.dueDate)) return "Choose the due date.";
   if (input.dueDate < input.invoiceDate) return "The due date cannot be before the invoice date.";
   if (input.nextFollowUpDate && !DAY.test(input.nextFollowUpDate)) return "Choose a valid follow-up date, or leave it empty.";
+  if (input.soaDate && !DAY.test(input.soaDate)) return "Choose a valid SOA date, or leave it empty.";
+  if (input.soaDate && input.soaDate > today) return "The SOA date cannot be in the future.";
   return null;
 }
 

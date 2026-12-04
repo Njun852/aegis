@@ -34,6 +34,8 @@ function describe(line: FinanceEventLine): { title: string; icon: string; tone: 
       return { title: "Collection voided", icon: "x", tone: "negative", money: true };
     case "attachment.added":
       return { title: "Document attached", icon: "paperclip", tone: "info", money: false };
+    case "payment.papers":
+      return { title: "Cheque / OR updated", icon: "pen-line", tone: "info", money: false };
     case "invoice.followup":
       return { title: "Follow-up updated", icon: "phone", tone: "info", money: false };
     case "intake.posted":

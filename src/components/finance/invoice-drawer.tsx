@@ -12,6 +12,7 @@ import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
 import { StateBadge } from "./bill-badges";
 import { PaymentFeeLine } from "./payment-fee-line";
+import { PaymentPapersLine } from "./payment-papers-field";
 import { AuditLines, RecordTrailPanel } from "./record-trail";
 import { useVoid } from "./use-void";
 import type { ArFollowUp, InvoiceSummary, RecordTrail } from "@/types";
@@ -38,8 +39,12 @@ export function InvoiceDrawer({ invoice, trail, isAdmin, today, canCollect, onCo
 
   const details = [
     { label: "Invoice no.", value: invoice.number },
+    ...(invoice.drNumber ? [{ label: "DR no.", value: invoice.drNumber }] : []),
+    ...(invoice.poNumber ? [{ label: "Customer PO", value: invoice.poNumber }] : []),
+    ...(invoice.unit ? [{ label: "Asset / unit", value: invoice.unit }] : []),
     { label: "Invoice date", value: formatQuoteDay(invoice.invoiceDate) },
     { label: "Due date", value: `${formatQuoteDay(invoice.dueDate)}${open ? ` · ${dueLabel(invoice.dueDate, today)}` : ""}` },
+    ...(invoice.soaDate ? [{ label: "SOA sent", value: formatQuoteDay(invoice.soaDate) }] : []),
     ...(open ? [{ label: "Outstanding for", value: `${invoice.daysOutstanding} ${invoice.daysOutstanding === 1 ? "day" : "days"}${bucket ? ` (${bucket})` : ""}` }] : []),
     ...(invoice.state === "Void" ? [{ label: "Voided", value: invoice.voidReason }] : []),
   ];
@@ -166,6 +171,9 @@ export function InvoiceDrawer({ invoice, trail, isAdmin, today, canCollect, onCo
                           Void
                         </Button>
                       )}
+                    </div>
+                    <div style={{ paddingLeft: 96 }}>
+                      <PaymentPapersLine payment={payment} side="in" today={today} />
                     </div>
                     {collectionVoid.target === payment.ref && collectionVoid.form}
                   </div>

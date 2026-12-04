@@ -63,6 +63,10 @@ export function InvoiceModal({
   const toast = useToast();
   const [customerName, setCustomerName] = useState(invoice?.customerName ?? job?.customerName ?? company?.name ?? "");
   const [number, setNumber] = useState(invoice?.number ?? suggestedNumber);
+  const [drNumber, setDrNumber] = useState(invoice?.drNumber ?? job?.drNumber ?? "");
+  const [poNumber, setPoNumber] = useState(invoice?.poNumber ?? job?.poNumber ?? "");
+  const [unit, setUnit] = useState(invoice?.unit ?? job?.unit ?? "");
+  const [soaDate, setSoaDate] = useState(invoice?.soaDate ?? "");
   const [invoiceDate, setInvoiceDate] = useState(invoice?.invoiceDate ?? today);
   const [dueDate, setDueDate] = useState(invoice?.dueDate ?? "");
   const [amount, setAmount] = useState(invoice ? amountInput(invoice.amountCents) : job ? amountInput(job.approvedTotalCents) : "");
@@ -121,6 +125,10 @@ export function InvoiceModal({
       responsiblePerson: person,
       remarks,
       nextFollowUpDate: followUpOn || null,
+      drNumber,
+      poNumber,
+      unit,
+      soaDate: soaDate || null,
       collectedInto: !invoice && collectedNow ? { accountRef: collectInto, paidOn: collectedOn, fee: fee.fee, paymentType: payType.paymentType } : null,
       confirmedDuplicates,
     };
@@ -228,6 +236,18 @@ export function InvoiceModal({
               setCollectedOn(event.target.value);
             }}
           />
+        </Field>
+        <Field label="DR no." hint="The delivery receipts behind it.">
+          <input style={INPUT} value={drNumber} maxLength={80} placeholder="5546, 5547" onChange={(event) => setDrNumber(event.target.value)} />
+        </Field>
+        <Field label="Customer PO no.">
+          <input style={INPUT} value={poNumber} maxLength={40} onChange={(event) => setPoNumber(event.target.value)} />
+        </Field>
+        <Field label="Asset / unit" hint="Make and model / plate.">
+          <input style={INPUT} value={unit} maxLength={120} placeholder="TOYOTA HILUX / LHB-907" onChange={(event) => setUnit(event.target.value)} />
+        </Field>
+        <Field label="SOA date" hint="When the statement of account went to the customer.">
+          <input style={INPUT} type="date" value={soaDate} max={today} onChange={(event) => setSoaDate(event.target.value)} />
         </Field>
         <Field label="Due date" required className="wide:col-span-2">
           <div className="flex flex-wrap items-center gap-2">

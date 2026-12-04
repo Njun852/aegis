@@ -5,7 +5,7 @@ import { sendQuotationAction } from "@/app/actions/quotations";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button, Icon } from "@/components/ui";
 import { Field, INPUT, Modal, Notice } from "@/components/forms/form-kit";
-import { pricingCleared } from "@/lib/quotations";
+import { quoteLabel } from "@/lib/quotations";
 import type { Quotation } from "@/types";
 import type { QuoteFlow } from "./quote-workflow";
 
@@ -16,8 +16,6 @@ function pdfUrl(ref: string, version: string, download = false, internal = false
   if (internal) params.set("internal", "1");
   return `/api/quotations/${encodeURIComponent(ref)}/pdf?${params}`;
 }
-
-const NOT_APPROVED = "An administrator must approve the discount or below-cost pricing first.";
 
 /**
  * The PDF as the customer would get it, with Print and Download beside it,
@@ -43,11 +41,9 @@ export function PreviewModal({
   const [printed, setPrinted] = useState(false);
   const [internal, setInternal] = useState(false);
   const unpriced = quotation.totals.unpricedCount;
-  // Special pricing waits for an administrator before any copy leaves the
-  // shop. The internal copy never leaves it, so it is never blocked.
-  const blocked = internal || pricingCleared(quotation) ? null : NOT_APPROVED;
   const url = pdfUrl(quotation.ref, quotation.updatedAt, false, internal);
-  const copyName = internal ? `${quotation.ref} internal copy` : quotation.ref;
+  const name = quoteLabel(quotation);
+  const copyName = internal ? `${name} internal copy` : name;
 
   const print = () => {
     const view = frame.current?.contentWindow;
@@ -70,32 +66,30 @@ export function PreviewModal({
     toast({
       tone: "info",
       title: internal ? "Downloading internal PDF" : "Downloading PDF",
-      description: internal ? `${quotation.ref}-INTERNAL.pdf · includes costs` : `${quotation.ref}.pdf`,
+      description: internal ? `${name}-INTERNAL.pdf · includes costs` : `${name}.pdf`,
       key: "quote-pdf",
     });
   };
 
   return (
     <Modal
-      title={internal ? `${quotation.ref} internal copy` : `${quotation.ref} preview`}
+      title={internal ? `${name} internal copy` : `${name} preview`}
       icon="file-text"
       width={880}
       onClose={onClose}
       footer={
         <>
-          {blocked && <span style={{ marginRight: "auto", fontSize: "12px", color: "var(--status-warning)" }}>{blocked}</span>}
           <Button variant="ghost" onClick={onClose}>
             Close
           </Button>
-          <Button variant="secondary" icon="arrow-down" disabled={blocked !== null} title={blocked ?? "Download the PDF"} onClick={download}>
+          <Button variant="secondary" icon="arrow-down" title="Download the PDF" onClick={download}>
             Download
           </Button>
           <Button
             variant={onGive && printed ? "secondary" : "primary"}
             icon="file-text"
-            disabled={blocked !== null}
-            title={blocked ?? "Print the quotation"}
-            autoFocus={blocked === null}
+            title="Print the quotation"
+            autoFocus
             onClick={print}
           >
             Print
@@ -145,7 +139,7 @@ export function PreviewModal({
       </div>
       {internal && (
         <Notice tone="warning">
-          For staff only: adds each line&apos;s cost, the total cost and the profit. Emailing always sends the customer copy.
+          For staff only: adds each line&apos;s cost and markup, the total cost, the profit and the overall markup. Emailing always sends the customer copy.
         </Notice>
       )}
       {unpriced > 0 && (
@@ -156,7 +150,7 @@ export function PreviewModal({
       )}
       <iframe
         ref={frame}
-        title={`${quotation.ref} PDF`}
+        title={`${quoteLabel(quotation)} PDF`}
         src={url}
         style={{
           width: "100%",
@@ -208,7 +202,7 @@ export interface QuoteActions {
 /**
  * What the quotation's buttons do, shared by the header and the Totals
  * panel. The main button is always the next thing to do and changes in
- * place: Save, then Approve pricing, Preview & give, Make job order. After saving, the next stage is under the same cursor. Ctrl+S saves
+ * place: Save, then Preview & give, Make job order. After saving, the next stage is under the same cursor. Ctrl+S saves
  * and Ctrl+Enter takes the next step from anywhere on the page.
  */
 export function useQuoteActions({
@@ -244,9 +238,7 @@ export function useQuoteActions({
         ? `${quotation.ref} is already job order ${quotation.jobOrderRef}.`
         : quotation.totals.unpricedCount > 0 || (dirty && unpricedCount > 0)
           ? `${unpricedCount} ${unpricedCount === 1 ? "line has" : "lines have"} no price yet.`
-          : pricingCleared(quotation)
-            ? null
-            : NOT_APPROVED;
+          : null;
 
   const hint =
     primary?.blocked && !needsSave
@@ -296,7 +288,7 @@ export function useQuoteActions({
           onClose={() => setComposing(false)}
           onSent={(to) => {
             setComposing(false);
-            toast({ tone: "success", title: `${quotation.ref} sent`, description: `Emailed to ${to} with the PDF attached.` });
+            toast({ tone: "success", title: `${quoteLabel(quotation)} sent`, description: `Emailed to ${to} with the PDF attached.` });
           }}
         />
       ) : null,
@@ -415,7 +407,7 @@ function ComposeModal({
 
   return (
     <Modal
-      title={`Email ${quotation.ref}`}
+      title={`Email ${quoteLabel(quotation)}`}
       icon="send"
       onClose={sending ? () => undefined : onClose}
       footer={

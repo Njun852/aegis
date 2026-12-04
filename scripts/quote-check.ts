@@ -57,14 +57,11 @@ import {
   parseManilaDateTime,
   parseQty,
   priceFromCost,
-  pricingCleared,
   quoteSettingsOf,
   quoteTotals,
   signatureBoxes,
   signerFor,
   signerKey,
-  specialPricingKey,
-  specialPricingReason,
 } from "@/lib/quotations";
 import type { JobOrderLine, QuoteCostSource, QuoteLine, QuotePriceItem, QuoteSection } from "@/types";
 
@@ -138,23 +135,9 @@ assert.equal(discounted.marginPercent, 25.7, "a 6,000 discount comes off both: 1
 assert.equal(quoteTotals([line("labor", "Diagnosis", 1, 1500)], 0).marginPercent, null, "no cost on any line, no margin");
 assert.equal(quoteTotals([line("parts", "Gasket", 1, 800, 1000)], 0).marginPercent, -25, "selling below cost reads negative");
 
-assert.equal(specialPricingKey(sample, 0), "", "ordinary pricing needs no approval");
-assert.ok(pricingCleared({ lines: sample, discountCents: 0, pricingApproval: null }));
-const discountKey = specialPricingKey(sample, 600_000);
-assert.ok(discountKey, "a discount needs approval");
-assert.ok(!pricingCleared({ lines: sample, discountCents: 600_000, pricingApproval: null }), "and is blocked without one");
-assert.ok(pricingCleared({ lines: sample, discountCents: 600_000, pricingApproval: { key: discountKey } }), "approved, it may go out");
-assert.ok(
-  !pricingCleared({ lines: sample, discountCents: 700_000, pricingApproval: { key: discountKey } }),
-  "a bigger discount after approval needs approving again",
-);
+assert.equal(belowCostLines(sample).length, 0, "ordinary pricing has no line below cost");
 const belowCost = [...sample, line("parts", "Gasket kit", 1, 800, 1000)];
-assert.equal(belowCostLines(belowCost).length, 1, "a line priced under its cost is special pricing");
-const belowKey = specialPricingKey(belowCost, 0);
-assert.ok(belowKey && belowKey !== discountKey);
-const withExtraLine = [...belowCost, line("labor", "Road test", 1, 500)];
-assert.equal(specialPricingKey(withExtraLine, 0), belowKey, "adding an ordinary line keeps the approval");
-assert.ok(specialPricingReason(belowCost, 600_000)?.includes("1 line priced below cost"));
+assert.equal(belowCostLines(belowCost).length, 1, "a line priced under its cost is found, for the warning on saving");
 
 assert.equal(addDays("2026-10-15", 30), "2026-11-14");
 assert.equal(addDays("2026-12-20", 30), "2027-01-19", "across the year end");

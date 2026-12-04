@@ -13,6 +13,11 @@ export interface DayBookingsModalProps {
   today: boolean;
   /** Every booking on the day, whatever the filters, so the list adds up to the count clicked. */
   bookings: Booking[];
+  /**
+   * Bookings made on this day for another day, not cancelled. Given only from
+   * the "today" tile, whose right-hand number counts them too.
+   */
+  madeThatDay?: Booking[];
   histories: Record<string, BookingHistory>;
   onOpen: (ref: string) => void;
   onClose: () => void;
@@ -23,9 +28,18 @@ export interface DayBookingsModalProps {
  * in that count, so they are listed apart. Each opens its drawer in place of
  * this list, or unfolds its history here.
  */
-export function DayBookingsModal({ dateKey, today, bookings, histories, onOpen, onClose }: DayBookingsModalProps) {
+export function DayBookingsModal({
+  dateKey,
+  today,
+  bookings,
+  madeThatDay,
+  histories,
+  onOpen,
+  onClose,
+}: DayBookingsModalProps) {
   const [historyRef, setHistoryRef] = useState<string | null>(null);
   const tally = dayTally(bookings, dateKey);
+  const madeForLater = [...(madeThatDay ?? [])].sort((a, b) => a.startsAt.localeCompare(b.startsAt));
   const inOrder = [...bookings].sort((a, b) => a.startsAt.localeCompare(b.startsAt));
   const booked = inOrder.filter((booking) => booking.status !== "Cancelled");
   const cancelled = inOrder.filter((booking) => booking.status === "Cancelled");
@@ -49,6 +63,7 @@ export function DayBookingsModal({ dateKey, today, bookings, histories, onOpen, 
             <span className="flex min-w-0 flex-col" style={{ gap: 1 }}>
               <span style={{ fontSize: "13px", fontWeight: 600, overflowWrap: "anywhere" }}>{booking.customer}</span>
               <span style={{ fontSize: "11.5px", color: "var(--text-secondary)", overflowWrap: "anywhere" }}>
+                {booking.dateKey !== dateKey ? `${booking.day} · ` : ""}
                 {booking.time} · {booking.service} · {booking.staff}
               </span>
               <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" }}>
@@ -112,16 +127,22 @@ export function DayBookingsModal({ dateKey, today, bookings, histories, onOpen, 
           </span>
           <span className="flex min-w-0 flex-1 flex-col">
             <span style={{ fontFamily: "var(--font-display)", fontSize: "15px", fontWeight: 700, letterSpacing: "-.01em" }}>
-              {today ? "Booked today" : "Booked"} · {tally.booked}
+              {today ? "Booked today" : "Booked"} · {tally.booked + madeForLater.length}
             </span>
             <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
               {longDayLabel(dateKey)} · {tally.confirmed} confirmed, {tally.booked - tally.confirmed} not confirmed yet
+              {madeThatDay ? ` · ${madeForLater.length} made ${today ? "today" : "this day"} for another day` : ""}
             </span>
           </span>
           <IconButton icon="x" size={32} label="Close" onClick={onClose} />
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto" style={{ padding: "16px 18px" }}>
+          {madeThatDay && (
+            <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+              Appointments {today ? "today" : "this day"}
+            </span>
+          )}
           {booked.length === 0 && (
             <p style={{ margin: 0, fontSize: "12.5px", color: "var(--text-muted)" }}>Nothing booked on this day.</p>
           )}
@@ -129,6 +150,16 @@ export function DayBookingsModal({ dateKey, today, bookings, histories, onOpen, 
             <ul className="flex flex-col gap-2" style={{ listStyle: "none", margin: 0, padding: 0 }}>
               {booked.map(row)}
             </ul>
+          )}
+          {madeForLater.length > 0 && (
+            <>
+              <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                Booked {today ? "today" : "this day"} for another day
+              </span>
+              <ul className="flex flex-col gap-2" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                {madeForLater.map(row)}
+              </ul>
+            </>
           )}
           {cancelled.length > 0 && (
             <>

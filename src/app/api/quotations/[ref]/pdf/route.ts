@@ -1,7 +1,7 @@
 import { getActiveBusiness } from "@/lib/dal/businesses";
 import { findQuotation, findQuotationRevision, readQuotationSettings } from "@/lib/dal/quotations";
 import { quotePdfFilename, renderQuotePdf } from "@/lib/quote-pdf";
-import { pricingCleared } from "@/lib/quotations";
+import { quoteLabel } from "@/lib/quotations";
 
 /**
  * The quotation PDF, for the preview pane (`inline`) and the Download button
@@ -15,10 +15,8 @@ import { pricingCleared } from "@/lib/quotations";
  * the profit, marked as not for the customer. Anyone who can open the
  * quotation can open it, since the editor already shows them those costs.
  *
- * A quotation with special pricing nobody approved can be previewed while
- * it is being drafted, but not downloaded, since a download is usually on its
- * way to a customer. Unpriced lines print blank, so a draft can be printed
- * and handed over or priced by hand.
+ * Unpriced lines print blank, so a draft can be printed and handed over or
+ * priced by hand.
  */
 export async function GET(request: Request, ctx: RouteContext<"/api/quotations/[ref]/pdf">) {
   const business = await getActiveBusiness();
@@ -37,16 +35,12 @@ export async function GET(request: Request, ctx: RouteContext<"/api/quotations/[
   if (!quotation) return new Response("That quotation is not on file.", { status: 404 });
 
   const download = params.get("download") === "1";
-  // The staff copy with costs. It never goes to the customer, so unapproved
-  // pricing does not stop it: checking a price against its cost is what it is for.
+  // The staff copy with costs. It never goes to the customer.
   const internal = params.get("internal") === "1";
-  if (download && !internal && !pricingCleared(quotation)) {
-    return new Response("An administrator must approve the discount or below-cost pricing first.", { status: 409 });
-  }
 
   const settings = await readQuotationSettings();
   const pdf = await renderQuotePdf({ quotation, settings, businessName: business.name, internal });
-  const filename = quotePdfFilename(business.name, quotation.ref, quotation.revision, internal);
+  const filename = quotePdfFilename(business.name, quoteLabel(quotation), quotation.revision, internal);
 
   return new Response(new Uint8Array(pdf), {
     headers: {

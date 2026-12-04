@@ -6,7 +6,7 @@
  */
 
 /** The groups of events an owner can choose to be texted about. */
-export type OwnerAlertGroup = "quotes" | "approvals" | "bookings" | "jobs";
+export type OwnerAlertGroup = "quotes" | "bookings" | "jobs";
 
 export interface OwnerAlertRecipient {
   name: string;

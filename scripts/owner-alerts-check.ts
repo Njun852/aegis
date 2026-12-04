@@ -21,7 +21,6 @@ import { MongoClient } from "mongodb";
 import { OWNER_ALERT_INDEXES } from "@/lib/data/owner-alerts";
 import {
   MAX_ALERT_CHARS,
-  approvalNeededText,
   bookingText,
   fitSms,
   jobText,
@@ -37,7 +36,6 @@ const samples = [
   quoteSentText("AUTOBLITZ", "QT-1004", "Juan Dela Cruz", 7_560_000),
   quoteAnsweredText("AUTOBLITZ", "QT-1004", "Partially Approved", "Juan Dela Cruz", 900_000),
   quoteAnsweredText("AUTOBLITZ", "QT-1004", "Declined", "", 0),
-  approvalNeededText("AUTOBLITZ", "QT-1004", "It has a discount of ₱ 6,000.00 and 1 line priced below cost.", "Rosa Marin"),
   bookingText("AUTOBLITZ", "BK-8251", "Maria Santos", "Oct 16 · 09:00", "the booking page"),
   jobText("AUTOBLITZ", "JO-1001", "Completed", "Juan Dela Cruz"),
 ];
@@ -49,8 +47,8 @@ for (const body of samples) {
 assert.equal(samples[0], "AUTOBLITZ: QT-1004 sent to Juan Dela Cruz, PHP 75,600.00.");
 assert.ok(samples[1].includes("partly approved") && samples[1].includes("PHP 9,000.00"));
 assert.equal(samples[2], "AUTOBLITZ: The customer declined QT-1004.");
-assert.ok(samples[3].includes("PHP 6,000.00"), "the peso sign becomes PHP");
-assert.ok(samples[4].includes("Oct 16 - 09:00"), "the middle dot becomes a dash");
+assert.ok(fitSms("AUTOBLITZ: a discount of ₱ 6,000.00.").includes("PHP 6,000.00"), "the peso sign becomes PHP");
+assert.ok(samples[3].includes("Oct 16 - 09:00"), "the middle dot becomes a dash");
 
 const long = fitSms(`AUTOBLITZ: ${"very long customer name ".repeat(12)}`);
 assert.ok(countSegments(long).characters <= MAX_ALERT_CHARS && long.endsWith("..."), "long text is cut, not split");

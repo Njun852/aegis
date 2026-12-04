@@ -4,12 +4,15 @@ import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import type { CSSProperties } from "react";
 import { removeQuoteSignerAction, saveQuoteSignerAction } from "@/app/actions/quotations";
+import { DropOverlay, useFileDrop } from "@/components/forms/file-drop";
 import { Field, INPUT, Notice } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button } from "@/components/ui";
 import { signatureImage } from "@/lib/image-resize";
 import { MAX_SIGNATURE_CHARS, MAX_SIGNERS } from "@/lib/quotations";
 import type { QuoteSigner } from "@/types";
+
+const SIGNATURE_TYPES = "image/png,image/jpeg,image/webp";
 
 /**
  * The people whose signature prints on the PDF. Each is saved the moment it is
@@ -59,6 +62,18 @@ export function SignaturesPanel({ signers }: { signers: QuoteSigner[] }) {
       if (file.current) file.current.value = "";
     }
   };
+
+  // A signature dragged in goes to the one being edited, or starts a new one.
+  const canTake = target !== null || signers.length < MAX_SIGNERS;
+  const drop = useFileDrop({
+    accept: SIGNATURE_TYPES,
+    disabled: pending || !canTake,
+    disabledReason: canTake ? undefined : `Up to ${MAX_SIGNERS} signatures. Replace or remove one first.`,
+    onFiles: ([picked]) => {
+      if (target === null) startAdd();
+      void pick(picked);
+    },
+  });
 
   const save = () => {
     if (!name.trim()) {
@@ -111,9 +126,13 @@ export function SignaturesPanel({ signers }: { signers: QuoteSigner[] }) {
       label="Signatures"
       hint="Printed beside the name in its signature box. The name must match how the quotation writes it. Saved as soon as you add or remove one."
     >
-      <div className="flex flex-col gap-2">
+      <div {...drop.dropProps} className="relative flex flex-col gap-2">
+        {drop.over && <DropOverlay label={target === null ? "Drop to add a signature" : "Drop to use this signature"} radius="var(--radius-md)" />}
         {signers.length === 0 && target === null && (
-          <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>No signatures yet. Every box is signed by hand.</span>
+          <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+            No signatures yet. Every box is signed by hand.
+            <span className="aegis-drop-hint"> Drag a signature image here to add one.</span>
+          </span>
         )}
         {signers.map((signer) =>
           target === signer.id ? null : (
@@ -147,11 +166,13 @@ export function SignaturesPanel({ signers }: { signers: QuoteSigner[] }) {
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={image} alt="Signature to save" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} />
                 ) : (
-                  <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>No signature yet</span>
+                  <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                    No signature yet<span className="aegis-drop-hint"> · drag one here</span>
+                  </span>
                 )}
               </span>
             </div>
-            <input ref={file} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(event) => void pick(event.target.files?.[0])} />
+            <input ref={file} type="file" accept={SIGNATURE_TYPES} hidden onChange={(event) => void pick(event.target.files?.[0])} />
             <span style={{ fontSize: "11px", color: "var(--text-muted)", textWrap: "pretty" }}>
               A photo of the signature in dark ink on plain white paper works best. The paper is removed and only the ink is kept.
             </span>

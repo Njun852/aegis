@@ -10,7 +10,6 @@ import type { OwnerAlertConfig, OwnerAlertGroup } from "@/types";
 
 export const OWNER_ALERT_GROUPS: { key: OwnerAlertGroup; label: string; detail: string }[] = [
   { key: "quotes", label: "Quotation updates", detail: "Sent to a customer, approved, partly approved or declined." },
-  { key: "approvals", label: "Approval needed", detail: "A discount or below-cost price waits for an administrator." },
   { key: "bookings", label: "New bookings", detail: "A request from the online booking page or a Messenger chat." },
   { key: "jobs", label: "Job orders", detail: "A job order completed or cancelled." },
 ];
@@ -24,7 +23,7 @@ export const MAX_ALERT_CHARS = 160;
 export const DEFAULT_OWNER_ALERTS: OwnerAlertConfig = {
   enabled: false,
   recipients: [],
-  groups: ["quotes", "approvals", "bookings", "jobs"],
+  groups: ["quotes", "bookings", "jobs"],
   dailyLimit: DEFAULT_DAILY_LIMIT,
 };
 
@@ -80,10 +79,6 @@ export function quoteAnsweredText(
   if (outcome === "Declined") return fitSms(`${business}: ${who} declined ${ref}.`);
   const verb = outcome === "Approved" ? "approved" : "partly approved";
   return fitSms(`${business}: ${who} ${verb} ${ref}, ${peso(approvedCents)}. Make the job order in AEGIS.`);
-}
-
-export function approvalNeededText(business: string, ref: string, reason: string, by: string): string {
-  return fitSms(`${business}: ${ref} by ${by} needs your approval before sending. ${reason}`);
 }
 
 export function bookingText(business: string, ref: string, customer: string, when: string, from: string): string {

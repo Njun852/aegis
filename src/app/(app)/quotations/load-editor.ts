@@ -1,4 +1,3 @@
-import { can } from "@/lib/business-roles";
 import "server-only";
 
 import { listBookings } from "@/lib/dal/bookings";
@@ -7,7 +6,6 @@ import { listVehicleOptions } from "@/lib/dal/fleet";
 import { listCostSources } from "@/lib/dal/quote-costing";
 import { isMailboxConfigured } from "@/lib/dal/mailbox";
 import { listPriceItems, readQuotationSettings } from "@/lib/dal/quotations";
-import { verifySession } from "@/lib/dal/session";
 import { addDays, manilaDateKey } from "@/lib/quotations";
 import type { Booking, Business, QuoteBookingOption } from "@/types";
 
@@ -42,7 +40,7 @@ export async function loadEditorData(business: Business) {
   const crmEnabled = business.modules.includes("crm");
   const carsEnabled = business.modules.includes("crm");
   const bookingsEnabled = business.modules.includes("bookings");
-  const [settings, priceItems, customers, vehicles, bookings, mailConnected, costSources, session] = await Promise.all([
+  const [settings, priceItems, customers, vehicles, bookings, mailConnected, costSources] = await Promise.all([
     readQuotationSettings(),
     listPriceItems(),
     crmEnabled ? listCustomers() : Promise.resolve([]),
@@ -50,7 +48,6 @@ export async function loadEditorData(business: Business) {
     bookingsEnabled ? listBookingOptions() : Promise.resolve([]),
     isMailboxConfigured(),
     listCostSources(business),
-    verifySession(),
   ]);
   const quoteDate = manilaDateKey(new Date());
   return {
@@ -65,8 +62,6 @@ export async function loadEditorData(business: Business) {
     carsEnabled,
     mailConnected,
     businessName: business.name,
-    // Named for what it was; it now means "may approve pricing", which owners can too.
-    isAdmin: can(session, "approvePricing"),
     defaults: { quoteDate, validUntil: addDays(quoteDate, settings.validDays), notes: settings.notes },
   };
 }

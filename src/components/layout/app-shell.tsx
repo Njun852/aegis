@@ -45,8 +45,8 @@ export function AppShell({
     <SyncProvider key={mailFreshness.businessId} initial={mailFreshness}>
       <ToastProvider>
         <AutoSync />
-        {/* The start-up screen again, each time the person comes back to this tab. */}
-        <BootScreen trigger="return" />
+        {/* The start-up screen, when the page first loads and on signing in. */}
+        <BootScreen />
         <ShellFrame unreadCount={unreadCount} mailFreshness={mailFreshness}>
           {children}
         </ShellFrame>

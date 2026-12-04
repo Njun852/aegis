@@ -91,6 +91,12 @@ export interface QuoteTotals {
    * discount, to one decimal. Null when no priced line has a cost. Internal.
    */
   marginPercent: number | null;
+  /**
+   * Gross profit (after the discount) as a share of the cost, to one decimal:
+   * the markup, as the settings express it. Null when no priced line has a
+   * cost. Internal.
+   */
+  markupPercent: number | null;
   /** How many priced lines the margin covers. */
   costedLines: number;
   pricedLines: number;
@@ -181,6 +187,11 @@ export interface Quotation {
   quoteDay: string;
   /** "2026-10-14". Sent and not answered after this day reads as Expired. */
   validUntil: string;
+  /**
+   * The quotation number the shop types in, free form, printed as QUOTE NO.
+   * Empty on quotations from before it was asked for, which show their ref.
+   */
+  quoteNumber: string;
   drNumber: string;
   /** The booking the work is for. Null when none was picked. */
   bookingRef: string | null;
@@ -227,6 +238,8 @@ export interface QuotationDocument {
   quoteDate: string;
   /** Absent on older quotations, which read as the quote date plus the default validity. */
   validUntil?: string;
+  /** The shop's own quotation number. Absent on quotations from before 3 Dec 2026. */
+  quoteNumber?: string;
   drNumber: string;
   bookingRef?: string | null;
   billTo: QuoteBillTo;
@@ -261,7 +274,7 @@ export interface QuotationDocument {
 export type QuoteContent = Pick<
   QuotationDocument,
   "quoteDate" | "drNumber" | "billTo" | "vehicle" | "serviceAdvisor" | "technician" | "lines" | "discountCents" | "notes"
-> & { validUntil: string; bookingRef: string | null; discountReason: string; discountPercent: number | null };
+> & { validUntil: string; quoteNumber: string; bookingRef: string | null; discountReason: string; discountPercent: number | null };
 
 /**
  * A version that was superseded. Written once, when a quotation that had left
@@ -331,6 +344,8 @@ export interface QuoteEvent {
 export interface QuotationInput {
   quoteDate: string;
   validUntil: string;
+  /** Free form; empty until someone types one in. */
+  quoteNumber: string;
   drNumber: string;
   bookingRef: string | null;
   billTo: QuoteBillTo;
@@ -467,6 +482,8 @@ export type QuotationSettings = Required<Omit<QuotationConfig, "logo" | "signers
 /** One row of the list. */
 export interface QuotationSummary {
   ref: string;
+  /** The typed quotation number, or "" on older quotations. */
+  quoteNumber: string;
   revision: number;
   status: QuoteStatus;
   quoteDay: string;

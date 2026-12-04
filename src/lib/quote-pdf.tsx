@@ -1,7 +1,8 @@
 import "server-only";
 
 import { Document, Image, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
-import { formatAmount, formatPercent, formatQuoteDay, lineAmountCents, signatureBoxes } from "@/lib/quotations";
+import { formatAmount, formatPercent, formatQuoteDay, lineAmountCents, quoteLabel, signatureBoxes } from "@/lib/quotations";
+import { markupOf } from "@/lib/quote-costing";
 import type { Quotation, QuotationSettings, QuoteLine, QuotePdfColors, QuoteSection } from "@/types";
 
 /**
@@ -11,7 +12,7 @@ import type { Quotation, QuotationSettings, QuoteLine, QuotePdfColors, QuoteSect
  *
  * The customer copy never prints internal figures (cost, margin, where a line
  * came from). The internal copy (`internal`) is the same form with the cost
- * of each line and the profit added, marked across the top as not for the
+ * and markup of each line and the profit added, marked across the top as not for the
  * customer, and without the signature boxes so it cannot pass for the real
  * thing. Only the PDF route asks for it; emailing always sends the customer
  * copy.
@@ -88,18 +89,20 @@ interface Columns {
   amount: string;
   unitCost?: string;
   cost?: string;
+  markup?: string;
 }
 
 const CUSTOMER_COLS: Columns = { po: "10%", desc: "42%", qty: "8%", unit: "8%", price: "16%", amount: "16%" };
 const INTERNAL_COLS: Columns = {
-  po: "7%",
-  desc: "31%",
-  qty: "6%",
+  po: "6%",
+  desc: "28%",
+  qty: "5%",
   unit: "6%",
-  unitCost: "12%",
+  unitCost: "11%",
   cost: "12%",
-  price: "13%",
-  amount: "13%",
+  price: "12%",
+  amount: "12%",
+  markup: "8%",
 };
 
 function Cell({
@@ -132,6 +135,8 @@ function LineRow({ styles, cols, line }: { styles: Styles; cols: Columns; line: 
   const internal = cols.cost !== undefined;
   const cost = line ? lineCostCents(line) : null;
   const belowCost = line && line.unitPriceCents !== null && line.costCents !== null && line.unitPriceCents < line.costCents;
+  const markup =
+    line && line.unitPriceCents !== null && line.costCents !== null ? markupOf(line.unitPriceCents, line.costCents) : null;
   return (
     <View style={styles.row} wrap={false}>
       <Cell styles={styles} width={cols.po}>
@@ -159,8 +164,13 @@ function LineRow({ styles, cols, line }: { styles: Styles; cols: Columns; line: 
         {line ? (line.unitPriceCents === null ? "" : formatAmount(lineAmountCents(line))) : "-"}
       </Cell>
       {internal && (
-        <Cell styles={styles} width={cols.cost!} style={styles.right} last>
+        <Cell styles={styles} width={cols.cost!} style={styles.right}>
           {cost === null ? "" : formatAmount(cost)}
+        </Cell>
+      )}
+      {internal && (
+        <Cell styles={styles} width={cols.markup!} style={[styles.right, ...(belowCost ? [{ color: INTERNAL_RED }] : [])]} last>
+          {markup === null ? "" : `${markup}%`}
         </Cell>
       )}
     </View>
@@ -264,14 +274,17 @@ export function QuotePdf({ quotation, settings, businessName, internal = false }
       [`TOTAL COST${covered}`, totals.costedLines ? formatAmount(totals.costCents) : "—", "internal"],
       ["GROSS PROFIT", totals.costedLines ? formatAmount(totals.marginCents) : "—", "internal"],
       ["MARGIN", totals.marginPercent === null ? "—" : `${totals.marginPercent.toFixed(1)}%`, "internal"],
+      ["MARKUP", totals.markupPercent === null ? "—" : `${totals.markupPercent.toFixed(1)}%`, "internal"],
     );
   }
 
-  const reference = quotation.revision > 1 ? `${quotation.ref} Rev ${quotation.revision}` : quotation.ref;
+  // The shop's own number, as typed; older quotations print their ref.
+  const number = quoteLabel(quotation);
+  const reference = quotation.revision > 1 ? `${number} Rev ${quotation.revision}` : number;
 
   return (
     <Document
-      title={`${internal ? "Internal costing" : "Quotation"} ${quotation.ref}`}
+      title={`${internal ? "Internal costing" : "Quotation"} ${number}`}
       author={businessName}
       creator="AEGIS"
       producer="AEGIS"
@@ -398,8 +411,13 @@ export function QuotePdf({ quotation, settings, businessName, internal = false }
               AMOUNT
             </Cell>
             {internal && (
-              <Cell styles={styles} width={cols.cost!} style={[styles.center, styles.bold, { color: INTERNAL_RED }]} last>
+              <Cell styles={styles} width={cols.cost!} style={[styles.center, styles.bold, { color: INTERNAL_RED }]}>
                 TOTAL COST
+              </Cell>
+            )}
+            {internal && (
+              <Cell styles={styles} width={cols.markup!} style={[styles.center, styles.bold, { color: INTERNAL_RED }]} last>
+                MARKUP
               </Cell>
             )}
           </View>
@@ -504,10 +522,13 @@ export function renderQuotePdf(props: QuotePdfProps): Promise<Buffer> {
 }
 
 /**
- * "AUTOBLITZ-QT-1001.pdf", or "AUTOBLITZ-QT-1001-rev2.pdf" after a revision;
- * the internal copy ends "-INTERNAL". Safe as a download and attachment name.
+ * "AUTOBLITZ-2026-0457.pdf" for quotation number 2026-0457, or
+ * "AUTOBLITZ-2026-0457-rev2.pdf" after a revision; the internal copy ends
+ * "-INTERNAL". The number is typed free form, so anything but letters, digits
+ * and dashes becomes a dash: safe as a download and attachment name.
  */
-export function quotePdfFilename(businessName: string, ref: string, revision = 1, internal = false): string {
-  const name = businessName.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "Quotation";
-  return `${name}-${ref}${revision > 1 ? `-rev${revision}` : ""}${internal ? "-INTERNAL" : ""}.pdf`;
+export function quotePdfFilename(businessName: string, number: string, revision = 1, internal = false): string {
+  const safe = (text: string) => text.replace(/[^A-Za-z0-9-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-|-$/g, "");
+  const name = safe(businessName) || "Quotation";
+  return `${name}-${safe(number) || "quotation"}${revision > 1 ? `-rev${revision}` : ""}${internal ? "-INTERNAL" : ""}.pdf`;
 }

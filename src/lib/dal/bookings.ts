@@ -68,8 +68,10 @@ function toBooking(doc: BookingDocument): Booking {
         }
       : null,
     source: doc.source ?? null,
+    heardFrom: doc.heardFrom ?? doc.request?.heardFrom ?? "",
     messengerPsid: doc.messengerPsid ?? null,
     createdAt: (doc.createdAt ?? doc.startsAt).toISOString(),
+    createdKey: dateKeyOf(doc.createdAt ?? doc.startsAt),
   };
 }
 
@@ -156,6 +158,7 @@ export async function createBooking(input: BookingInput): Promise<Booking> {
         ...(input.vehicleRef ? { vehicleRef: input.vehicleRef } : {}),
         ...(input.customerRef ? { customerRef: input.customerRef } : {}),
         ...(input.source ? { source: input.source } : {}),
+        ...(input.heardFrom ? { heardFrom: input.heardFrom } : {}),
         ...(input.messengerPsid ? { messengerPsid: input.messengerPsid } : {}),
         createdAt: new Date(),
       });

@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { Fragment, useMemo, useState, useTransition } from "react";
 import { Modal, Notice } from "@/components/forms/form-kit";
 import { Badge, Button, SearchInput } from "@/components/ui";
-import { AR_AGING_BUCKETS } from "@/lib/finance";
+import { AR_AGING_BUCKETS, paperColumns } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
 import { CollectModal } from "./collect-modal";
@@ -59,6 +59,10 @@ const invoiceMatches = (invoice: InvoiceSummary, query: string) =>
       invoice.number,
       invoice.ref,
       invoice.jobOrderRef,
+      invoice.drNumber,
+      invoice.poNumber,
+      invoice.unit,
+      ...invoice.payments.flatMap((payment) => [payment.checkNo, payment.orNo]),
       invoice.state === "Paid" ? "Collected" : invoice.state,
       invoice.followUp.responsiblePerson,
       invoice.followUp.remarks,
@@ -130,6 +134,8 @@ export function ReceivablesPanel({
   ];
 
   const searching = query.trim() !== "";
+  /** The AR sheet's columns; the List layout adds the customer in front, since it mixes customers. */
+  const columns = layout === "list" ? 15 : 14;
   const shown = useMemo(() => {
     const inView =
       view === "paid"
@@ -208,7 +214,7 @@ export function ReceivablesPanel({
             })}
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <SearchInput placeholder="Search customer, invoice no., job order..." value={query} onChange={setQuery} width={260} />
+            <SearchInput placeholder="Search customer, SI, DR, plate, PO, cheque, OR..." value={query} onChange={setQuery} width={260} />
             <LayoutToggle layout={layout} onChange={setLayout} />
             {jobs.length > 0 && (
               <Button variant="secondary" icon="wrench" onClick={() => setChoosingJob(true)}>
@@ -267,21 +273,24 @@ export function ReceivablesPanel({
             />
           )}
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", minWidth: 1220, borderCollapse: "collapse" }}>
+            <table style={{ width: "100%", minWidth: layout === "list" ? 1440 : 1300, borderCollapse: "collapse" }}>
               <thead>
                 <tr>
-                  <th style={TH}>Customer / company</th>
-                  <th style={TH}>Invoice no.</th>
-                  <th style={TH}>Invoice date</th>
-                  <th style={TH}>Due date</th>
-                  <th style={{ ...TH, textAlign: "right" }}>Original</th>
-                  <th style={{ ...TH, textAlign: "right" }}>Collected</th>
-                  <th style={{ ...TH, textAlign: "right" }}>Outstanding</th>
-                  <th style={{ ...TH, textAlign: "right" }}>Days out</th>
+                  {layout === "list" && <th style={TH}>Customer</th>}
+                  <th style={TH}>Date</th>
+                  <th style={TH}>SI no.</th>
+                  <th style={TH}>DR #</th>
+                  <th style={TH}>Asset / unit</th>
+                  <th style={TH}>P.O #</th>
+                  <th style={{ ...TH, textAlign: "right" }}>Amount</th>
+                  <th style={{ ...TH, textAlign: "right" }}>Payment</th>
+                  <th style={TH}>OR date</th>
+                  <th style={TH}>OR no.</th>
+                  <th style={TH}>Check no.</th>
+                  <th style={{ ...TH, textAlign: "right" }}>Balance</th>
                   <th style={TH}>Aging</th>
-                  <th style={TH}>Responsible</th>
+                  <th style={TH}>SOA date</th>
                   <th style={TH}>Remarks</th>
-                  <th style={TH}>Next follow-up</th>
                 </tr>
               </thead>
               <tbody>
@@ -293,14 +302,14 @@ export function ReceivablesPanel({
                         open={isOpen(group.key)}
                         noun="invoice"
                         alertLabel="over 90 days"
-                        colSpan={12}
+                        colSpan={columns}
                         onToggle={() => expanded.toggle(group.key)}
                         onAdd={() => setAddingFor({ name: group.folder!.name, ref: group.invoices[0]?.customerRef ?? null })}
                       />
                     )}
                     {group.label && (
                       <tr>
-                        <td colSpan={12} style={{ padding: "12px 10px 6px", background: "var(--gray-25)", borderBottom: "1px solid var(--border-subtle)" }}>
+                        <td colSpan={columns} style={{ padding: "12px 10px 6px", background: "var(--gray-25)", borderBottom: "1px solid var(--border-subtle)" }}>
                           <span className="flex items-center gap-2">
                             <span
                               style={{
@@ -321,6 +330,7 @@ export function ReceivablesPanel({
                     {(!group.folder || isOpen(group.key)) &&
                       group.invoices.map((invoice) => {
                       const followUpDue = invoice.outstandingCents > 0 && invoice.followUp.nextFollowUpDate && invoice.followUp.nextFollowUpDate <= today;
+                      const paper = paperColumns(invoice.payments);
                       return (
                         <tr
                           key={invoice.ref}
@@ -331,34 +341,46 @@ export function ReceivablesPanel({
                           }}
                           style={{ cursor: "pointer", background: invoice.ref === openRef ? "var(--surface-active)" : "transparent" }}
                         >
+                          {layout === "list" && (
+                            <td style={TD}>
+                              <span className="flex flex-col leading-tight">
+                                <span style={{ fontWeight: 600 }}>{invoice.customerName}</span>
+                                <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" }}>{invoice.ref}</span>
+                              </span>
+                            </td>
+                          )}
+                          <td style={{ ...TD, whiteSpace: "nowrap" }}>{formatQuoteDay(invoice.invoiceDate)}</td>
                           <td style={TD}>
                             <span className="flex flex-col leading-tight">
-                              <span style={{ fontWeight: 600 }}>{invoice.customerName}</span>
+                              <span style={{ whiteSpace: "nowrap" }}>{invoice.number}</span>
                               <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" }}>
-                                {invoice.ref}
-                                {invoice.jobOrderRef ? ` · ${invoice.jobOrderRef}` : ""}
+                                {layout === "folders" ? invoice.ref : ""}
+                                {invoice.jobOrderRef ? `${layout === "folders" ? " · " : ""}${invoice.jobOrderRef}` : ""}
                               </span>
                             </span>
                           </td>
-                          <td style={{ ...TD, whiteSpace: "nowrap" }}>{invoice.number}</td>
-                          <td style={{ ...TD, whiteSpace: "nowrap" }}>{formatQuoteDay(invoice.invoiceDate)}</td>
-                          <td style={{ ...TD, whiteSpace: "nowrap", color: invoice.outstandingCents > 0 && invoice.daysUntilDue < 0 ? "var(--status-negative)" : "var(--text-primary)" }}>
-                            {formatQuoteDay(invoice.dueDate)}
-                          </td>
+                          <td style={TD}>{invoice.drNumber || "—"}</td>
+                          <td style={{ ...TD, maxWidth: 200 }}>{invoice.unit || "—"}</td>
+                          <td style={{ ...TD, whiteSpace: "nowrap" }}>{invoice.poNumber || "—"}</td>
                           <td style={MONEY}>{formatMoney(invoice.amountCents)}</td>
-                          <td style={MONEY}>{formatMoney(invoice.collectedCents)}</td>
+                          <td style={MONEY}>{invoice.collectedCents > 0 ? formatMoney(invoice.collectedCents) : "—"}</td>
+                          <td style={{ ...TD, whiteSpace: "nowrap" }}>{paper.orDate ? formatQuoteDay(paper.orDate) : "—"}</td>
+                          <td style={TD}>{paper.orNo || "—"}</td>
+                          <td style={TD}>{paper.checkNo || "—"}</td>
                           <td style={{ ...MONEY, fontWeight: 700 }}>{formatMoney(invoice.outstandingCents)}</td>
-                          <td style={MONEY}>{invoice.outstandingCents > 0 ? invoice.daysOutstanding : "—"}</td>
                           <td style={{ ...TD, whiteSpace: "nowrap" }}>
                             {invoice.bucket ? (
-                              <Badge tone={invoice.bucket === "90+" ? "negative" : invoice.bucket === "61-90" ? "warning" : "neutral"}>
-                                {AR_AGING_BUCKETS.find((entry) => entry.key === invoice.bucket)?.label}
-                              </Badge>
+                              <span className="flex flex-col items-start gap-1 leading-tight">
+                                <span style={{ fontVariantNumeric: "tabular-nums" }}>{invoice.daysOutstanding} days</span>
+                                <Badge tone={invoice.bucket === "90+" ? "negative" : invoice.bucket === "61-90" ? "warning" : "neutral"}>
+                                  {AR_AGING_BUCKETS.find((entry) => entry.key === invoice.bucket)?.label}
+                                </Badge>
+                              </span>
                             ) : (
                               <StateBadge state={invoice.state} />
                             )}
                           </td>
-                          <td style={{ ...TD, whiteSpace: "nowrap" }}>{invoice.followUp.responsiblePerson || "—"}</td>
+                          <td style={{ ...TD, whiteSpace: "nowrap" }}>{invoice.soaDate ? formatQuoteDay(invoice.soaDate) : "—"}</td>
                           <td style={{ ...TD, maxWidth: 240, color: "var(--text-secondary)" }}>
                             {invoice.problems.length > 0 && (
                               <span style={{ display: "block", marginBottom: 3 }}>
@@ -368,9 +390,11 @@ export function ReceivablesPanel({
                             <span style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
                               {invoice.followUp.remarks || "—"}
                             </span>
-                          </td>
-                          <td style={{ ...TD, whiteSpace: "nowrap", color: followUpDue ? "var(--status-negative)" : "var(--text-primary)", fontWeight: followUpDue ? 600 : 400 }}>
-                            {invoice.followUp.nextFollowUpDate ? formatQuoteDay(invoice.followUp.nextFollowUpDate) : "—"}
+                            {invoice.followUp.nextFollowUpDate && invoice.outstandingCents > 0 && (
+                              <span style={{ display: "block", marginTop: 3, fontSize: "11px", color: followUpDue ? "var(--status-negative)" : "var(--text-muted)", fontWeight: followUpDue ? 600 : 400 }}>
+                                Follow up {formatQuoteDay(invoice.followUp.nextFollowUpDate)}
+                              </span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -379,7 +403,7 @@ export function ReceivablesPanel({
                 ))}
                 {shown.length === 0 && (
                   <tr>
-                    <td colSpan={12} style={{ padding: "30px 10px", textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)" }}>
+                    <td colSpan={columns} style={{ padding: "30px 10px", textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)" }}>
                       {searching
                         ? `No ${view === "outstanding" ? "outstanding" : view === "paid" ? "collected" : "void"} invoices match “${query.trim()}”.`
                         : view === "outstanding"

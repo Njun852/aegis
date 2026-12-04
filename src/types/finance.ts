@@ -100,6 +100,14 @@ export interface InvoiceDocument {
   followUp: ArFollowUp;
   /** What the daily sales sheet notes beside it ("CASH=1655", "FACEBOOK"), typed as its job order was finished. */
   salesNote?: string;
+  /** The delivery receipt numbers (DR#) behind it, as on the AR sheet. Absent before 4 Dec 2026. */
+  drNumber?: string;
+  /** The customer's purchase order number (P.O #). */
+  poNumber?: string;
+  /** The unit serviced, "TOYOTA HILUX / LHB-907": the AR sheet's Asset/Unit. */
+  unit?: string;
+  /** When the statement of account carrying it was sent to the customer; null once cleared. */
+  soaDate?: DateKey | null;
   /** As with bills: a void invoice gives up its job order so the work can be invoiced again. */
   voidedJobOrderRef?: string;
   /** The intake item (IN-…) it was posted from, when it was read from a photo or PDF. */
@@ -133,8 +141,10 @@ export interface BillDocument {
   supplierRef?: string;
   /** The supplier receipt (GR-…) it was made from; at most one bill each. */
   receiptRef?: string;
-  /** The payee's own invoice or reference number. */
+  /** The payee's own invoice or reference number: the CSI#, DR# or SI# on the AP sheet. */
   reference: string;
+  /** The shop's PO No. it was bought on (PO#). Absent before 4 Dec 2026. */
+  poNumber?: string;
   /** The month this cost belongs to is the month of this day. */
   billDate: DateKey;
   dueDate: DateKey;
@@ -248,6 +258,16 @@ export interface PaymentDocument {
    * before 30 Nov 2026.
    */
   paymentType?: string;
+  /**
+   * The cheque and official receipt behind a bill payment or a collection, as
+   * the AP and AR sheets keep them. The OR often comes later than the cheque
+   * (a supplier issues it when the cheque is picked up), so these can be
+   * filled in after the payment is recorded. Absent before 4 Dec 2026.
+   */
+  checkNo?: string;
+  checkDate?: DateKey;
+  orNo?: string;
+  orDate?: DateKey;
   note: string;
   status: "recorded" | "void";
   voidReason?: string;
@@ -604,6 +624,8 @@ export interface BillInput {
   /** Set when the bill is made from a supplier receipt. */
   receiptRef: string | null;
   reference: string;
+  /** The shop's PO No.; optional. */
+  poNumber?: string;
   billDate: DateKey;
   dueDate: DateKey;
   amountCents: number;
@@ -619,7 +641,17 @@ export interface BillInput {
   confirmedDuplicates: string[];
 }
 
+/** The cheque and official receipt behind a payment; "" for any not known. */
+export interface PaymentPapers {
+  checkNo: string;
+  checkDate: DateKey | "";
+  orNo: string;
+  orDate: DateKey | "";
+}
+
 export interface BillPaymentInput {
+  /** The cheque and OR, as far as they are known when it is recorded. */
+  papers?: PaymentPapers;
   accountRef: string;
   /** The gross, settling the bill or invoice. */
   amountCents: number;
@@ -640,6 +672,7 @@ export interface BillSummary {
   supplierRef: string | null;
   receiptRef: string | null;
   reference: string;
+  poNumber: string;
   billDate: DateKey;
   dueDate: DateKey;
   amountCents: number;
@@ -668,6 +701,8 @@ export interface UnbilledReceipt {
   receiptNo: string;
   receivedDate: DateKey;
   totalCents: number;
+  /** The shop's PO No. written on the receipt, "" when none. */
+  poNumber: string;
   /** From the supplier's terms when they can be read ("30 days", "Cash"). */
   suggestedDueDate: DateKey | null;
 }
@@ -693,6 +728,11 @@ export interface InvoiceInput {
   nextFollowUpDate: DateKey | null;
   /** Its remarks on the daily sales sheet, for a finished job order. */
   salesNote?: string;
+  /** The AR sheet's columns, each optional. */
+  drNumber?: string;
+  poNumber?: string;
+  unit?: string;
+  soaDate?: DateKey | null;
   /** Collected in full when it was entered: a cash sale. */
   collectedInto: { accountRef: string; paidOn: DateKey; fee: PaymentFeeInput | null; paymentType: string } | null;
   /** As on a bill: the possible duplicates the person saved past. */
@@ -741,6 +781,10 @@ export interface InvoiceSummary {
   customerName: string;
   customerRef: string | null;
   jobOrderRef: string | null;
+  drNumber: string;
+  poNumber: string;
+  unit: string;
+  soaDate: DateKey | null;
   invoiceDate: DateKey;
   dueDate: DateKey;
   amountCents: number;
@@ -767,6 +811,11 @@ export interface UninvoicedJob {
   customerName: string;
   customerRef: string | null;
   vehicle: string;
+  /** "TOYOTA HILUX / LHB-907", for the invoice's Asset/Unit. */
+  unit: string;
+  /** The customer's PO No. and the DR numbers, "" when none. */
+  poNumber: string;
+  drNumber: string;
   approvedTotalCents: number;
   /** "2026-10-15", when the customer approved it. */
   approvedDate: DateKey;

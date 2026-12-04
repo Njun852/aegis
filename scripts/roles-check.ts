@@ -45,7 +45,7 @@ const POWERS: Record<BusinessRole, Capability[]> = {
   service_advisor: [],
   accounting: ["financeReports", "financeBooks"],
   marketing_admin: ["financeReports"],
-  owner: ["financeReports", "financeBooks", "approvePricing", "ownerBoard"],
+  owner: ["financeReports", "financeBooks", "ownerBoard"],
 };
 
 const member = (businessRole: BusinessRole | null): RoleHolder => ({ role: "member", businessRole });
@@ -62,7 +62,7 @@ for (const role of BUSINESS_ROLES) {
       `${role.label} and ${key}`,
     );
   }
-  for (const capability of ["financeReports", "financeBooks", "approvePricing", "ownerBoard"] as Capability[]) {
+  for (const capability of ["financeReports", "financeBooks", "ownerBoard"] as Capability[]) {
     assert.equal(can(holder, capability), POWERS[role.key].includes(capability), `${role.label} and ${capability}`);
   }
   console.log(`  ok    ${role.label}: ${WANTED[role.key].join(", ")}${POWERS[role.key].length ? ` · ${POWERS[role.key].join(", ")}` : ""}`);
@@ -78,7 +78,7 @@ for (const key of ALL) {
     "a member without a stored role reads as the default role",
   );
 }
-for (const capability of ["financeReports", "financeBooks", "approvePricing", "ownerBoard"] as Capability[]) {
+for (const capability of ["financeReports", "financeBooks", "ownerBoard"] as Capability[]) {
   assert.equal(can(admin, capability), true);
   assert.equal(
     can(member(null), capability),

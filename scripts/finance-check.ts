@@ -61,6 +61,11 @@ import {
   billInputProblem,
   billPayState,
   billPaymentProblem,
+  NO_PAPERS,
+  paperColumns,
+  paperFields,
+  papersLabel,
+  papersProblem,
   collectionProblem,
   followUpProblems,
   invoiceInputProblem,
@@ -434,6 +439,24 @@ assert.deepEqual(
   ["Unpaid", "Part paid", "Paid", "Void"],
 );
 console.log("✓ bills: terms read as days, no future dates, no paying more than is owed or before the bill");
+
+// Cheque and OR, the AP and AR sheets' columns: a cheque may be post-dated, an OR may not.
+assert.equal(papersProblem(NO_PAPERS, today), null);
+assert.equal(papersProblem({ checkNo: "536555", checkDate: "2026-11-30", orNo: "", orDate: "" }, today), null);
+assert.match(papersProblem({ ...NO_PAPERS, orNo: "548", orDate: "2026-10-17" }, today)!, /future/);
+assert.match(papersProblem({ ...NO_PAPERS, orDate: "2026-10-10" }, today)!, /official receipt number/);
+assert.match(papersProblem({ ...NO_PAPERS, checkDate: "2026-10-10" }, today)!, /cheque number/);
+assert.deepEqual(paperFields({ checkNo: " 536555 ", checkDate: "", orNo: "", orDate: "" }), { checkNo: "536555" });
+assert.equal(papersLabel({ checkNo: "536555", orNo: "548" }), "Cheque 536555 · OR 548");
+assert.deepEqual(
+  paperColumns([
+    { status: "recorded", checkNo: "536555", orNo: "548", orDate: "2026-10-02" },
+    { status: "recorded", checkNo: "536555", orNo: "593", orDate: "2026-10-09" },
+    { status: "void", checkNo: "999", orNo: "1", orDate: "2026-10-12" },
+  ]),
+  { checkNo: "536555", checkDate: null, orNo: "548, 593", orDate: "2026-10-09" },
+);
+console.log("✓ cheque and OR: an OR is never future-dated, each number needs its date's partner, void payments are left out");
 
 assert.equal(dueLabel("2026-10-21", today), "Due in 5 days");
 assert.equal(dueLabel("2026-10-16", today), "Due today");

@@ -120,6 +120,26 @@ export interface DayTally {
 
 const EMPTY_TALLY: DayTally = { booked: 0, confirmed: 0, served: 0, toServe: 0, cancelled: 0 };
 
+/**
+ * The "today" tile: confirmed appointments for today, out of everything that
+ * concerns today: today's appointments plus the bookings made today, whatever
+ * day they are for. Cancelled ones count in neither.
+ */
+export function todayTally(
+  bookings: Pick<Booking, "dateKey" | "createdKey" | "status">[],
+  todayKey: string,
+): { confirmed: number; booked: number } {
+  let confirmed = 0;
+  let booked = 0;
+  for (const booking of bookings) {
+    if (booking.status === "Cancelled") continue;
+    const forToday = booking.dateKey === todayKey;
+    if (forToday && isConfirmed(booking.status)) confirmed += 1;
+    if (forToday || booking.createdKey === todayKey) booked += 1;
+  }
+  return { confirmed, booked };
+}
+
 export function dayTally(bookings: Pick<Booking, "dateKey" | "status">[], dateKey: string): DayTally {
   return tallyByDay(bookings.filter((booking) => booking.dateKey === dateKey)).get(dateKey) ?? EMPTY_TALLY;
 }

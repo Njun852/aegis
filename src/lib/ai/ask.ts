@@ -62,7 +62,6 @@ const ACTION_GUIDE: Record<AskActionKind, string> = {
   booking_status: "move a booking (ref BK-…) to status Pending, Confirmed, In progress, Completed or Cancelled",
   draft_quotation: "save a new Draft quotation: customer (name) or ref of a booking BK-…, and lines with section parts or labor, description, qty, unit_price in pesos (0 if they gave no price). Never invent prices",
   quote_mark_given: "record that quotation QT-… reached the customer outside AEGIS email (how: Printed and handed over, Shown on screen, Sent by Messenger or text, Read out by phone)",
-  approve_pricing: "approve the discount or below-cost pricing on quotation QT-…",
   make_job_order: "make the job order from quotation QT-… once the customer agrees (making it records their approval of the whole quotation)",
   job_status: "cancel job order JO-… (status Cancelled); job orders have no other status to move to",
 };
@@ -148,11 +147,10 @@ export async function askAegis(
   business: Business,
   question: string,
   rawHistory: AskTurn[],
-  options: { isAdmin: boolean },
   now = new Date(),
 ): Promise<AskOutcome> {
   const tools = toolsFor(business);
-  const kinds = actionsFor(business, options.isAdmin);
+  const kinds = actionsFor(business);
   const history = clipHistory(rawHistory);
   const today = manilaDateKey(now);
   const weekday = new Date(`${today}T12:00:00+08:00`).toLocaleDateString("en-US", { weekday: "long", timeZone: "Asia/Manila" });
@@ -225,7 +223,7 @@ export async function askAegis(
     ok: true,
     answer: answer.data.answer,
     // Checked against the records as they are now, even when the answer came from the cache.
-    proposals: await buildProposals(business, options.isAdmin, answer.data.actions),
+    proposals: await buildProposals(business, answer.data.actions),
     tools: plan.data.map((call) => call.tool),
     billed: !plan.cached || !answer.cached,
   };

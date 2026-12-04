@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import { addIntakeAction, readIntakeAction } from "@/app/actions/finance";
+import { DropOverlay, useFileDrop } from "@/components/forms/file-drop";
 import { Notice } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button, Icon } from "@/components/ui";
@@ -102,7 +103,7 @@ export function IntakePanel({
   const select = (ref: string | null) =>
     startNavigation(() => router.replace(ref ? `/finance?tab=intake&item=${encodeURIComponent(ref)}` : "/finance?tab=intake", { scroll: false }));
 
-  const upload = async (list: FileList | null) => {
+  const upload = async (list: FileList | File[] | null) => {
     const files = list ? [...list] : [];
     if (input.current) input.current.value = "";
     if (files.length === 0) return;
@@ -163,6 +164,14 @@ export function IntakePanel({
     });
   };
 
+  const drop = useFileDrop({
+    accept: "image/*,application/pdf",
+    multiple: true,
+    disabled: busy,
+    disabledReason: "Still reading the last upload.",
+    onFiles: (files) => void upload(files),
+  });
+
   const tiles: StatTile[] = [
     { label: "Needs review", value: String(needsReview.length), icon: "alert-triangle", tone: needsReview.length > 0 ? "alert" : "plain" },
     { label: "Ready to post", value: String(queue.length - needsReview.length), icon: "check", tone: "accent" },
@@ -172,7 +181,8 @@ export function IntakePanel({
 
   return (
     <>
-      <div className="flex flex-col gap-3.5">
+      <div {...drop.dropProps} className="relative flex flex-col gap-3.5">
+        {drop.over && <DropOverlay label={`Drop invoices or receipts to read them (up to ${MAX_BATCH})`} radius={16} tall />}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             {(
@@ -198,7 +208,8 @@ export function IntakePanel({
         <StatTiles tiles={tiles} />
 
         <Notice tone="info">
-          Upload photos or PDFs (first {MAX_INTAKE_PDF_PAGES} pages are read), one or a batch of up to {MAX_BATCH}. The AI proposes the
+          Upload photos or PDFs (first {MAX_INTAKE_PDF_PAGES} pages are read), one or a batch of up to {MAX_BATCH}
+          <span className="aegis-drop-hint">, or drag them anywhere onto this page</span>. The AI proposes the
           supplier or customer, number, dates, amount, payment and category; doubtful fields are marked. Nothing is posted until you check it
           and press Confirm and post, and the original stays attached to the record.
         </Notice>

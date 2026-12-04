@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Button, Icon } from "@/components/ui";
+import { DropOverlay, useFileDrop } from "./file-drop";
 
 export interface ScanPanelProps {
   title: string;
@@ -27,8 +28,15 @@ export interface ScanPanelProps {
  */
 export function ScanPanel({ title, hint, busy, buttonLabel, primary, accept, disabled, disabledReason, onFile }: ScanPanelProps) {
   const input = useRef<HTMLInputElement>(null);
+  const { over, dropProps } = useFileDrop({
+    accept,
+    disabled: busy || disabled,
+    disabledReason: busy ? "Still reading the last document." : disabledReason,
+    onFiles: ([file]) => onFile(file),
+  });
   return (
     <div
+      {...dropProps}
       className="relative flex flex-wrap items-center gap-3 overflow-hidden"
       aria-busy={busy}
       style={{
@@ -55,7 +63,14 @@ export function ScanPanel({ title, hint, busy, buttonLabel, primary, accept, dis
       </span>
       <span className="flex min-w-0 flex-1 flex-col leading-tight" style={{ minWidth: 180 }}>
         <strong style={{ fontSize: "12.5px" }}>{busy ? "Reading the document" : title}</strong>
-        {busy ? <ReadingStatus /> : <span style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>{hint}</span>}
+        {busy ? (
+          <ReadingStatus />
+        ) : (
+          <span style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>
+            {hint}
+            {!disabled && <span className="aegis-drop-hint"> Or drag the file here.</span>}
+          </span>
+        )}
       </span>
       <input
         ref={input}
@@ -78,6 +93,7 @@ export function ScanPanel({ title, hint, busy, buttonLabel, primary, accept, dis
       >
         {busy ? "Reading…" : buttonLabel}
       </Button>
+      {over && <DropOverlay label="Drop to scan it" />}
       {busy && (
         <span aria-hidden style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 3, background: "rgba(44, 110, 242, .15)" }}>
           <span

@@ -8,6 +8,7 @@ import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
 import { GroupBadge, StateBadge } from "./bill-badges";
 import { PaymentFeeLine } from "./payment-fee-line";
+import { PaymentPapersLine } from "./payment-papers-field";
 import { AuditLines, RecordTrailPanel } from "./record-trail";
 import { useVoid } from "./use-void";
 import type { BillSummary, RecordTrail } from "@/types";
@@ -29,7 +30,8 @@ export function BillDrawer({ bill, trail, isAdmin, today, canPay, onPay, onEdit,
   const recorded = bill.payments.filter((payment) => payment.status === "recorded");
 
   const details = [
-    { label: "Invoice / ref", value: bill.reference || "None given" },
+    { label: "CSI / DR / SI", value: bill.reference || "None given" },
+    ...(bill.poNumber ? [{ label: "PO no.", value: bill.poNumber }] : []),
     { label: "Category", value: expenseCategoryLabel(bill.category) },
     { label: "Invoice date", value: formatQuoteDay(bill.billDate) },
     {
@@ -152,6 +154,11 @@ export function BillDrawer({ bill, trail, isAdmin, today, canPay, onPay, onEdit,
                         </Button>
                       )}
                     </div>
+                    {!payment.pcvNo && (
+                      <div style={{ paddingLeft: 96 }}>
+                        <PaymentPapersLine payment={payment} side="out" today={today} />
+                      </div>
+                    )}
                     {paymentVoid.target === payment.ref && paymentVoid.form}
                   </div>
                 ))}

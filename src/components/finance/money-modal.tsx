@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import { attachFileAction, recordMoneyAction } from "@/app/actions/finance";
+import { DropOverlay, useFileDrop } from "@/components/forms/file-drop";
 import { Field, INPUT, Modal, Notice, SELECT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button, Icon } from "@/components/ui";
@@ -64,7 +65,7 @@ export function MoneyModal({
   const picker = useRef<HTMLInputElement>(null);
   const [pending, startTransition] = useTransition();
 
-  const pickDocuments = async (files: FileList | null) => {
+  const pickDocuments = async (files: FileList | File[] | null) => {
     const list = files ? [...files] : [];
     if (picker.current) picker.current.value = "";
     if (list.length === 0) return;
@@ -88,6 +89,17 @@ export function MoneyModal({
       setReading(false);
     }
   };
+
+  const documentDrop = useFileDrop({
+    accept: "image/*,application/pdf",
+    multiple: true,
+    disabled: pending || reading || documents.length >= MAX_DOCUMENTS,
+    disabledReason:
+      documents.length >= MAX_DOCUMENTS
+        ? `Attach up to ${MAX_DOCUMENTS} documents here; add more from the transaction once it is saved.`
+        : undefined,
+    onFiles: (files) => void pickDocuments(files),
+  });
 
   /** Attaches the picked documents to the saved record. Returns the sentence the success toast adds. */
   const attachDocuments = async (recordRef: string): Promise<string> => {
@@ -308,7 +320,8 @@ export function MoneyModal({
         label="Attach documents"
         hint="The receipt, official receipt, deposit slip or a screenshot of the transfer: a photo or a PDF. Saved with the transaction and shown in the account history."
       >
-        <div className="flex flex-col gap-2">
+        <div {...documentDrop.dropProps} className="relative flex flex-col gap-2">
+          {documentDrop.over && <DropOverlay label="Drop to attach" compact />}
           {scan && (
             <span className="flex items-center gap-2" style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
               <Icon name="sparkles" size={14} />
@@ -347,6 +360,9 @@ export function MoneyModal({
             >
               {reading ? "Reading…" : documents.length > 0 ? "Add another" : "Attach photo or PDF"}
             </Button>
+            <span className="aegis-drop-hint" style={{ marginLeft: 8, fontSize: "11.5px", color: "var(--text-muted)" }}>
+              or drag files here
+            </span>
           </div>
         </div>
       </Field>

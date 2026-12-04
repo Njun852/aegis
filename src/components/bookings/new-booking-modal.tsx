@@ -6,10 +6,11 @@ import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
 import { createBookingAction } from "@/app/actions/bookings";
 import type { BookingFormState } from "@/app/actions/bookings";
 import { Button, Icon, IconButton } from "@/components/ui";
+import { HEARD_FROM } from "@/lib/booking-slots";
 import { phoneKey } from "@/lib/crm";
 import { BOOKING_CHANNELS, DEFAULT_STAFF_CHANNEL } from "@/lib/data/bookings";
 import { plateKey } from "@/lib/fleet";
-import type { AdCampaignOption, Customer, VehicleOption } from "@/types";
+import type { Customer, VehicleOption } from "@/types";
 
 const INITIAL: BookingFormState = { error: null };
 
@@ -31,11 +32,6 @@ export interface NewBookingModalProps {
   customers: Customer[] | null;
   /** "2026-10-01" to start the form on that day, as from a calendar cell. */
   initialDate?: string | null;
-  /**
-   * Synced Meta campaigns, for crediting a call, walk-in or untracked message
-   * by hand. Empty without a connected ad account, and the picker is hidden.
-   */
-  campaigns?: AdCampaignOption[];
   /**
    * The Messenger chat this request is made from. Its campaign is taken from
    * the stored chat on the server and locked; the form only shows it.
@@ -70,14 +66,12 @@ export function NewBookingModal({
   carsEnabled,
   customers,
   initialDate,
-  campaigns = [],
   fromChat = null,
   onClose,
   onCreated,
 }: NewBookingModalProps) {
   const [state, formAction] = useActionState(createBookingAction, INITIAL);
   const [channel, setChannel] = useState(fromChat ? "Messenger" : DEFAULT_STAFF_CHANNEL);
-  const [campaignId, setCampaignId] = useState("");
   // A chat that already has a request needs staff to say this is another booking.
   const [anotherFromChat, setAnotherFromChat] = useState(false);
   const existingRef = fromChat?.existingRef ?? state.duplicateOf ?? null;
@@ -99,10 +93,9 @@ export function NewBookingModal({
   const [year, setYear] = useState("");
 
   const [service, setService] = useState("");
-  const [staff, setStaff] = useState("");
-  const [duration, setDuration] = useState("60");
-  const [value, setValue] = useState("0.00");
   const [notes, setNotes] = useState("");
+  // A chat from the Facebook page already says where they found the shop.
+  const [heardFrom, setHeardFrom] = useState(fromChat ? "Facebook" : "");
 
   // Customers on file with the name or the number being typed. Nothing is
   // offered once one is picked, or before there is enough to match on.
@@ -268,7 +261,7 @@ export function NewBookingModal({
                 From <strong>{fromChat.label}</strong>.{" "}
                 {fromChat.campaignName
                   ? <>Credited to <strong>{fromChat.campaignName}</strong>, the ad the chat started from. This cannot be changed.</>
-                  : "The chat did not start from an ad, so no campaign is credited unless you pick one below."}
+                  : "The chat did not start from an ad, so no campaign is credited."}
               </span>
               <span style={{ color: "var(--text-secondary)" }}>
                 This is a request until staff confirm it. Only confirmed bookings count toward Cost per Booking.
@@ -456,27 +449,19 @@ export function NewBookingModal({
             </select>
           </Field>
 
-          {campaigns.length > 0 && !fromChat?.campaignName && (
-            <Field label="Ad source">
-              <select
-                name="campaignId"
-                style={SELECT}
-                value={campaignId}
-                onChange={(event) => setCampaignId(event.target.value)}
-              >
-                <option value="">Not from an ad</option>
-                {campaigns.map((campaign) => (
-                  <option key={campaign.id} value={campaign.id}>
-                    {campaign.name}
-                    {campaign.enabled ? "" : " (off)"}
-                  </option>
-                ))}
-              </select>
-              <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-                For a call, walk-in or untracked message that came from an ad. Chats that start from an ad are credited automatically.
-              </span>
-            </Field>
-          )}
+          <Field label="How did they hear about us?">
+            <select
+              name="heardFrom"
+              style={SELECT}
+              value={heardFrom}
+              onChange={(event) => setHeardFrom(event.target.value)}
+            >
+              <option value="">Not asked</option>
+              {HEARD_FROM.map((option) => (
+                <option key={option}>{option}</option>
+              ))}
+            </select>
+          </Field>
 
           {carsEnabled && (
             <div className="flex flex-col gap-1.5">
@@ -580,50 +565,18 @@ export function NewBookingModal({
               <input
                 name="service"
                 style={INPUT}
-                placeholder="Full service & MOT"
+                placeholder="e.g., PMS, checkup, brake inspection"
                 maxLength={120}
                 value={service}
                 onChange={(event) => setService(event.target.value)}
               />
             </Field>
-            <Field label="Assigned to" required>
-              <input
-                name="staff"
-                style={INPUT}
-                placeholder="Ahmed Ben"
-                value={staff}
-                onChange={(event) => setStaff(event.target.value)}
-              />
-            </Field>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3.5 wide:grid-cols-3">
             <Field label="Date & time" required>
               <input
                 name="startsAt"
                 type="datetime-local"
                 value={startsAt}
                 onChange={(event) => setStartsAt(event.target.value)}
-                style={INPUT}
-              />
-            </Field>
-            <Field label="Duration (min)" required>
-              <input
-                name="durationMinutes"
-                type="number"
-                min={5}
-                step={5}
-                value={duration}
-                onChange={(event) => setDuration(event.target.value)}
-                style={INPUT}
-              />
-            </Field>
-            <Field label="Value (₱)">
-              <input
-                name="valueCents"
-                inputMode="decimal"
-                value={value}
-                onChange={(event) => setValue(event.target.value)}
                 style={INPUT}
               />
             </Field>
@@ -651,7 +604,7 @@ export function NewBookingModal({
           }}
         >
           <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-            Saved as <strong>Pending</strong> — confirm it from the booking.
+            Saved as <strong>Pending</strong> — assign it and confirm it from the booking.
           </span>
           <span className="flex items-center gap-2.5">
             <Button variant="ghost" onClick={onClose} type="button">

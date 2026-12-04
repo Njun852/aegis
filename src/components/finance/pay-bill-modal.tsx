@@ -9,6 +9,7 @@ import { Button } from "@/components/ui";
 import { formatMoney } from "@/lib/format";
 import { amountInput, parseAmount } from "@/lib/quotations";
 import { useFee } from "./fee-fields";
+import { usePapers } from "./payment-papers-field";
 import { usePcv } from "./pcv-field";
 import type { BillSummary, FeeRule, MoneyAccountSummary } from "@/types";
 
@@ -41,6 +42,7 @@ export function PayBillModal({
   const [pending, startTransition] = useTransition();
   const fee = useFee(feeRules, parseAmount(amount) || 0, "out");
   const pcv = usePcv(accounts.find((account) => account.ref === accountRef), true);
+  const paper = usePapers(today, "out");
 
   const save = () => {
     const amountCents = parseAmount(amount);
@@ -52,13 +54,14 @@ export function PayBillModal({
       setError(`That is more than the ${formatMoney(bill.outstandingCents)} still owed.`);
       return;
     }
-    if (pcv.problem ?? fee.problem) {
-      setError(pcv.problem ?? fee.problem);
+    const papersProblem = pcv.isCash ? null : paper.problem;
+    if (pcv.problem ?? fee.problem ?? papersProblem) {
+      setError(pcv.problem ?? fee.problem ?? papersProblem);
       return;
     }
     setError(null);
     startTransition(async () => {
-      const result = await payBillAction(bill.ref, { accountRef, amountCents, fee: fee.fee, paidOn, note, pcvNo: pcv.pcvNo });
+      const result = await payBillAction(bill.ref, { accountRef, amountCents, fee: fee.fee, paidOn, note, pcvNo: pcv.pcvNo, papers: pcv.isCash ? undefined : paper.papers });
       if (!result.ok) {
         setError(result.error);
         toast({ tone: "error", title: "Payment not recorded", description: result.error, key: "finance-pay" });
@@ -96,7 +99,8 @@ export function PayBillModal({
       {accounts.length === 0 && <Notice tone="warning">Add the account it was paid from on the Accounts tab first.</Notice>}
       <div style={{ fontSize: "12.5px", color: "var(--text-secondary)" }}>
         {bill.ref}
-        {bill.reference ? ` · ${bill.reference}` : ""} · {formatMoney(bill.outstandingCents)} still owed of {formatMoney(bill.amountCents)}
+        {bill.reference ? ` · ${bill.reference}` : ""}
+        {bill.poNumber ? ` · PO ${bill.poNumber}` : ""} · {formatMoney(bill.outstandingCents)} still owed of {formatMoney(bill.amountCents)}
       </div>
       <div className="grid grid-cols-1 gap-3.5 wide:grid-cols-2">
         <Field label="Paid from" required>
@@ -115,10 +119,11 @@ export function PayBillModal({
           <input style={INPUT} type="date" value={paidOn} min={bill.billDate} max={today} onChange={(event) => setPaidOn(event.target.value)} />
         </Field>
         {pcv.field}
-        <Field label="Note" hint={pcv.isCash ? "Who received it, what it was for." : "Cheque number, reference, who paid."}>
+        <Field label="Note" hint={pcv.isCash ? "Who received it, what it was for." : "Transfer reference, who picked it up."}>
           <input style={INPUT} value={note} maxLength={200} onChange={(event) => setNote(event.target.value)} />
         </Field>
       </div>
+      {!pcv.isCash && paper.fields}
       {fee.fields}
     </Modal>
   );

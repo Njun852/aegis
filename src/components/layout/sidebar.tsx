@@ -2,6 +2,7 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import { signOutAction } from "@/app/actions/auth";
+import { queueBootScreen } from "@/components/auth/boot-screen";
 import { useBusiness } from "@/components/business/business-provider";
 import { BusinessSwitcher } from "@/components/business/business-switcher";
 import { Avatar, Button, IconButton, NavItem, UserChip } from "@/components/ui";
@@ -296,7 +297,11 @@ export function Sidebar({
               size="sm"
               icon="log-out"
               fullWidth
-              onClick={() => signOutAction()}
+              onClick={() => {
+                // The start-up screen plays as the sign-in page opens.
+                queueBootScreen();
+                void signOutAction();
+              }}
             >
               Log out
             </Button>

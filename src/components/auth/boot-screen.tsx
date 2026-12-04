@@ -1,7 +1,7 @@
 "use client";
 
 import { Alfa_Slab_One, Exo_2, Share_Tech_Mono } from "next/font/google";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { preload } from "react-dom";
 import styles from "./boot-screen.module.css";
 
@@ -27,35 +27,29 @@ const mono = Share_Tech_Mono({ subsets: ["latin"], weight: "400", variable: "--b
  * meaning typed out beside its letter. The bar and the status are live on
  * top, placed where the picture has them.
  *
- * It is decoration, so it must never stand between someone and the form: on
- * the sign-in page it plays once per browser session, lasts about six
- * seconds, any click or key skips it, and with reduced motion it shows the
- * finished frame briefly and fades without animating.
+ * It plays at three moments only (3 Dec 2026): when a page first loads (a
+ * new tab, a refresh, typing an address), on signing in as the app opens,
+ * and on signing out as the sign-in page opens. Moving between pages, and
+ * coming back to the tab, never plays it. Each time is the same six seconds.
  *
- * Inside the app (`trigger="return"`) it plays again each time the person
- * comes back to the AEGIS tab after being away for a moment, as a quick
- * replay of under two seconds; a click or key skips it.
+ * It is decoration, so it must never stand between someone and their work:
+ * any click or key skips it, and with reduced motion it shows the finished
+ * frame briefly and fades without animating.
+ *
+ * Both the sign-in page and the app shell render it; it decides on mount
+ * whether this is one of those moments. Sign-in and sign-out are client
+ * navigations within the same page, so they ask for it beforehand with
+ * `queueBootScreen()`.
  */
 
-const SEEN_KEY = "aegis.boot.seen";
+/** Set by `queueBootScreen()` for the next screen that mounts. */
+const QUEUED_KEY = "aegis.boot.queued";
 const DURATION_MS = 6000;
-/**
- * Coming back to the tab plays a quick replay (25 Nov 2026): the full six
- * seconds is for sign-in and sign-out only, and was too long to sit through
- * each time someone switched back to AEGIS.
- */
-const RETURN_DURATION_MS = 1800;
 const REDUCED_MS = 900;
-/** The fade at the end; shorter on the quick replay. */
+/** The fade at the end. */
 const LEAVE_MS = 700;
-const RETURN_LEAVE_MS = 350;
 /** The plate is waited for this long at most before the sequence starts anyway. */
 const LOAD_WAIT_MS = 800;
-/**
- * Away from the tab at least this long before coming back replays it, so a
- * glance at another tab or a quick Alt+Tab does not cost six seconds.
- */
-const RETURN_AFTER_MS = 3000;
 
 const ASSET = "/brand";
 
@@ -93,73 +87,80 @@ const STARS = [
   { x: 96, y: 41, d: 0.2 },
 ];
 
-function readSeen(): boolean {
+/**
+ * Whether a screen has already mounted in this page. Module state lives as
+ * long as the page does: a refresh or a new tab starts it over, a move to
+ * another page within the app does not.
+ */
+let shownInThisPage = false;
+
+function isQueued(): boolean {
   try {
-    return window.sessionStorage.getItem(SEEN_KEY) === "1";
+    return window.sessionStorage.getItem(QUEUED_KEY) === "1";
   } catch {
     return false;
   }
 }
 
-/**
- * Whether this session had already seen the screen when the page loaded. Read
- * once, before anything marks it seen, so the fade-out after a first viewing
- * is not cut short by the flag it sets.
- */
-const seenOnLoad = typeof window === "undefined" ? false : readSeen();
-const noSubscription = () => () => {};
-
-function markSeen() {
+function clearQueued() {
   try {
-    window.sessionStorage.setItem(SEEN_KEY, "1");
+    window.sessionStorage.removeItem(QUEUED_KEY);
   } catch {
-    // Private windows can refuse storage; the screen then simply shows again.
+    // Private windows can refuse storage; there is then nothing to clear.
   }
 }
 
-export function BootScreen({ trigger = "load" }: { trigger?: "load" | "return" } = {}) {
-  const onReturn = trigger === "return";
-  preload(`${ASSET}/boot-plate.jpg`, { as: "image", fetchPriority: onReturn ? "low" : "high" });
-  preload(`${ASSET}/boot-logo.png`, { as: "image", fetchPriority: onReturn ? "low" : "high" });
+/** Plays the screen on the next one to mount: call just before signing in or out. */
+export function queueBootScreen() {
+  try {
+    window.sessionStorage.setItem(QUEUED_KEY, "1");
+  } catch {
+    // Without storage the sign-in or sign-out simply goes ahead without it.
+  }
+}
 
-  // Shown on the server render so the form never flashes before it; hidden on
-  // the first client pass when this session has already seen it. The return
-  // screen starts hidden and waits for the tab to be left and come back to.
-  const seen = useSyncExternalStore(noSubscription, () => seenOnLoad, () => false);
-  const alreadySeen = !onReturn && seen;
-  const [phase, setPhase] = useState<"waiting" | "playing" | "leaving" | "done">(onReturn ? "done" : "waiting");
+/** Takes back a queued screen, when the sign-in it was for failed. */
+export function cancelBootScreen() {
+  clearQueued();
+}
+
+/**
+ * Whether this mount is one of the three moments. On the server it is always
+ * shown, so a page's first paint is the screen and the form never flashes
+ * before it; the first client render of a page agrees, since nothing has
+ * mounted in it yet.
+ */
+function shouldPlay(): boolean {
+  if (typeof window === "undefined") return true;
+  return !shownInThisPage || isQueued();
+}
+
+export function BootScreen() {
+  preload(`${ASSET}/boot-plate.jpg`, { as: "image", fetchPriority: "high" });
+  preload(`${ASSET}/boot-logo.png`, { as: "image", fetchPriority: "high" });
+
+  // Decided once per mount and kept: reading only here, and marking in the
+  // effect below, keeps a development double render from deciding twice.
+  const [phase, setPhase] = useState<"waiting" | "playing" | "leaving" | "done">(() =>
+    shouldPlay() ? "waiting" : "done",
+  );
   const [progress, setProgress] = useState(0);
   const started = useRef(0);
 
+  useEffect(() => {
+    shownInThisPage = true;
+    clearQueued();
+  }, []);
+
   const finish = useCallback(() => {
-    markSeen();
     setPhase((current) => (current === "waiting" || current === "playing" ? "leaving" : current));
   }, []);
 
   /** The plate has loaded, or waiting for it has gone on long enough. */
   const begin = useCallback(() => setPhase((current) => (current === "waiting" ? "playing" : current)), []);
 
-  // Coming back to the tab after being away: play it from the start.
-  useEffect(() => {
-    if (!onReturn) return;
-    let hiddenAt: number | null = document.visibilityState === "hidden" ? performance.now() : null;
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") {
-        hiddenAt = performance.now();
-        return;
-      }
-      const away = hiddenAt === null ? 0 : performance.now() - hiddenAt;
-      hiddenAt = null;
-      if (away < RETURN_AFTER_MS) return;
-      setProgress(0);
-      setPhase("waiting");
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [onReturn]);
-
-  const showing = !alreadySeen && phase !== "done";
-  const waiting = !alreadySeen && phase === "waiting";
+  const showing = phase !== "done";
+  const waiting = phase === "waiting";
 
   useEffect(() => {
     if (!waiting) return;
@@ -175,9 +176,9 @@ export function BootScreen({ trigger = "load" }: { trigger?: "load" | "return" }
   }, [showing, finish]);
 
   useEffect(() => {
-    if (alreadySeen || phase !== "playing") return;
+    if (phase !== "playing") return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const total = reduced ? REDUCED_MS : onReturn ? RETURN_DURATION_MS : DURATION_MS;
+    const total = reduced ? REDUCED_MS : DURATION_MS;
     started.current = performance.now();
 
     // An interval rather than animation frames: browsers stop frames in a
@@ -191,15 +192,15 @@ export function BootScreen({ trigger = "load" }: { trigger?: "load" | "return" }
       }
     }, 40);
     return () => clearInterval(timer);
-  }, [alreadySeen, phase, finish, onReturn]);
+  }, [phase, finish]);
 
   useEffect(() => {
     if (phase !== "leaving") return;
-    const timer = setTimeout(() => setPhase("done"), onReturn ? RETURN_LEAVE_MS : LEAVE_MS);
+    const timer = setTimeout(() => setPhase("done"), LEAVE_MS);
     return () => clearTimeout(timer);
-  }, [phase, onReturn]);
+  }, [phase]);
 
-  if (alreadySeen || phase === "done") return null;
+  if (phase === "done") return null;
 
   /** A part shows once the timer passes its moment; the class carries the transition. */
   const at = (moment: number) => (phase !== "waiting" && progress >= moment ? styles.shown : "");
@@ -213,7 +214,7 @@ export function BootScreen({ trigger = "load" }: { trigger?: "load" | "return" }
 
   return (
     <div
-      className={`${styles.screen} ${onReturn ? styles.quick : ""} ${slab.variable} ${squared.variable} ${mono.variable} ${phase === "leaving" ? styles.leaving : ""}`}
+      className={`${styles.screen} ${slab.variable} ${squared.variable} ${mono.variable} ${phase === "leaving" ? styles.leaving : ""}`}
       role="status"
       aria-label="AEGIS is starting. Press any key or click to skip."
       onClick={finish}

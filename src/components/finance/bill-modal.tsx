@@ -54,6 +54,7 @@ export function BillModal({
   const toast = useToast();
   const [payee, setPayee] = useState(bill?.payee ?? receipt?.supplierName ?? company?.name ?? "");
   const [reference, setReference] = useState(bill?.reference ?? receipt?.receiptNo ?? "");
+  const [poNumber, setPoNumber] = useState(bill?.poNumber ?? receipt?.poNumber ?? "");
   const [category, setCategory] = useState<ExpenseCategory>(bill?.category ?? "parts");
   const [billDate, setBillDate] = useState(bill?.billDate ?? receipt?.receivedDate ?? today);
   const [dueDate, setDueDate] = useState(() => {
@@ -125,6 +126,7 @@ export function BillModal({
       supplierRef,
       receiptRef: receipt?.ref ?? null,
       reference,
+      poNumber,
       billDate,
       dueDate,
       amountCents,
@@ -227,8 +229,11 @@ export function BillModal({
             ))}
           </datalist>
         </Field>
-        <Field label="Invoice / reference">
-          <input style={INPUT} value={reference} maxLength={80} placeholder="Their invoice or receipt number" onChange={(event) => setReference(event.target.value)} />
+        <Field label="CSI / DR / SI no." hint="The number on their invoice or delivery receipt.">
+          <input style={INPUT} value={reference} maxLength={80} placeholder="CSI 1136, DR 15926" onChange={(event) => setReference(event.target.value)} />
+        </Field>
+        <Field label="PO no." hint="The shop's PO it was ordered on.">
+          <input style={INPUT} value={poNumber} maxLength={40} placeholder="35680" onChange={(event) => setPoNumber(event.target.value)} />
         </Field>
         <Field label="Category" required>
           <select style={locked(SELECT, moneyLocked)} value={category} disabled={moneyLocked} onChange={(event) => setCategory(event.target.value as ExpenseCategory)}>
