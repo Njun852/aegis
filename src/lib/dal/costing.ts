@@ -54,6 +54,8 @@ function toRecords(
       .map((line): CostingRecord => {
         const purpose = purposeOf(line);
         const job = purpose.jobOrderRef ? (jobs.get(purpose.jobOrderRef) ?? null) : null;
+        // A line imported from the old sheet has no job order: the sheet's own columns stand in.
+        const sheet = job ? null : (line.sheet ?? null);
         return {
           key: `${doc.ref}:${line.id}`,
           receiptRef: doc.ref,
@@ -75,9 +77,9 @@ function toRecords(
           jobLineId: job?.lines.some((entry) => entry.id === purpose.jobLineId) ? purpose.jobLineId : null,
           jobCancelled: job?.status === "Cancelled",
           plate: job?.vehicle.plate ?? "",
-          makeModel: job?.vehicle.makeModel ?? "",
-          chargeTo: job ? chargeTo(job.billTo) : "",
-          drNos: job?.drNos ?? [],
+          makeModel: job?.vehicle.makeModel ?? sheet?.vehicle ?? "",
+          chargeTo: job ? chargeTo(job.billTo) : (sheet?.chargeTo ?? ""),
+          drNos: job?.drNos ?? sheet?.drNos ?? [],
         };
       }),
   );

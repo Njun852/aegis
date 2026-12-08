@@ -161,6 +161,25 @@ export interface ReceiptLine {
   purpose?: PurchasePurpose | null;
   /** Absent or null when the supplier gave none. The unit cost is already net of it. */
   discount?: LineDiscount | null;
+  /** Only on lines imported from the old COSTING RECORDS sheet, which have no job order. */
+  sheet?: ReceiptLineSheet | null;
+}
+
+/**
+ * What the old COSTING RECORDS sheet said about a line (imported 8 Dec 2026).
+ * Costing shows it where a job order would give the car, customer and DR.
+ */
+export interface ReceiptLineSheet {
+  /** The VEHICLE column as written, "HILUX / LAL-2615". */
+  vehicle: string;
+  chargeTo: string;
+  drNos: string[];
+  /** AUGUST2024's JO# column. */
+  jobOrderNo?: string;
+  /** The workbook, sheet and row it came from. */
+  from: string;
+  /** What the import had to assume: a missing date, quantity or price. */
+  note?: string;
 }
 
 export interface ReceiptDocument {

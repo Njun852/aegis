@@ -1582,6 +1582,52 @@ date, which leaves it in Receivables. Remarks go on the daily sales sheet
   red, then the day's totals and the month to date. A charge paid later adds no
   row. Open to everyone with Finance.
 
+## Spreadsheet import into production (8 Dec 2026)
+
+At the owner's request, the shop's three workbooks were imported into
+production AUTOBLITZ (BIZ-1001), after the 8 Dec wipe left it empty:
+*PAYABLES ACCOUNT 2026*, *OTHERS COMPANY ACCOUNT RECEIVABLES* and *COSTING
+RECORDS*, everything in them. This reverses Costing's earlier "nothing is
+imported from the old sheet".
+
+- **Written:** 61 suppliers (SP-1001…), 4,110 cost-only receipts with 6,387
+  lines (GR-1001…, no stock moved), the price book built from them (3,014
+  entries, 5,338 cost changes), 2,046 bills (BL-) with 1,824 payments, 918
+  invoices (INV-) with 824 collections (PY-), document types for 50 clients,
+  and audit lines. Open on import: AP ₱1,710,891.86 (225 bills), AR
+  ₱2,322,075.18 (130 invoices), each supplier and customer equal to their
+  sheet's balance. 1,601 bills carry `receiptRef` to the receipt with the same
+  supplier and invoice number.
+- **One account for all of it:** the sheets do not say which bank account a
+  payment went through, so every payment and collection is on MA-1001
+  "Imported from spreadsheets". It ends at ₱13,500,143.21 (₱20.97M in,
+  ₱7.47M out) and so inflates Cash + Bank and the position on the Overview.
+  The owner chose to leave it; a count in Finance > Accounts corrects it.
+- **How rows were read:** a paid row (PAID, PDC, OFFSET, or a cheque or OR)
+  is one payment of what it settled, dated its OR date, else cheque date, else
+  the row's date; a 2307 amount goes on the collection (`form2307Cents`) and
+  the invoice is settled gross. Summary sheets (AGING ACCOUNT, SUMMARY AR
+  2026, SUMMARY ATHREN, summary athren, MA-A MONITORING) and the SUMIFRU
+  in/out logs were not imported: they repeat rows already counted. MERL
+  COLLANTES is one ₱102,800 bill with three instalments. Typos are fixed and
+  noted on the record: future or wrong-century dates, text dates ("1010-26"),
+  ROAN WEE's discount. Every record says which sheet and row it came from (a
+  bill's remarks, an invoice's follow-up remarks, a payment's note, a receipt's
+  notes, each line's `sheet.from`).
+- **Costing:** imported lines have no job order, so `ReceiptLine.sheet`
+  (`ReceiptLineSheet` in `src/types/purchasing.ts`) keeps the sheet's VEHICLE,
+  CHARGE TO and DR #, and `toRecords` (`src/lib/dal/costing.ts`) shows them
+  where a job order would. Purpose: STOCKING → stock, SHOP USE → shop, a line
+  with no car, customer or DR → stock, anything else → job (no job order).
+  The parts-charged and profit tiles count job orders only, so they stay ₱0
+  for imported months.
+- **Undo:** every record carries `importBatch: "sheets-2026-12-08"`. On the
+  server, `/root/backups/aegis/import-2026-12-08/import.mjs` with `--undo`
+  (and `--write` to act) removes exactly those records. The database before
+  the import is `/root/backups/aegis/aegis-db-20261208-064953.archive.gz`.
+  Month-end reports generated after the import are not tagged; remove those
+  with the records if undoing.
+
 ## Known issue
 
 The booking drawer's timeline (`bookingTimeline`, `src/lib/bookings.ts`) shows
