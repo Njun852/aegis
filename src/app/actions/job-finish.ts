@@ -5,6 +5,7 @@ import { requireModule } from "@/lib/dal/businesses";
 import { DuplicateError, financeActor } from "@/lib/dal/finance";
 import { finishJobOrder, type FinishedJob } from "@/lib/dal/job-finish";
 import { findJobOrder } from "@/lib/dal/job-orders";
+import { recordJobService } from "@/lib/dal/job-service";
 import { notifyOwner } from "@/lib/dal/owner-alerts";
 import { InputError } from "@/lib/dal/refs";
 import { jobText } from "@/lib/owner-alerts";
@@ -14,7 +15,7 @@ import { isDateKey } from "@/lib/quotations";
 import type { DuplicateMatch, FinishJobInput } from "@/types";
 
 type FinishResult =
-  | ({ ok: true } & FinishedJob)
+  | ({ ok: true; serviceNote: string | null } & FinishedJob)
   | { ok: false; error: string; duplicates?: DuplicateMatch[]; takenBy?: string };
 
 const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
@@ -58,13 +59,21 @@ export async function finishJobOrderAction(rawRef: string, raw: FinishJobInput, 
       const { drNo, jobRef } = result.takenBy;
       return { ok: false, error: `DR No. ${drNo} is already on ${jobRef}.`, takenBy: jobRef };
     }
+    // The car's history, and so its next Text Blast reminder, start again from this job.
+    const serviceNote = business.modules.includes("crm")
+      ? await recordJobService(ref, saleDate, { businessId: business.id, reminders: business.modules.includes("sms") })
+      : null;
+    if (serviceNote) {
+      revalidatePath("/crm");
+      revalidatePath("/text-blast");
+    }
     const job = await findJobOrder(ref);
     await notifyOwner(
       "jobs",
       `job:${ref}:Completed`,
       jobText(business.name, ref, "Completed", job ? job.billTo.name || job.billTo.company : ""),
     );
-    return { ok: true, ...result.finished };
+    return { ok: true, ...result.finished, serviceNote };
   } catch (error) {
     if (error instanceof DuplicateError) return { ok: false, error: error.message, duplicates: error.matches };
     if (error instanceof InputError) return { ok: false, error: error.message };

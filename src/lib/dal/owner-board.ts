@@ -436,6 +436,7 @@ async function fleetSection(business: BusinessDocument, now: Date) {
             lastServiceKm: last?.odometerKm ?? null,
             currentKm: vehicle.odometerKm,
             intervalMonths: vehicle.intervalMonths,
+            intervalDays: vehicle.intervalDays ?? null,
             intervalKm: vehicle.intervalKm,
           },
           now,

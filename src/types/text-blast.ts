@@ -6,8 +6,11 @@
 
 export type SmsStatus = "queued" | "sent" | "failed" | "expired";
 
-/** Why a text exists: the automatic sweep, or a person pressing "Send reminder". */
-export type SmsKind = "service-due" | "manual";
+/**
+ * Why a text exists: the automatic sweep, a person pressing "Send reminder",
+ * or a message a person wrote themselves on the New message tab.
+ */
+export type SmsKind = "service-due" | "manual" | "custom";
 
 /** Per-business settings, stored on the business record. */
 export interface TextBlastConfig {
@@ -37,7 +40,9 @@ export interface SmsMessageDocument {
   businessId: string;
   ref: string;
   kind: SmsKind;
+  /** "" on a `custom` text, which is about no car. */
   vehicleRef: string;
+  /** "" on a `custom` text sent to a number typed in by hand. */
   customerRef: string;
   /** E.164, "+639171234567". */
   to: string;
@@ -47,7 +52,8 @@ export interface SmsMessageDocument {
   /**
    * The due date this reminder is for, "2026-10-02". With `vehicleRef` it is
    * unique, which is what holds a car to one reminder per due date however
-   * often the sweep runs.
+   * often the sweep runs. A `custom` text has no due date: it carries its own
+   * `ref` here, which keeps it unique under the same index.
    */
   dueKey: string;
   status: SmsStatus;
@@ -104,9 +110,24 @@ export interface ReminderRow {
   optedOut: boolean;
   /** "Oct 2, 2026", or null with no service on record. */
   dueDay: string | null;
+  /** "Apr 2, 2026", the latest service on record, or null with none. */
+  lastServiceDay: string | null;
+  /** How often the car is serviced, which sets the due date. */
+  intervalMonths: number;
+  intervalDays: number | null;
   outcome: ReminderOutcome;
   /** The text as it would read for this car, for the preview. */
   preview: string;
+}
+
+/** A customer as the New message tab lists them. */
+export interface TextBlastRecipient {
+  ref: string;
+  name: string;
+  phone: string;
+  optedOut: boolean;
+  /** Whether the number on file is a Philippine mobile a text can reach. */
+  mobile: boolean;
 }
 
 /** What one run of the sweep did. */

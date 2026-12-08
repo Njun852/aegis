@@ -1,10 +1,15 @@
 import "server-only";
 
+import { manilaDateKey } from "@/lib/booking-slots";
 import { normalizeModules } from "@/lib/data/businesses";
+import { MAX_INTERVAL, describeSchedule } from "@/lib/fleet";
+import type { IntervalUnit } from "@/lib/fleet";
 import { formatStamp } from "@/lib/format";
 import { vehicleLabel } from "@/lib/fleet";
-import { getSmsProvider } from "@/lib/sms/provider";
+import type { SmsProvider, SmsSendResult } from "@/lib/sms/provider";
 import {
+  CUSTOM_PLACEHOLDERS,
+  MAX_CUSTOM_RECIPIENTS,
   MAX_LEAD_DAYS,
   MAX_TEMPLATE_LENGTH,
   QUEUE_EXPIRY_DAYS,
@@ -12,6 +17,7 @@ import {
   effectiveTemplate,
   formatKey,
   isSendingHour,
+  parseNumbers,
   reminderDecision,
   renderTemplate,
   toE164,
@@ -19,6 +25,7 @@ import {
 } from "@/lib/text-blast";
 import { businessesCollection, getDb } from "./db";
 import { InputError, isDuplicateKey } from "./refs";
+import { smsProviderFor } from "./sms-sender";
 import type {
   BusinessDocument,
   CustomerDocument,
@@ -28,6 +35,7 @@ import type {
   SmsMessage,
   SmsMessageDocument,
   SweepResult,
+  TextBlastRecipient,
   TextBlastSettings,
   VehicleDocument,
 } from "@/types";
@@ -182,6 +190,7 @@ export async function listReminderRows(businessId: string, now = new Date()): Pr
       {
         lastServiceAt: lastService.get(vehicle.ref) ?? null,
         intervalMonths: vehicle.intervalMonths,
+        intervalDays: vehicle.intervalDays ?? null,
         ownerPhone: owner?.phone ?? "",
         ownerOptedOut: owner?.smsOptOut ?? false,
         leadDays,
@@ -204,6 +213,9 @@ export async function listReminderRows(businessId: string, now = new Date()): Pr
       ownerPhone: owner?.phone ?? "",
       optedOut: owner?.smsOptOut ?? false,
       dueDay: outcome.dueKey ? formatKey(outcome.dueKey) : null,
+      lastServiceDay: lastService.has(vehicle.ref) ? formatKey(manilaDateKey(lastService.get(vehicle.ref)!)) : null,
+      intervalMonths: vehicle.intervalMonths,
+      intervalDays: vehicle.intervalDays ?? null,
       outcome,
       preview: renderTemplate(template, {
         name: owner?.name ?? "",
@@ -215,6 +227,91 @@ export async function listReminderRows(businessId: string, now = new Date()): Pr
       }),
     };
   });
+}
+
+// ---- One car ----------------------------------------------------------------
+
+/**
+ * How often one car is serviced, which is what its due date and so its
+ * reminder count from. Months stay in `intervalMonths`, as Fleet has always
+ * kept them; days and weeks go in `intervalDays`, which then wins.
+ */
+export async function setVehicleSchedule(
+  businessId: string,
+  vehicleRef: string,
+  input: { count: number; unit: IntervalUnit },
+): Promise<string> {
+  const { count, unit } = input;
+  if (!(unit in MAX_INTERVAL)) throw new InputError("Choose days, weeks or months.");
+  const max = MAX_INTERVAL[unit];
+  if (!Number.isInteger(count) || count < 1 || count > max) {
+    throw new InputError(`Enter a whole number of ${unit}s from 1 to ${max}.`);
+  }
+
+  const db = await getDb();
+  const vehicles = db.collection<VehicleDocument>("vehicles");
+  const update =
+    unit === "month"
+      ? { $set: { intervalMonths: count, intervalDays: null } }
+      : { $set: { intervalDays: unit === "week" ? count * 7 : count } };
+  const result = await vehicles.updateOne({ businessId, ref: vehicleRef }, update);
+  if (result.matchedCount === 0) throw new InputError(`${vehicleRef} is no longer on file.`);
+
+  // A text written for the old due date and not sent yet would now be for the wrong day.
+  await retireRemindersForServicedCar(businessId, vehicleRef, "Schedule changed before it was sent");
+
+  const vehicle = await vehicles.findOne({ businessId, ref: vehicleRef });
+  const schedule = vehicle ? describeSchedule({ intervalMonths: vehicle.intervalMonths, intervalDays: vehicle.intervalDays }) : "";
+  const next = await describeNextReminder(businessId, vehicleRef);
+  return [`Serviced ${schedule}.`, next].filter(Boolean).join(" ");
+}
+
+/**
+ * Retires the texts still waiting for a car whose due date has just moved: it
+ * was serviced, or its schedule changed. Only texts for a due date other than
+ * the car's current one go; sent ones are history and stay.
+ */
+export async function retireRemindersForServicedCar(
+  businessId: string,
+  vehicleRef: string,
+  why: string,
+  now = new Date(),
+): Promise<number> {
+  const row = (await listReminderRows(businessId, now)).find((entry) => entry.vehicleRef === vehicleRef);
+  const current = row?.outcome.dueKey ?? null;
+  const collection = await messages();
+  const result = await collection.updateMany(
+    {
+      businessId,
+      vehicleRef,
+      status: "queued",
+      kind: { $in: ["service-due", "manual"] },
+      ...(current ? { dueKey: { $ne: current } } : {}),
+    },
+    { $set: { status: "expired", statusNote: why } },
+  );
+  return result.modifiedCount;
+}
+
+/** One sentence on when this car is next reminded, or null when it is not on file. */
+export async function describeNextReminder(businessId: string, vehicleRef: string, now = new Date()): Promise<string | null> {
+  const row = (await listReminderRows(businessId, now)).find((entry) => entry.vehicleRef === vehicleRef);
+  if (!row) return null;
+  const business = await findBusiness(businessId);
+  const automatic = business?.textBlast?.enabled ?? false;
+  const { outcome } = row;
+
+  if (outcome.kind === "skip") {
+    if (outcome.reason === "opted-out") return "No reminder: the customer has reminders switched off.";
+    if (outcome.reason === "no-mobile") return "No reminder: the owner has no mobile number on file.";
+    if (outcome.reason === "no-history") return null;
+  }
+  const due = outcome.dueKey ? formatKey(outcome.dueKey) : null;
+  if (!due) return null;
+  if (!automatic) return `Next service due ${due}. Automatic reminders are off, so no text goes out by itself.`;
+  if (outcome.kind === "wait") return `Next service due ${due}; the reminder text goes out ${formatKey(outcome.sendOn)}.`;
+  if (outcome.kind === "send") return `Next service due ${due}; the reminder goes out within 15 minutes.`;
+  return `Next service due ${due}.`;
 }
 
 // ---- Messages ---------------------------------------------------------------
@@ -230,10 +327,55 @@ export async function countSentSince(businessId: string, since: Date): Promise<n
   return collection.countDocuments({ businessId, status: "sent", sentAt: { $gte: since } });
 }
 
+async function highestRef(businessId: string): Promise<number> {
+  const collection = await messages();
+  const refs = await collection.find({ businessId }, { projection: { _id: 0, ref: 1 } }).toArray();
+  return refs.reduce((max, doc) => {
+    const parsed = Number.parseInt(doc.ref.replace("SM-", ""), 10);
+    return Number.isFinite(parsed) && parsed > max ? parsed : max;
+  }, 1000);
+}
+
 /**
- * Writes one text as queued. Returns false when one already exists for this
- * car and due date: the unique index refuses the second, which is what makes
- * the sweep safe to run as often as it likes.
+ * Hands one queued text to the provider and records exactly what it reported.
+ * A text is "sent" only when the provider said it accepted it. Only a text
+ * still queued is touched, so two callers cannot send the same one twice.
+ * True when accepted, false when refused, null when it was no longer queued.
+ */
+async function deliver(businessId: string, ref: string, provider: SmsProvider): Promise<boolean | null> {
+  const collection = await messages();
+  const message = await collection.findOne({ businessId, ref, status: "queued" });
+  if (!message) return null;
+
+  let result: SmsSendResult;
+  try {
+    result = await provider.send(message.to, message.body);
+  } catch (error) {
+    result = { ok: false, error: error instanceof Error ? error.message : "The provider failed." };
+  }
+  await collection.updateOne(
+    { businessId, ref, status: "queued" },
+    result.ok
+      ? { $set: { status: "sent", statusNote: `Accepted by ${provider.name}`, provider: provider.name, providerMessageId: result.id, sentAt: new Date() } }
+      : { $set: { status: "failed", statusNote: result.error, provider: provider.name } },
+  );
+  return result.ok;
+}
+
+/** What became of a text a person sent, in words for the toast. */
+async function deliverNow(businessId: string, ref: string): Promise<string> {
+  const provider = await smsProviderFor(businessId);
+  if (!provider) return `Written, not sent: ${NO_PROVIDER.toLowerCase()}.`;
+  if ((await deliver(businessId, ref, provider)) !== false) return `Sent through ${provider.name}.`;
+  const collection = await messages();
+  const failed = await collection.findOne({ businessId, ref });
+  return `Not sent: ${failed?.statusNote ?? "the provider refused it"}.`;
+}
+
+/**
+ * Writes one text as queued and returns its ref. Returns null when one already
+ * exists for this car and due date: the unique index refuses the second, which
+ * is what makes the sweep safe to run as often as it likes.
  */
 async function writeMessage(
   businessId: string,
@@ -241,22 +383,17 @@ async function writeMessage(
   dueKey: string,
   kind: SmsKind,
   now: Date,
-): Promise<boolean> {
+): Promise<string | null> {
   const to = toE164(row.ownerPhone);
-  if (!to) return false;
+  if (!to) return null;
   const collection = await messages();
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const refs = await collection.find({ businessId }, { projection: { _id: 0, ref: 1 } }).toArray();
-    const highest = refs.reduce((max, doc) => {
-      const parsed = Number.parseInt(doc.ref.replace("SM-", ""), 10);
-      return Number.isFinite(parsed) && parsed > max ? parsed : max;
-    }, 1000);
-
+    const ref = `SM-${(await highestRef(businessId)) + 1}`;
     try {
       await collection.insertOne({
         businessId,
-        ref: `SM-${highest + 1}`,
+        ref,
         kind,
         vehicleRef: row.vehicleRef,
         customerRef: row.customerRef,
@@ -265,15 +402,15 @@ async function writeMessage(
         segments: countSegments(row.preview).segments,
         dueKey,
         status: "queued",
-        statusNote: getSmsProvider() ? "Waiting to send" : NO_PROVIDER,
+        statusNote: (await smsProviderFor(businessId)) ? "Waiting to send" : NO_PROVIDER,
         provider: null,
         providerMessageId: null,
         createdAt: now,
         sentAt: null,
       });
-      return true;
+      return ref;
     } catch (error) {
-      if (isDuplicateKey(error, "vehicleRef")) return false;
+      if (isDuplicateKey(error, "vehicleRef")) return null;
       // A lost race for the ref: take the next number.
       if (!isDuplicateKey(error, "ref")) throw error;
     }
@@ -284,13 +421,15 @@ async function writeMessage(
 /**
  * A reminder a person asked for, for a car the sweep leaves alone because it
  * is long overdue. Still one per due date, still never to someone who opted
- * out or has no mobile.
+ * out or has no mobile. A person pressed Send, so it goes to the provider at
+ * once rather than waiting for a sweep that, with automatic reminders off,
+ * would never come.
  */
 export async function queueManualReminder(
   businessId: string,
   vehicleRef: string,
   now = new Date(),
-): Promise<void> {
+): Promise<string> {
   const rows = await listReminderRows(businessId, now);
   const row = rows.find((entry) => entry.vehicleRef === vehicleRef);
   if (!row) throw new InputError(`${vehicleRef} is no longer on file.`);
@@ -308,8 +447,154 @@ export async function queueManualReminder(
   }
   if (!outcome.dueKey) throw new InputError("This car has no due date yet.");
 
-  const written = await writeMessage(businessId, row, outcome.dueKey, "manual", now);
-  if (!written) throw new InputError("A reminder for this due date already exists.");
+  const ref = await writeMessage(businessId, row, outcome.dueKey, "manual", now);
+  if (!ref) throw new InputError("A reminder for this due date already exists.");
+  return deliverNow(businessId, ref);
+}
+
+// ---- Messages written by hand -----------------------------------------------
+
+/** Every customer, for the New message tab's list, textable ones first. */
+export async function listTextBlastRecipients(businessId: string): Promise<TextBlastRecipient[]> {
+  const db = await getDb();
+  const customers = await db
+    .collection<CustomerDocument>("customers")
+    .find({ businessId }, { projection: { _id: 0, ref: 1, name: 1, phone: 1, smsOptOut: 1 } })
+    .toArray();
+  return customers
+    .map((customer) => ({
+      ref: customer.ref,
+      name: customer.name,
+      phone: customer.phone,
+      optedOut: customer.smsOptOut ?? false,
+      mobile: toE164(customer.phone) !== null,
+    }))
+    .sort(
+      (a, b) =>
+        Number(a.optedOut || !a.mobile) - Number(b.optedOut || !b.mobile) || a.name.localeCompare(b.name),
+    );
+}
+
+/**
+ * A message a person wrote, to the customers they ticked and any numbers they
+ * typed. Customers who opted out or have no mobile are left out, the same as
+ * for reminders; a typed number is taken as the person's say-so. Each
+ * recipient gets one text, written first and then sent straight away.
+ */
+export async function sendCustomMessage(
+  businessId: string,
+  input: { body: string; customerRefs: string[]; numbers: string },
+  now = new Date(),
+): Promise<string> {
+  const body = input.body.trim();
+  if (!body) throw new InputError("Write a message first.");
+  if (body.length > MAX_TEMPLATE_LENGTH) {
+    throw new InputError(`Keep the message under ${MAX_TEMPLATE_LENGTH} characters.`);
+  }
+  const unknown = unknownPlaceholders(body, CUSTOM_PLACEHOLDERS);
+  if (unknown.length > 0) {
+    throw new InputError(
+      `A message written by hand can use only {${CUSTOM_PLACEHOLDERS.join("}, {")}}, not {${unknown.join("}, {")}}.`,
+    );
+  }
+
+  const typed = parseNumbers(input.numbers);
+  if (typed.invalid.length > 0) {
+    throw new InputError(`Not a mobile number: ${typed.invalid.slice(0, 3).join(", ")}. Use the 09XX XXX XXXX form.`);
+  }
+
+  const business = await findBusiness(businessId);
+  if (!business) throw new InputError("That business is no longer on file.");
+
+  const wanted = new Set(input.customerRefs.map(String));
+  const db = await getDb();
+  const customers = wanted.size
+    ? await db.collection<CustomerDocument>("customers").find({ businessId, ref: { $in: [...wanted] } }).toArray()
+    : [];
+
+  // One text per number: a customer ticked and also typed in gets one, with their name.
+  const recipients = new Map<string, { customerRef: string; name: string }>();
+  let left = 0;
+  for (const customer of customers) {
+    const to = toE164(customer.phone);
+    if (!to || customer.smsOptOut) {
+      left += 1;
+      continue;
+    }
+    if (!recipients.has(to)) recipients.set(to, { customerRef: customer.ref, name: customer.name });
+  }
+  for (const to of typed.valid) {
+    if (!recipients.has(to)) recipients.set(to, { customerRef: "", name: "" });
+  }
+
+  if (recipients.size === 0) {
+    throw new InputError(
+      left > 0
+        ? "None of the customers picked can be texted: they opted out or have no mobile number."
+        : "Pick at least one customer or type a mobile number.",
+    );
+  }
+  if (recipients.size > MAX_CUSTOM_RECIPIENTS) {
+    throw new InputError(`One message can go to at most ${MAX_CUSTOM_RECIPIENTS} people. Send it in parts.`);
+  }
+
+  const collection = await messages();
+  const provider = await smsProviderFor(businessId);
+  const refs: string[] = [];
+  let next = (await highestRef(businessId)) + 1;
+  for (const [to, recipient] of recipients) {
+    const text = renderTemplate(body, {
+      name: recipient.name.trim(),
+      business: business.name,
+      vehicle: "",
+      plate: "",
+      due: "",
+      link: "",
+    });
+
+    for (let attempt = 0; ; attempt += 1) {
+      const ref = `SM-${next}`;
+      try {
+        await collection.insertOne({
+          businessId,
+          ref,
+          kind: "custom",
+          vehicleRef: "",
+          customerRef: recipient.customerRef,
+          to,
+          body: text,
+          segments: countSegments(text).segments,
+          dueKey: ref,
+          status: "queued",
+          statusNote: provider ? "Waiting to send" : NO_PROVIDER,
+          provider: null,
+          providerMessageId: null,
+          createdAt: now,
+          sentAt: null,
+        });
+        refs.push(ref);
+        next += 1;
+        break;
+      } catch (error) {
+        // Someone else took this ref, through either unique index: read the highest again.
+        if (!isDuplicateKey(error) || attempt >= 4) throw error;
+        next = (await highestRef(businessId)) + 1;
+      }
+    }
+  }
+
+  const skipped = left > 0 ? ` ${left} left out: opted out or no mobile.` : "";
+  if (!provider) {
+    return `${refs.length} written, not sent: ${NO_PROVIDER.toLowerCase()}.${skipped}`;
+  }
+  let sent = 0;
+  let failed = 0;
+  for (const ref of refs) {
+    const ok = await deliver(businessId, ref, provider);
+    if (ok === true) sent += 1;
+    else if (ok === false) failed += 1;
+  }
+  return `${sent} sent${failed ? `, ${failed} failed (the reason is in the Outbox)` : ""}.${skipped}`;
 }
 
 // ---- The sweep --------------------------------------------------------------
@@ -367,26 +652,16 @@ export async function runReminderSweep(businessId: string, now = new Date()): Pr
       if (await writeMessage(businessId, row, row.outcome.dueKey, "service-due", now)) created += 1;
     }
 
-    const provider = getSmsProvider();
+    const provider = await smsProviderFor(businessId);
     if (provider) {
-      const queued = await collection.find({ businessId, status: "queued" }).sort({ createdAt: 1 }).toArray();
+      const queued = await collection
+        .find({ businessId, status: "queued" }, { projection: { _id: 0, ref: 1 } })
+        .sort({ createdAt: 1 })
+        .toArray();
       for (const message of queued) {
-        let result: Awaited<ReturnType<typeof provider.send>>;
-        try {
-          result = await provider.send(message.to, message.body);
-        } catch (error) {
-          result = { ok: false, error: error instanceof Error ? error.message : "The provider failed." };
-        }
-        // Recorded exactly as reported. A text is "sent" only when the provider
-        // said it accepted it.
-        await collection.updateOne(
-          { businessId, ref: message.ref, status: "queued" },
-          result.ok
-            ? { $set: { status: "sent", statusNote: `Accepted by ${provider.name}`, provider: provider.name, providerMessageId: result.id, sentAt: new Date() } }
-            : { $set: { status: "failed", statusNote: result.error, provider: provider.name } },
-        );
-        if (result.ok) sent += 1;
-        else failed += 1;
+        const ok = await deliver(businessId, message.ref, provider);
+        if (ok === true) sent += 1;
+        else if (ok === false) failed += 1;
       }
       note = `${created} written, ${sent} sent, ${failed} failed.`;
     } else {

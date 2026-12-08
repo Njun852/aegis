@@ -32,4 +32,10 @@ export const FLEET_INDEXES: FleetIndex[] = [
     keys: { businessId: 1, bookingRef: 1 },
     options: { unique: true, partialFilterExpression: { bookingRef: { $type: "string" } } },
   },
+  // One history line per finished job order, however often finishing is retried.
+  {
+    collection: "serviceRecords",
+    keys: { businessId: 1, jobOrderRef: 1 },
+    options: { unique: true, partialFilterExpression: { jobOrderRef: { $type: "string" } } },
+  },
 ];

@@ -1,6 +1,6 @@
 import { isPhilippineMobile, manilaDateKey } from "@/lib/booking-slots";
 import { phoneKey } from "@/lib/crm";
-import { addMonths } from "@/lib/fleet";
+import { nextServiceAt } from "@/lib/fleet";
 import type { ReminderOutcome, SkipReason } from "@/types";
 
 /**
@@ -24,6 +24,11 @@ export const MAX_TEMPLATE_LENGTH = 480;
 export const PLACEHOLDERS = ["name", "vehicle", "plate", "due", "business", "link"] as const;
 export type Placeholder = (typeof PLACEHOLDERS)[number];
 
+/** What a message written by hand may use: it is about a customer, not a car. */
+export const CUSTOM_PLACEHOLDERS = ["name", "business"] as const satisfies readonly Placeholder[];
+/** The most people one hand-written message goes to in one press. */
+export const MAX_CUSTOM_RECIPIENTS = 300;
+
 export const DEFAULT_TEMPLATE_WITH_LINK =
   "Hi {name}, your {vehicle} ({plate}) is due for service. Book at {link} or call us. {business}";
 export const DEFAULT_TEMPLATE =
@@ -37,9 +42,27 @@ export function effectiveTemplate(saved: string | null | undefined, hasLink: boo
 }
 
 /** Placeholders in a template that Text Blast does not know, e.g. a typo. */
-export function unknownPlaceholders(template: string): string[] {
+export function unknownPlaceholders(template: string, allowed: readonly string[] = PLACEHOLDERS): string[] {
   const found = [...template.matchAll(/\{([^{}]*)\}/g)].map((match) => match[1]);
-  return [...new Set(found.filter((name) => !PLACEHOLDERS.includes(name as Placeholder)))];
+  return [...new Set(found.filter((name) => !allowed.includes(name)))];
+}
+
+/**
+ * Numbers typed by hand, one per line or separated by commas: each as E.164,
+ * duplicates dropped, and anything that is not a Philippine mobile returned
+ * as typed so the screen can say which.
+ */
+export function parseNumbers(text: string): { valid: string[]; invalid: string[] } {
+  const valid = new Set<string>();
+  const invalid: string[] = [];
+  for (const part of text.split(/[\n,;]+/)) {
+    const typed = part.trim();
+    if (!typed) continue;
+    const e164 = toE164(typed);
+    if (e164) valid.add(e164);
+    else invalid.push(typed);
+  }
+  return { valid: [...valid], invalid };
 }
 
 /**
@@ -109,6 +132,8 @@ export interface ReminderInput {
   /** The car's latest service, or null with none on record. */
   lastServiceAt: Date | null;
   intervalMonths: number;
+  /** Set when the car's schedule is in days or weeks; it then wins over the months. */
+  intervalDays?: number | null;
   /** The owner's number as typed, or "" with no owner on file. */
   ownerPhone: string;
   ownerOptedOut: boolean;
@@ -127,7 +152,7 @@ export interface ReminderInput {
 export function reminderDecision(input: ReminderInput, now: Date): ReminderOutcome {
   if (!input.lastServiceAt) return { kind: "skip", reason: "no-history", dueKey: null };
 
-  const dueKey = manilaDateKey(addMonths(input.lastServiceAt, input.intervalMonths));
+  const dueKey = manilaDateKey(nextServiceAt(input.lastServiceAt, input));
   const skip = (reason: SkipReason): ReminderOutcome => ({ kind: "skip", reason, dueKey });
 
   if (input.ownerOptedOut) return skip("opted-out");
@@ -214,6 +239,23 @@ export function describeReminder(
     case "no-history":
       return { label: "Won't be texted", detail: "No service on record yet, so there is no due date.", tone: "neutral", icon: "minus", canSendByHand: false };
   }
+}
+
+/**
+ * The day the next text for this car will be written, as a date key, or null
+ * when none is coming on its own: already written, never texted, or automatic
+ * reminders off.
+ */
+export function nextReminderKey(outcome: ReminderOutcome, automatic: boolean, todayKey: string): string | null {
+  if (!automatic) return null;
+  if (outcome.kind === "wait") return outcome.sendOn;
+  if (outcome.kind === "send") return todayKey;
+  return null;
+}
+
+/** Midnight today in Manila, for "sent today". */
+export function startOfManilaDay(now: Date): Date {
+  return new Date(`${manilaDateKey(now)}T00:00:00+08:00`);
 }
 
 /** "Oct 2, 2026" from a date key. */

@@ -71,6 +71,36 @@ export interface MailboxConfig {
   updatedAt: Date;
 }
 
+/**
+ * The business's own SMS account (Semaphore), which every text it sends goes
+ * through: reminders, messages written by hand, owner alerts. The API key is
+ * held encrypted like the mailbox password and never leaves the server.
+ */
+export interface SmsSenderConfig {
+  provider: "semaphore";
+  /** The Semaphore API key, AES-256-GCM encrypted. Server-only, always. */
+  apiKeyCipher: string;
+  /** The key's last four characters, so the screen can tell keys apart. */
+  keyHint: string;
+  /** The approved sender name texts show as from, or null for Semaphore's default. */
+  senderName: string | null;
+  updatedAt: Date;
+}
+
+/** What the admin screen may know about a business's SMS account. Never the key. */
+export interface SmsSenderStatus {
+  /** Where this business's texts go out from right now. */
+  source: "business" | "server" | "none";
+  provider: string | null;
+  /** "…f4f", only for the business's own key. */
+  keyHint: string | null;
+  senderName: string | null;
+  /** ISO 8601, when the business's own key was saved. */
+  updatedAt: string | null;
+  /** True when a key is stored but cannot be decrypted with this server's key. */
+  unreadable: boolean;
+}
+
 export interface BusinessDocument {
   businessId: string;
   name: string;
@@ -80,6 +110,8 @@ export interface BusinessDocument {
   status: "active" | "suspended";
   /** Absent until an admin connects a mailbox for this business. */
   mailbox?: MailboxConfig;
+  /** Absent until an admin connects the business's own SMS account. */
+  smsSender?: SmsSenderConfig;
   /** Absent until an admin connects a Meta ad account for this business. */
   metaAds?: MetaAdsConfig;
   /** Absent until an admin turns on the public booking page. */

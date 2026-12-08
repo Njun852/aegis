@@ -30,10 +30,15 @@ export type SmsSendResult =
   | { ok: true; id: string }
   | { ok: false; error: string };
 
+/**
+ * The server-wide account from the environment. A business with its own
+ * account connected in Business Management sends through that one instead:
+ * see `smsProviderFor` in `src/lib/dal/sms-sender.ts`, which every sender uses.
+ */
 export function getSmsProvider(): SmsProvider | null {
   const apiKey = process.env.SEMAPHORE_API_KEY?.trim();
   if (!apiKey) return null;
-  return semaphore(apiKey, process.env.SEMAPHORE_SENDER_NAME?.trim() || null);
+  return semaphoreProvider(apiKey, process.env.SEMAPHORE_SENDER_NAME?.trim() || null);
 }
 
 /** For the screen and System Status: is anything able to send? */
@@ -82,7 +87,67 @@ function errorText(payload: unknown): string {
   return text.slice(0, 300);
 }
 
-function semaphore(apiKey: string, senderName: string | null): SmsProvider {
+export type SemaphoreAccountCheck =
+  | { ok: true; accountName: string; creditBalance: number | null; senderNames: string[] }
+  | { ok: false; error: string };
+
+/**
+ * Signs in to Semaphore with a key and reads the account, its credit and its
+ * approved sender names. Sends nothing and spends nothing: it is how a key is
+ * tested when an admin connects it.
+ */
+export async function checkSemaphoreAccount(apiKey: string): Promise<SemaphoreAccountCheck> {
+  const query = `apikey=${encodeURIComponent(apiKey)}`;
+  let account: Response;
+  try {
+    account = await fetch(`${SEMAPHORE_ACCOUNT_URL}?${query}`, { signal: AbortSignal.timeout(15_000) });
+  } catch {
+    return { ok: false, error: "Could not reach Semaphore. Check the server's internet connection and try again." };
+  }
+  if (account.status === 401 || account.status === 403) return { ok: false, error: "Semaphore refused the API key." };
+  const raw = await account.text();
+  let payload: unknown = raw;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    // Read as text below.
+  }
+  const record = (Array.isArray(payload) ? payload[0] : payload) as Record<string, unknown> | undefined;
+  if (!account.ok || !record || typeof record !== "object" || !("account_name" in record || "account_id" in record)) {
+    const reason = errorText(payload);
+    return { ok: false, error: reason ? `Semaphore: ${reason}` : `Semaphore did not accept the key (HTTP ${account.status}).` };
+  }
+
+  let senderNames: string[] = [];
+  try {
+    const names = await fetch(`${SEMAPHORE_ACCOUNT_URL}/sendernames?${query}`, { signal: AbortSignal.timeout(15_000) });
+    const list = (await names.json()) as unknown;
+    if (Array.isArray(list)) {
+      senderNames = list
+        .filter((entry) => {
+          const status = String((entry as Record<string, unknown>)?.status ?? "").toLowerCase();
+          return !status || status === "active" || status === "approved";
+        })
+        .map((entry) => String((entry as Record<string, unknown>)?.name ?? "").trim())
+        .filter(Boolean);
+    }
+  } catch {
+    // The account answered; the list of names is a nicety.
+  }
+
+  const credit = Number(record.credit_balance);
+  return {
+    ok: true,
+    accountName: String(record.account_name ?? ""),
+    creditBalance: Number.isFinite(credit) ? credit : null,
+    senderNames,
+  };
+}
+
+const SEMAPHORE_ACCOUNT_URL = "https://api.semaphore.co/api/v4/account";
+
+/** A Semaphore account to send through: the server's, or one business's own. */
+export function semaphoreProvider(apiKey: string, senderName: string | null): SmsProvider {
   return {
     name: "semaphore",
     async send(to, body) {

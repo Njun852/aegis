@@ -67,6 +67,7 @@ function toVehicle(
     odometerKm: doc.odometerKm,
     odometerDay: doc.odometerAt ? formatDate(doc.odometerAt) : null,
     intervalMonths: doc.intervalMonths,
+    intervalDays: doc.intervalDays ?? null,
     intervalKm: doc.intervalKm,
     notes: doc.notes,
     lastService: last ? toServiceRecord(last) : null,
@@ -76,6 +77,7 @@ function toVehicle(
         lastServiceKm: last?.odometerKm ?? null,
         currentKm: doc.odometerKm,
         intervalMonths: doc.intervalMonths,
+        intervalDays: doc.intervalDays ?? null,
         intervalKm: doc.intervalKm,
       },
       today,
@@ -432,6 +434,41 @@ export async function syncBookingService(booking: Booking): Promise<void> {
     }
   }
   throw new Error(`Could not record ${booking.ref} in the service history; please retry.`);
+}
+
+/**
+ * A finished job order as one line in its car's history, dated the day of the
+ * sale, which is what moves the car's next due date and so its Text Blast
+ * reminder. Idempotent: keyed on the job order, so finishing again after a
+ * failure updates the same line. Returns the history line's ref.
+ */
+export async function syncJobOrderService(input: {
+  jobOrderRef: string;
+  vehicleRef: string;
+  performedAt: Date;
+  odometerKm: number | null;
+  work: string;
+}): Promise<string> {
+  const collection = await serviceRecords();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const ref = await nextRef(collection, "SR-", 1001);
+    try {
+      await collection.updateOne(
+        { jobOrderRef: input.jobOrderRef },
+        {
+          $set: { vehicleRef: input.vehicleRef, performedAt: input.performedAt, work: input.work },
+          $setOnInsert: { ref, odometerKm: input.odometerKm, source: "job-order", createdAt: new Date() },
+        },
+        { upsert: true },
+      );
+      if (input.odometerKm !== null) await raiseOdometer(input.vehicleRef, input.odometerKm, input.performedAt);
+      const line = await collection.findOne({ jobOrderRef: input.jobOrderRef });
+      return line?.ref ?? ref;
+    } catch (error) {
+      if (!isDuplicateKey(error)) throw error;
+    }
+  }
+  throw new Error(`Could not record ${input.jobOrderRef} in the service history; please retry.`);
 }
 
 /** The reading for a booking's history line, once the booking has written it. */

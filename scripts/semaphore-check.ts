@@ -116,4 +116,43 @@ await provider.send("+639171234567", "Three");
 assert.ok(Date.now() - started >= 950, "three calls take at least two gaps of half a second");
 console.log("  ok    calls are spaced half a second apart, under Semaphore's 120 a minute");
 
+// ---- A business's own key, tested without sending ------------------------------------------
+
+const { checkSemaphoreAccount, semaphoreProvider } = await import("@/lib/sms/provider");
+answer = () => json({ account_id: 1, account_name: "Auto Blitz", status: "Active", credit_balance: "1250" });
+let account = await checkSemaphoreAccount("business-key");
+assert.equal(account.ok, true);
+assert.equal(account.ok && account.creditBalance, 1250);
+assert.equal(account.ok && account.accountName, "Auto Blitz");
+assert.ok(calls.at(-1)!.url.includes("/account/sendernames?apikey=business-key"), "reads the approved sender names too");
+
+let step = 0;
+answer = () =>
+  step++ === 0
+    ? json({ account_id: 1, account_name: "Auto Blitz", credit_balance: 10 })
+    : json([{ name: "AUTOBLITZ", status: "Active" }, { name: "OLDNAME", status: "Pending" }]);
+account = await checkSemaphoreAccount("business-key");
+assert.deepEqual(account.ok && account.senderNames, ["AUTOBLITZ"], "only approved names count");
+
+answer = () => json({ apikey: ["The selected apikey is invalid."] }, 400);
+account = await checkSemaphoreAccount("wrong");
+assert.equal(account.ok, false);
+assert.match(!account.ok ? account.error : "", /apikey is invalid/, "Semaphore's own words come back");
+answer = () => new Response("", { status: 401 });
+account = await checkSemaphoreAccount("wrong");
+assert.match(!account.ok ? account.error : "", /refused the API key/);
+answer = () => {
+  throw new TypeError("fetch failed");
+};
+account = await checkSemaphoreAccount("business-key");
+assert.match(!account.ok ? account.error : "", /Could not reach Semaphore/);
+console.log("  ok    a business's key is checked against its account, with credit and sender names, without sending");
+
+answer = () => json([{ message_id: 7, status: "Pending" }]);
+const own = semaphoreProvider("business-key", "AUTOBLITZ");
+await own.send("+639171234567", "Hello from the business");
+assert.equal(calls.at(-1)!.form.get("apikey"), "business-key", "a business's provider sends with its own key");
+assert.equal(calls.at(-1)!.form.get("sendername"), "AUTOBLITZ");
+console.log("  ok    a business's own account sends with its own key and sender name");
+
 console.log("\nAll Semaphore checks passed. Nothing was sent.");

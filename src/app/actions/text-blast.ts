@@ -8,7 +8,10 @@ import {
   queueManualReminder,
   runReminderSweep,
   saveTextBlastSettings,
+  sendCustomMessage,
+  setVehicleSchedule,
 } from "@/lib/dal/text-blast";
+import type { IntervalUnit } from "@/lib/fleet";
 
 /**
  * Text Blast's actions. Each asserts the module entitlement first, and takes
@@ -66,5 +69,37 @@ export async function setSmsOptOutAction(customerRef: string, optedOut: boolean)
 /** One reminder a person asked for, for a car the sweep leaves alone. */
 export async function sendReminderAction(vehicleRef: string): Promise<Result> {
   const business = await requireModule("sms");
-  return attempt(() => queueManualReminder(business.id, vehicleRef));
+  return attempt(() => queueManualReminder(business.id, String(vehicleRef)));
+}
+
+/** How often one car is serviced, which moves its due date and its reminder. */
+export async function setVehicleScheduleAction(
+  vehicleRef: string,
+  input: { count: number; unit: IntervalUnit },
+): Promise<Result> {
+  const business = await requireModule("sms");
+  const result = await attempt(() =>
+    setVehicleSchedule(business.id, String(vehicleRef), {
+      count: Number(input?.count),
+      unit: String(input?.unit) as IntervalUnit,
+    }),
+  );
+  if (result.ok) revalidatePath("/crm");
+  return result;
+}
+
+/** A message a person wrote, to the customers they picked and any numbers they typed. */
+export async function sendCustomMessageAction(input: {
+  body: string;
+  customerRefs: string[];
+  numbers: string;
+}): Promise<Result> {
+  const business = await requireModule("sms");
+  return attempt(() =>
+    sendCustomMessage(business.id, {
+      body: String(input.body ?? ""),
+      customerRefs: Array.isArray(input.customerRefs) ? input.customerRefs.map(String) : [],
+      numbers: String(input.numbers ?? ""),
+    }),
+  );
 }

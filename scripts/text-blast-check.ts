@@ -27,18 +27,26 @@ import {
   queueManualReminder,
   runReminderSweep,
   saveTextBlastSettings,
+  retireRemindersForServicedCar,
+  sendCustomMessage,
+  setVehicleSchedule,
 } from "@/lib/dal/text-blast";
 import { InputError } from "@/lib/dal/refs";
 import clientPromise from "@/lib/db/mongodb";
+import { describeSchedule, scheduleParts } from "@/lib/fleet";
 import { getSmsProvider } from "@/lib/sms/provider";
 import {
+  CUSTOM_PLACEHOLDERS,
   DEFAULT_TEMPLATE,
   DEFAULT_TEMPLATE_WITH_LINK,
   countSegments,
   describeReminder,
   effectiveTemplate,
   isSendingHour,
+  nextReminderKey,
+  parseNumbers,
   reminderDecision,
+  startOfManilaDay,
   renderTemplate,
   toE164,
   unknownPlaceholders,
@@ -116,6 +124,25 @@ assert.equal(countSegments("").segments, 0);
 assert.equal(toE164("0917 123 4567"), "+639171234567");
 assert.equal(toE164("+63 917 123 4567"), "+639171234567");
 assert.equal(toE164("(082) 221 0000"), null);
+assert.deepEqual(parseNumbers("0917 123 4567, +63 917 123 4567\n0918-765-4321; (082) 221 0000"), {
+  valid: ["+639171234567", "+639187654321"],
+  invalid: ["(082) 221 0000"],
+});
+assert.deepEqual(unknownPlaceholders("Hi {name} {plate}", CUSTOM_PLACEHOLDERS), ["plate"]);
+assert.deepEqual(
+  reminderDecision(car("2026-09-18T10:00:00+08:00", { intervalDays: 14 }), morning),
+  { kind: "send", dueKey: "2026-10-02" },
+  "a schedule in days wins over the months",
+);
+assert.equal(reminderDecision(car("2026-09-18T10:00:00+08:00", { intervalDays: 21 }), morning).kind, "wait");
+assert.equal(nextReminderKey({ kind: "wait", dueKey: "2026-10-12", sendOn: "2026-10-09" }, true, "2026-10-02"), "2026-10-09");
+assert.equal(nextReminderKey({ kind: "send", dueKey: "2026-10-02" }, true, "2026-10-02"), "2026-10-02");
+assert.equal(nextReminderKey({ kind: "wait", dueKey: "2026-10-12", sendOn: "2026-10-09" }, false, "2026-10-02"), null, "nothing goes out with automatic off");
+assert.equal(startOfManilaDay(at("2026-10-02T01:00:00+08:00")).toISOString(), "2026-10-01T16:00:00.000Z");
+assert.deepEqual(scheduleParts({ intervalMonths: 6, intervalDays: 14 }), { count: 2, unit: "week" });
+assert.deepEqual(scheduleParts({ intervalMonths: 6, intervalDays: 10 }), { count: 10, unit: "day" });
+assert.deepEqual(scheduleParts({ intervalMonths: 6, intervalDays: null }), { count: 6, unit: "month" });
+assert.equal(describeSchedule({ intervalMonths: 1 }), "every month");
 
 // How each outcome reads on the screen. With no provider, nothing may say "Sent".
 const on = { automatic: true, providerConnected: false };
@@ -242,6 +269,33 @@ try {
   await assert.rejects(queueManualReminder(businessId, "VH-6", morning), InputError);
   console.log("✓ manual reminders obey the same limits");
 
+  const before = await count();
+  const note = await sendCustomMessage(
+    businessId,
+    // CU-1 is also typed in: one text, with the name. CU-2 opted out, CU-3 has a landline.
+    { body: "Hi {name}, we are open this Sunday. {business}", customerRefs: ["CU-1", "CU-2", "CU-3"], numbers: "0917 000 0001\n0918 555 0000" },
+    morning,
+  );
+  assert.match(note, /2 written, not sent/, note);
+  assert.match(note, /2 left out/, "opted-out and landline customers are left out, and the note says so");
+  const custom = (await listSmsMessages(businessId)).filter((sms) => sms.kind === "custom");
+  assert.equal(custom.length, 2);
+  assert.equal(await count(), before + 2);
+  const named = custom.find((sms) => sms.to === "+639170000001");
+  const typedIn = custom.find((sms) => sms.to === "+639185550000");
+  assert.equal(named?.body, "Hi Owner CU-1, we are open this Sunday. Check Motors");
+  assert.equal(typedIn?.body, "Hi, we are open this Sunday. Check Motors", "{name} closes up for a typed number");
+  assert.equal(named?.status, "queued", "with no provider, still never sent");
+  await sendCustomMessage(businessId, { body: "Second note", customerRefs: [], numbers: "09185550000" }, morning);
+  assert.equal(await count({ kind: "custom" }), 3, "custom texts never collide under the per-car index");
+  await assert.rejects(sendCustomMessage(businessId, { body: "Hi {plate}", customerRefs: ["CU-1"], numbers: "" }, morning), InputError, "car placeholders are refused");
+  await assert.rejects(sendCustomMessage(businessId, { body: "Hi", customerRefs: ["CU-2"], numbers: "" }, morning), InputError, "nobody textable");
+  await assert.rejects(sendCustomMessage(businessId, { body: "Hi", customerRefs: [], numbers: "(082) 221 0000" }, morning), InputError, "a landline is refused");
+  await assert.rejects(sendCustomMessage(businessId, { body: "  ", customerRefs: ["CU-1"], numbers: "" }, morning), InputError);
+  const rowsAfter = new Map((await listReminderRows(businessId, morning)).map((row) => [row.vehicleRef, row.outcome]));
+  assert.equal(rowsAfter.get("VH-4")?.kind, "wait", "a custom text does not count as anyone's reminder");
+  console.log("✓ messages written by hand: one per number, opt-outs respected, no clash with reminders");
+
   await db.collection("smsMessages").updateOne({ ...scoped, vehicleRef: "VH-1" }, { $set: { createdAt: at("2026-09-17T10:00:00+08:00") } });
   const later = await runReminderSweep(businessId, morning);
   assert.equal(later.expired, 1, "a text queued for more than 14 days is retired");
@@ -252,6 +306,32 @@ try {
   assert.ok(business?.textBlast?.lastRunAt, "each run records when it ran");
   assert.match(business?.textBlast?.lastRunNote ?? "", /expired/);
   console.log("✓ stale queued texts expire; each run is recorded");
+
+  // VH-4: last service May 2, every 6 months, so due Nov 2 and waiting.
+  const vh4 = async () => (await listReminderRows(businessId, morning)).find((row) => row.vehicleRef === "VH-4")!;
+  assert.equal((await vh4()).outcome.dueKey, "2026-11-02");
+  const weekly = await setVehicleSchedule(businessId, "VH-4", { count: 22, unit: "week" });
+  assert.equal((await vh4()).intervalDays, 154, "weeks are kept as days");
+  assert.deepEqual((await vh4()).outcome, { kind: "wait", dueKey: "2026-10-03", sendOn: "2026-10-03" }, "the due date follows the car's own schedule");
+  assert.match(weekly, /every 22 weeks/);
+  assert.match(weekly, /Oct 3, 2026/, "the note says when the next text goes out");
+  await setVehicleSchedule(businessId, "VH-4", { count: 10, unit: "day" });
+  assert.equal((await vh4()).outcome.kind, "skip", "May 12 is long past: left for a person");
+  await setVehicleSchedule(businessId, "VH-4", { count: 6, unit: "month" });
+  assert.equal((await vh4()).intervalDays, null, "back to months clears the days");
+  assert.equal((await vh4()).outcome.dueKey, "2026-11-02");
+  await assert.rejects(setVehicleSchedule(businessId, "VH-4", { count: 0, unit: "day" }), InputError);
+  await assert.rejects(setVehicleSchedule(businessId, "VH-4", { count: 37, unit: "month" }), InputError);
+  await assert.rejects(setVehicleSchedule(businessId, "VH-4", { count: 2, unit: "year" as "day" }), InputError);
+  await assert.rejects(setVehicleSchedule(businessId, "VH-404", { count: 2, unit: "week" }), InputError);
+  console.log("✓ each car's schedule can be set in days, weeks or months, and its reminder follows");
+
+  const waiting = (dueKey: string, ref: string) => ({ ...scoped, ref, kind: "manual", vehicleRef: "VH-4", customerRef: "CU-1", to: "+639170000001", body: "x", segments: 1, dueKey, status: "queued", statusNote: "", provider: null, providerMessageId: null, createdAt: morning, sentAt: null });
+  await db.collection("smsMessages").insertMany([waiting("2026-09-01", "SM-9001"), waiting("2026-11-02", "SM-9002")]);
+  assert.equal(await retireRemindersForServicedCar(businessId, "VH-4", "Serviced before it was sent", morning), 1);
+  assert.equal((await db.collection("smsMessages").findOne({ ...scoped, ref: "SM-9001" }))?.status, "expired", "a text for an old due date is retired");
+  assert.equal((await db.collection("smsMessages").findOne({ ...scoped, ref: "SM-9002" }))?.status, "queued", "…one for the current due date stays");
+  console.log("✓ a car serviced or rescheduled drops texts for its old due date");
 } finally {
   for (const name of ["smsMessages", "serviceRecords", "vehicles", "customers", "businesses"]) {
     await db.collection(name).deleteMany(scoped);

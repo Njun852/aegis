@@ -1,6 +1,6 @@
 import type { Customer } from "./customers";
 
-export type ServiceSource = "manual" | "booking";
+export type ServiceSource = "manual" | "booking" | "job-order";
 
 /** One line of a vehicle's service history. */
 export interface ServiceRecord {
@@ -32,6 +32,8 @@ export interface ServiceRecordDocument {
   work: string;
   source: ServiceSource;
   bookingRef?: string;
+  /** Set when the record is a finished job order. One record per job order. */
+  jobOrderRef?: string;
   createdAt: Date;
 }
 
@@ -72,6 +74,8 @@ export interface Vehicle {
   /** "Aug 24, 2026", when the odometer was last read. */
   odometerDay: string | null;
   intervalMonths: number;
+  /** Set when the schedule is in days or weeks; it then wins over the months. */
+  intervalDays: number | null;
   intervalKm: number;
   notes: string;
   lastService: ServiceRecord | null;
@@ -93,6 +97,11 @@ export interface VehicleDocument {
   odometerKm: number | null;
   odometerAt: Date | null;
   intervalMonths: number;
+  /**
+   * Set when the car is serviced every so many days or weeks instead of
+   * months; it then wins over `intervalMonths`. Absent or null otherwise.
+   */
+  intervalDays?: number | null;
   intervalKm: number;
   notes: string;
   createdAt: Date;

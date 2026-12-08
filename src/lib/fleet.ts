@@ -77,14 +77,45 @@ export function addMonths(date: Date, months: number): Date {
   return copy;
 }
 
-export interface DueInput {
+/** How often a car is serviced. `intervalDays`, when set, wins over the months. */
+export interface ServiceSchedule {
+  intervalMonths: number;
+  /** Set when the schedule is in days or weeks rather than months. */
+  intervalDays?: number | null;
+}
+
+export type IntervalUnit = "day" | "week" | "month";
+
+/** Bounds for a schedule typed in by hand. */
+export const MAX_INTERVAL = { day: 730, week: 104, month: 36 } as const;
+
+/** When a car serviced at `lastServiceAt` is next due, on its own schedule. */
+export function nextServiceAt(lastServiceAt: Date, schedule: ServiceSchedule): Date {
+  return schedule.intervalDays
+    ? new Date(lastServiceAt.getTime() + schedule.intervalDays * 86_400_000)
+    : addMonths(lastServiceAt, schedule.intervalMonths);
+}
+
+/** The schedule as a person set it: 14 days reads as 2 weeks. */
+export function scheduleParts(schedule: ServiceSchedule): { count: number; unit: IntervalUnit } {
+  const days = schedule.intervalDays;
+  if (!days) return { count: schedule.intervalMonths, unit: "month" };
+  return days % 7 === 0 ? { count: days / 7, unit: "week" } : { count: days, unit: "day" };
+}
+
+/** "every 6 months", "every 2 weeks", "every day" */
+export function describeSchedule(schedule: ServiceSchedule): string {
+  const { count, unit } = scheduleParts(schedule);
+  return count === 1 ? `every ${unit}` : `every ${count} ${unit}s`;
+}
+
+export interface DueInput extends ServiceSchedule {
   /** The latest service, or null when the vehicle has no history. */
   lastServiceAt: Date | null;
   /** The odometer reading taken at that service, if one was. */
   lastServiceKm: number | null;
   /** The vehicle's latest known reading. */
   currentKm: number | null;
-  intervalMonths: number;
   intervalKm: number;
 }
 
@@ -107,7 +138,7 @@ export function computeDue(input: DueInput, today: Date): ServiceDue {
     };
   }
 
-  const dueAt = addMonths(input.lastServiceAt, input.intervalMonths);
+  const dueAt = nextServiceAt(input.lastServiceAt, input);
   const daysLeft = Math.round(
     (startOfDay(dueAt).getTime() - startOfDay(today).getTime()) / 86_400_000,
   );

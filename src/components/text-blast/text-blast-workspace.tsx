@@ -5,14 +5,19 @@ import { useMemo, useState, useTransition } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import {
   saveTextBlastSettingsAction,
+  sendCustomMessageAction,
   sendReminderAction,
   setSmsOptOutAction,
+  setVehicleScheduleAction,
 } from "@/app/actions/text-blast";
+import { ComposeMessage } from "@/components/text-blast/compose-message";
 import { Badge, Button, Icon, SearchInput, Switch } from "@/components/ui";
 import type { BadgeTone } from "@/components/ui";
 import { useToast } from "@/components/layout/toast-provider";
 import { useAutoSync } from "@/hooks/use-auto-sync";
 import { RECHECK_EVERY_MS } from "@/lib/auto-sync";
+import { MAX_INTERVAL, describeSchedule, scheduleParts } from "@/lib/fleet";
+import type { IntervalUnit } from "@/lib/fleet";
 import {
   MAX_LEAD_DAYS,
   MAX_TEMPLATE_LENGTH,
@@ -21,13 +26,14 @@ import {
   daysBetween,
   describeReminder,
   formatKey,
+  nextReminderKey,
   renderTemplate,
   unknownPlaceholders,
 } from "@/lib/text-blast";
-import type { ReminderRow, SmsMessage, SmsStatus, TextBlastSettings } from "@/types";
+import type { ReminderRow, SmsKind, SmsMessage, SmsStatus, TextBlastRecipient, TextBlastSettings } from "@/types";
 
 const GRID =
-  "grid gap-3 items-center grid-cols-[minmax(140px,1.2fr)_minmax(0,1.2fr)_minmax(150px,1fr)] wide:grid-cols-[minmax(160px,1.2fr)_minmax(0,1.2fr)_120px_minmax(170px,1.1fr)_190px]";
+  "grid gap-3 items-center grid-cols-[minmax(140px,1.2fr)_minmax(0,1.2fr)_minmax(150px,1fr)] wide:grid-cols-[minmax(160px,1.2fr)_minmax(0,1.2fr)_130px_minmax(170px,1.1fr)_170px]";
 const OUTBOX_GRID =
   "grid gap-3 items-start grid-cols-[110px_minmax(0,1fr)_150px] wide:grid-cols-[80px_130px_minmax(0,1fr)_190px_120px]";
 
@@ -38,14 +44,23 @@ const STATUS_BADGE: Record<SmsStatus, { tone: BadgeTone; icon: string; label: st
   expired: { tone: "neutral", icon: "minus", label: "Never sent" },
 };
 
-type Tab = "Upcoming" | "Outbox";
+const KIND_LABEL: Record<SmsKind, string> = {
+  "service-due": "Automatic",
+  manual: "Reminder sent by hand",
+  custom: "Written by hand",
+};
+
+type Tab = "Upcoming" | "New message" | "Outbox";
 
 export interface TextBlastWorkspaceProps {
   businessName: string;
   settings: TextBlastSettings & { hasLink: boolean; hasCars: boolean };
   rows: ReminderRow[];
   messages: SmsMessage[];
-  sentLast30: number;
+  /** Every customer, for the New message tab. */
+  recipients: TextBlastRecipient[];
+  /** Texts the provider accepted: since midnight, in the last 7 days and in the last 30. */
+  sent: { today: number; last7: number; last30: number };
   /** Null while no SMS provider is connected. */
   providerName: string | null;
   /** "Now" as the server saw it, so ages read the same before and after hydration. */
@@ -62,7 +77,8 @@ export function TextBlastWorkspace({
   settings,
   rows,
   messages,
-  sentLast30,
+  recipients,
+  sent,
   providerName,
   todayIso,
 }: TextBlastWorkspaceProps) {
@@ -85,6 +101,7 @@ export function TextBlastWorkspace({
     work: () => Promise<{ ok: true; note?: string } | { ok: false; error: string }>,
     done: string,
     key: string,
+    onDone?: () => void,
   ) => {
     startTransition(async () => {
       try {
@@ -93,6 +110,7 @@ export function TextBlastWorkspace({
           toast({ tone: "error", title: "Not done", description: result.error, key });
           return;
         }
+        onDone?.();
         router.refresh();
         toast({ tone: "success", title: done, description: result.note, key });
       } catch {
@@ -157,7 +175,9 @@ export function TextBlastWorkspace({
   const stats = [
     { label: "Due in the next 30 days", value: dueSoon, icon: "calendar", bg: "var(--accent-soft)", fg: "var(--accent-primary)" },
     { label: "Written, not sent yet", value: queued, icon: "clock", bg: "var(--status-warning-soft)", fg: "var(--status-warning)" },
-    { label: "Sent in the last 30 days", value: sentLast30, icon: "send", bg: "var(--status-positive-soft)", fg: "var(--status-positive)" },
+    { label: "Sent today", value: sent.today, icon: "send", bg: "var(--status-positive-soft)", fg: "var(--status-positive)" },
+    { label: "Sent in the last 7 days", value: sent.last7, icon: "send", bg: "var(--status-positive-soft)", fg: "var(--status-positive)" },
+    { label: "Sent in the last 30 days", value: sent.last30, icon: "send", bg: "var(--status-positive-soft)", fg: "var(--status-positive)" },
     { label: "Won't be texted", value: skipped, icon: "minus", bg: "var(--surface-inset)", fg: "var(--text-secondary)" },
   ];
 
@@ -204,7 +224,7 @@ export function TextBlastWorkspace({
         </Notice>
       )}
 
-      <div className="grid grid-cols-2 gap-3 wide:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 wide:grid-cols-6">
         {stats.map((stat) => (
           <div
             key={stat.label}
@@ -238,7 +258,7 @@ export function TextBlastWorkspace({
       <div className="grid items-start gap-3.5 wide:grid-cols-[minmax(0,1fr)_340px]">
         <section style={CARD}>
           <div className="flex flex-wrap items-center gap-2">
-            {(["Upcoming", "Outbox"] as const).map((option) => {
+            {(["Upcoming", "New message", "Outbox"] as const).map((option) => {
               const active = tab === option;
               return (
                 <button
@@ -262,10 +282,13 @@ export function TextBlastWorkspace({
                     background: active ? "var(--accent-soft)" : "var(--surface-card)",
                   }}
                 >
+                  {option === "New message" && <Icon name="send" size={13} />}
                   {option}
-                  <span style={{ color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
-                    {option === "Upcoming" ? rows.length : messages.length}
-                  </span>
+                  {option !== "New message" && (
+                    <span style={{ color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
+                      {option === "Upcoming" ? rows.length : messages.length}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -281,7 +304,7 @@ export function TextBlastWorkspace({
               <div className={GRID} style={HEAD}>
                 <Label>Vehicle</Label>
                 <Label>Owner</Label>
-                <Label className="hidden wide:block">Due</Label>
+                <Label className="hidden wide:block">Next reminder</Label>
                 <Label>Reminder status</Label>
                 <Label className="hidden wide:block">Reminders</Label>
               </div>
@@ -291,7 +314,16 @@ export function TextBlastWorkspace({
                   row={row}
                   automatic={settings.enabled}
                   providerConnected={providerName !== null}
+                  todayKey={todayKey}
                   pending={pending}
+                  onSchedule={(count, unit, done) =>
+                    run(
+                      () => setVehicleScheduleAction(row.vehicleRef, { count, unit }),
+                      `${row.plate} schedule saved`,
+                      `schedule-${row.vehicleRef}`,
+                      done,
+                    )
+                  }
                   onReminders={(on) =>
                     run(
                       () => setSmsOptOutAction(row.customerRef, !on),
@@ -302,7 +334,7 @@ export function TextBlastWorkspace({
                     )
                   }
                   onSend={() =>
-                    run(() => sendReminderAction(row.vehicleRef), `Reminder written for ${row.plate}`, `send-${row.vehicleRef}`)
+                    run(() => sendReminderAction(row.vehicleRef), `Reminder for ${row.plate}`, `send-${row.vehicleRef}`)
                   }
                 />
               ))}
@@ -314,6 +346,21 @@ export function TextBlastWorkspace({
                 </Empty>
               )}
             </>
+          )}
+
+          {tab === "New message" && (
+            <ComposeMessage
+              businessName={businessName}
+              recipients={recipients}
+              providerName={providerName}
+              pending={pending}
+              onSend={(input, clear) =>
+                run(() => sendCustomMessageAction(input), "Message sent", "text-blast-compose", () => {
+                  clear();
+                  setTab("Outbox");
+                })
+              }
+            />
           )}
 
           {tab === "Outbox" && (
@@ -334,8 +381,9 @@ export function TextBlastWorkspace({
                     <span style={{ ...CELL, whiteSpace: "normal", overflowWrap: "anywhere", color: "var(--text-secondary)" }}>
                       {message.body}
                       <span style={{ display: "block", fontSize: "10.5px", color: "var(--text-muted)", marginTop: 2 }}>
-                        {message.kind === "manual" ? "Sent by hand" : "Automatic"} · {message.segments}{" "}
-                        {message.segments === 1 ? "text" : "texts"} · due {formatKey(message.dueKey)}
+                        {KIND_LABEL[message.kind] ?? "Automatic"} · {message.segments}{" "}
+                        {message.segments === 1 ? "text" : "texts"}
+                        {message.kind !== "custom" ? ` · due ${formatKey(message.dueKey)}` : ""}
                       </span>
                     </span>
                     <span style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
@@ -463,31 +511,104 @@ function UpcomingRow({
   row,
   automatic,
   providerConnected,
+  todayKey,
   pending,
   onReminders,
   onSend,
+  onSchedule,
 }: {
   row: ReminderRow;
   automatic: boolean;
   providerConnected: boolean;
+  todayKey: string;
   pending: boolean;
   /** Turns this customer's reminders on or off. */
   onReminders: (on: boolean) => void;
   onSend: () => void;
+  /** Saves how often this car is serviced; `done` closes the editor. */
+  onSchedule: (count: number, unit: IntervalUnit, done: () => void) => void;
 }) {
   const status = describeReminder(row.outcome, { automatic, providerConnected });
+  const nextKey = nextReminderKey(row.outcome, automatic, todayKey);
+  const [editing, setEditing] = useState(false);
+  const parts = scheduleParts(row);
+  const [count, setCount] = useState(String(parts.count));
+  const [unit, setUnit] = useState<IntervalUnit>(parts.unit);
+  const countNumber = Number(count);
+  const countOk = Number.isInteger(countNumber) && countNumber >= 1 && countNumber <= MAX_INTERVAL[unit];
+
+  const openEditor = () => {
+    setCount(String(parts.count));
+    setUnit(parts.unit);
+    setEditing(true);
+  };
 
   return (
     <div className={GRID} style={ROW} title={row.preview}>
       <span className="flex min-w-0 flex-col leading-tight">
         <span style={{ fontFamily: "var(--font-mono)", fontSize: "12.5px", fontWeight: 700 }}>{row.plate}</span>
         <span style={MUTED}>{row.vehicle}</span>
+        {editing ? (
+          <span className="mt-1 flex flex-wrap items-center gap-1.5">
+            <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>Every</span>
+            <input
+              aria-label={`How often ${row.plate} is serviced`}
+              inputMode="numeric"
+              value={count}
+              autoFocus
+              onChange={(event) => setCount(event.target.value.replace(/\D/g, "").slice(0, 3))}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setEditing(false);
+                if (event.key === "Enter" && countOk) onSchedule(countNumber, unit, () => setEditing(false));
+              }}
+              style={{ ...SMALL_INPUT, width: 44 }}
+            />
+            <select
+              aria-label="Days, weeks or months"
+              value={unit}
+              onChange={(event) => setUnit(event.target.value as IntervalUnit)}
+              style={SMALL_INPUT}
+            >
+              <option value="day">days</option>
+              <option value="week">weeks</option>
+              <option value="month">months</option>
+            </select>
+            <Button size="sm" variant="primary" disabled={pending || !countOk} onClick={() => onSchedule(countNumber, unit, () => setEditing(false))}>
+              Save
+            </Button>
+            <Button size="sm" variant="outline" disabled={pending} onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+            {!countOk && count !== "" && (
+              <span style={{ fontSize: "10.5px", color: "var(--status-negative)" }}>1 to {MAX_INTERVAL[unit]}</span>
+            )}
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={openEditor}
+            title="Change how often this car is serviced. Its due date and reminder move with it."
+            style={{ ...LINK_BUTTON, marginTop: 2 }}
+          >
+            <Icon name="calendar" size={11} />
+            Service {describeSchedule(row)}
+            {row.lastServiceDay ? ` · last ${row.lastServiceDay}` : ""}
+          </button>
+        )}
       </span>
       <span className="flex min-w-0 flex-col leading-tight">
         <span style={CELL}>{row.ownerName || "Owner not on file"}</span>
         <span style={MUTED}>{row.ownerPhone || "No phone"}</span>
       </span>
-      <span className="hidden wide:block" style={CELL}>{row.dueDay ?? "—"}</span>
+      <span className="hidden min-w-0 flex-col leading-tight wide:flex">
+        <span style={{ ...CELL, fontWeight: nextKey ? 700 : 500, color: nextKey ? "var(--text-primary)" : "var(--text-muted)" }}>
+          {nextKey ? (nextKey === todayKey ? "Today" : formatKey(nextKey)) : row.outcome.kind === "done" ? "Written" : "—"}
+        </span>
+        <span style={MUTED}>
+          {row.dueDay ? `Service due ${row.dueDay}` : "No due date yet"}
+          {!automatic && row.dueDay ? " · automatic off" : ""}
+        </span>
+      </span>
       <span className="flex min-w-0 flex-col gap-1">
         <span>
           <Badge tone={status.tone} icon={status.icon}>{status.label}</Badge>
@@ -546,6 +667,33 @@ const CELL: CSSProperties = { fontSize: "12.5px", fontWeight: 500, whiteSpace: "
 const MUTED: CSSProperties = { fontSize: "11px", color: "var(--text-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" };
 const MONO: CSSProperties = { fontFamily: "var(--font-mono)", fontSize: "11px", color: "var(--text-muted)" };
 const FIELD: CSSProperties = { display: "flex", flexDirection: "column", gap: 5 };
+const SMALL_INPUT: CSSProperties = {
+  font: "inherit",
+  fontSize: "11.5px",
+  color: "var(--text-primary)",
+  background: "var(--surface-card)",
+  border: "1px solid var(--border-default)",
+  borderRadius: "var(--radius-sm, 6px)",
+  padding: "3px 6px",
+  outline: "none",
+};
+const LINK_BUTTON: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 4,
+  alignSelf: "flex-start",
+  maxWidth: "100%",
+  padding: 0,
+  border: "none",
+  background: "none",
+  fontFamily: "var(--font-body)",
+  fontSize: "11px",
+  color: "var(--blue-600)",
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+};
 const FIELD_LABEL: CSSProperties = { fontSize: "11px", fontWeight: 600, color: "var(--text-muted)" };
 const INPUT: CSSProperties = {
   font: "inherit",

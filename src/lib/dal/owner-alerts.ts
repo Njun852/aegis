@@ -9,7 +9,7 @@ import {
   ownerAlertConfigOf,
   testText,
 } from "@/lib/owner-alerts";
-import { getSmsProvider } from "@/lib/sms/provider";
+import { smsProviderFor, smsProviderLabelFor } from "./sms-sender";
 import { toE164 } from "@/lib/text-blast";
 import { businessesCollection, getDb } from "./db";
 import { InputError, isDuplicateKey } from "./refs";
@@ -52,7 +52,7 @@ async function deliver(
   dailyLimit: number,
 ): Promise<number> {
   const collection = await alerts();
-  const provider = getSmsProvider();
+  const provider = await smsProviderFor(businessId);
   let written = 0;
 
   for (const recipient of recipients) {
@@ -146,7 +146,7 @@ export async function readOwnerAlertPanel(businessId: string): Promise<OwnerAler
   const recent = await collection.find({ businessId }).sort({ createdAt: -1 }).limit(8).toArray();
   return {
     config: ownerAlertConfigOf(doc?.ownerAlerts),
-    provider: getSmsProvider()?.name ?? null,
+    provider: await smsProviderLabelFor(businessId),
     sentToday: await countToday(businessId, new Date()),
     recent: recent.map((entry) => ({
       group: entry.group,
@@ -207,5 +207,5 @@ export async function sendTestAlert(businessId: string): Promise<{ written: numb
     config.recipients,
     config.dailyLimit,
   );
-  return { written, provider: getSmsProvider()?.name ?? null };
+  return { written, provider: await smsProviderLabelFor(businessId) };
 }

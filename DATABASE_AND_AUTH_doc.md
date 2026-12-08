@@ -569,6 +569,8 @@ colour          string
 odometerKm      number|null  latest reading; only ever moves forward
 odometerAt      Date|null
 intervalMonths  number       default 6
+intervalDays    number|null|absent  set from Text Blast when a car is serviced
+                             every so many days or weeks; then it wins over the months
 intervalKm      number       default 5000
 notes           string
 createdAt       Date
@@ -588,8 +590,10 @@ vehicleRef   string
 performedAt  Date
 odometerKm   number|null   null when nobody read it
 work         string
-source       "manual" | "booking"
+source       "manual" | "booking" | "job-order"
 bookingRef   string|absent set when mirrored from a completed booking
+jobOrderRef  string|absent set when written by finishing a job order; dated the
+                           day of the sale (partial unique index, one per job order)
 createdAt    Date
 ```
 
@@ -615,13 +619,14 @@ explicit `businessId` (from the list of businesses with the module on, or from
 _id                ObjectId
 businessId         string
 ref                string        "SM-1001", unique per business
-kind               "service-due" | "manual"
-vehicleRef         string
-customerRef        string
+kind               "service-due" | "manual" | "custom"
+vehicleRef         string        "" on a custom message
+customerRef        string        "" on a custom message to a typed-in number
 to                 string        E.164, "+639171234567"
 body               string        the text as rendered from the template
 segments           number        SMS parts, which is what a provider bills
-dueKey             string        "2026-10-02", the due date it is for
+dueKey             string        "2026-10-02", the due date it is for; a custom
+                                 message has none and carries its own ref
 status             "queued" | "sent" | "failed" | "expired"
 statusNote         string        why, in words: "No SMS provider connected"
 provider           string|null

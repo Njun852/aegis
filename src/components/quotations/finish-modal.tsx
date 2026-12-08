@@ -90,7 +90,7 @@ export function FinishModal({
       toast({
         tone: "success",
         title: `${jobOrder.ref} finished`,
-        description: `${formatPeso(result.amountCents)} recorded as a sale, ${result.accountName ? `paid into ${result.accountName}` : "on A/R, owed in Receivables"} (${result.invoiceRef}, No. ${result.number}).`,
+        description: `${formatPeso(result.amountCents)} recorded as a sale, ${result.accountName ? `paid into ${result.accountName}` : "on A/R, owed in Receivables"} (${result.invoiceRef}, No. ${result.number}).${result.serviceNote ? ` ${result.serviceNote}` : ""}`,
         key: "job-finish",
         durationMs: 9000,
       });

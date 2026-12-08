@@ -6,9 +6,11 @@ import {
   countSentSince,
   listReminderRows,
   listSmsMessages,
+  listTextBlastRecipients,
   readTextBlastSettings,
 } from "@/lib/dal/text-blast";
-import { smsProviderName } from "@/lib/sms/provider";
+import { smsProviderLabelFor } from "@/lib/dal/sms-sender";
+import { startOfManilaDay } from "@/lib/text-blast";
 
 export default async function TextBlastPage() {
   const business = await getActiveBusiness();
@@ -21,11 +23,17 @@ export default async function TextBlastPage() {
   }
 
   const now = new Date();
-  const [settings, rows, messages, sentLast30] = await Promise.all([
+  const today = startOfManilaDay(now);
+  const [settings, rows, messages, sentToday, sent7, sent30, recipients, providerName] = await Promise.all([
     readTextBlastSettings(business.id),
     listReminderRows(business.id, now),
     listSmsMessages(business.id),
-    countSentSince(business.id, new Date(now.getTime() - 30 * 86_400_000)),
+    countSentSince(business.id, today),
+    // Today and the six days before it.
+    countSentSince(business.id, new Date(today.getTime() - 6 * 86_400_000)),
+    countSentSince(business.id, new Date(today.getTime() - 29 * 86_400_000)),
+    listTextBlastRecipients(business.id),
+    smsProviderLabelFor(business.id),
   ]);
 
   return (
@@ -34,8 +42,9 @@ export default async function TextBlastPage() {
       settings={settings}
       rows={rows}
       messages={messages}
-      sentLast30={sentLast30}
-      providerName={smsProviderName()}
+      recipients={recipients}
+      sent={{ today: sentToday, last7: sent7, last30: sent30 }}
+      providerName={providerName}
       todayIso={now.toISOString()}
     />
   );
