@@ -6,6 +6,7 @@ import { payBillAction } from "@/app/actions/finance";
 import { Field, INPUT, Modal, Notice, SELECT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button } from "@/components/ui";
+import { NO_PAPERS, papersProblem as papersProblemOf } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { amountInput, parseAmount } from "@/lib/quotations";
 import { useFee } from "./fee-fields";
@@ -54,14 +55,16 @@ export function PayBillModal({
       setError(`That is more than the ${formatMoney(bill.outstandingCents)} still owed.`);
       return;
     }
-    const papersProblem = pcv.isCash ? null : paper.problem;
+    // Cash has no cheque or OR, but a 2307 may still be issued for it.
+    const papers = pcv.isCash ? { ...NO_PAPERS, form2307: paper.papers.form2307, form2307Date: paper.papers.form2307Date } : paper.papers;
+    const papersProblem = papersProblemOf(papers, today);
     if (pcv.problem ?? fee.problem ?? papersProblem) {
       setError(pcv.problem ?? fee.problem ?? papersProblem);
       return;
     }
     setError(null);
     startTransition(async () => {
-      const result = await payBillAction(bill.ref, { accountRef, amountCents, fee: fee.fee, paidOn, note, pcvNo: pcv.pcvNo, papers: pcv.isCash ? undefined : paper.papers });
+      const result = await payBillAction(bill.ref, { accountRef, amountCents, fee: fee.fee, paidOn, note, pcvNo: pcv.pcvNo, papers });
       if (!result.ok) {
         setError(result.error);
         toast({ tone: "error", title: "Payment not recorded", description: result.error, key: "finance-pay" });
@@ -123,7 +126,8 @@ export function PayBillModal({
           <input style={INPUT} value={note} maxLength={200} onChange={(event) => setNote(event.target.value)} />
         </Field>
       </div>
-      {!pcv.isCash && paper.fields}
+      {!pcv.isCash && paper.chequeFields}
+      {paper.taxFields}
       {fee.fields}
     </Modal>
   );

@@ -268,6 +268,14 @@ export interface PaymentDocument {
   checkDate?: DateKey;
   orNo?: string;
   orDate?: DateKey;
+  /**
+   * The tax withheld on the payment as the BIR 2307 certificate states it,
+   * and the day the certificate was received (on a collection) or issued (on
+   * a bill payment). Optional and kept for the record only: it does not
+   * settle the invoice or bill or move money. Absent before 7 Dec 2026.
+   */
+  form2307Cents?: number;
+  form2307Date?: DateKey;
   note: string;
   status: "recorded" | "void";
   voidReason?: string;
@@ -641,12 +649,29 @@ export interface BillInput {
   confirmedDuplicates: string[];
 }
 
-/** The cheque and official receipt behind a payment; "" for any not known. */
+/**
+ * What Finance keeps about one customer or supplier: the one kind of document
+ * (DR, CSI or SI) their invoices or bills go by. `key` is the customer or
+ * supplier ref, or "name:" and the typed name for a client without a record.
+ */
+export interface FinanceClientDocument {
+  businessId: string;
+  side: "receivables" | "payables";
+  key: string;
+  docType: "dr" | "csi" | "si";
+  updatedBy: string;
+  updatedAt: Date;
+}
+
+/** The cheque, official receipt and BIR 2307 behind a payment; "" for any not known. */
 export interface PaymentPapers {
   checkNo: string;
   checkDate: DateKey | "";
   orNo: string;
   orDate: DateKey | "";
+  /** The tax withheld on the 2307, as typed ("1,250.00"). */
+  form2307: string;
+  form2307Date: DateKey | "";
 }
 
 export interface BillPaymentInput {

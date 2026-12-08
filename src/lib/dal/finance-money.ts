@@ -168,7 +168,7 @@ export async function setPaymentPapers(ref: string, input: PaymentPapers, actor:
   if (!doc) throw new InputError("That payment is no longer on record.");
   if (doc.status === "void") throw new InputError("A void payment cannot be changed.");
   if (doc.kind !== "bill" && doc.kind !== "collection") {
-    throw new InputError("Cheque and OR details are kept on bill payments and collections only.");
+    throw new InputError("Cheque, OR and 2307 details are kept on bill payments and collections only.");
   }
   const next = paperFields(input);
   const day = (value: string | null | undefined) => (value ? formatQuoteDay(value) : "");
@@ -177,10 +177,12 @@ export async function setPaymentPapers(ref: string, input: PaymentPapers, actor:
     { field: "Cheque date", from: day(doc.checkDate), to: day(next.checkDate) },
     { field: "OR no.", from: doc.orNo ?? "", to: next.orNo ?? "" },
     { field: "OR date", from: day(doc.orDate), to: day(next.orDate) },
+    { field: "2307 tax withheld", from: doc.form2307Cents ? formatMoney(doc.form2307Cents) : "", to: next.form2307Cents ? formatMoney(next.form2307Cents) : "" },
+    { field: "2307 date", from: day(doc.form2307Date), to: day(next.form2307Date) },
   ]);
   if (changes.length === 0) throw new InputError("Nothing was changed, so nothing was saved.");
 
-  const cleared = (["checkNo", "checkDate", "orNo", "orDate"] as const).filter((key) => !next[key]);
+  const cleared = (["checkNo", "checkDate", "orNo", "orDate", "form2307Cents", "form2307Date"] as const).filter((key) => !next[key]);
   await collection.updateOne(
     { ref, status: "recorded" },
     {
@@ -190,7 +192,7 @@ export async function setPaymentPapers(ref: string, input: PaymentPapers, actor:
   );
   await logFinanceEvent(actor, "payment.papers", doc.billRef ?? doc.invoiceRef ?? ref, `${ref}: ${changeSummary(changes)}`, {
     changes,
-    reason: "Cheque / OR details of a recorded payment",
+    reason: "Cheque / OR / 2307 details of a recorded payment",
   });
 }
 

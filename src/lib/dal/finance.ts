@@ -134,6 +134,8 @@ export function toPaymentView(payment: PaymentDocument, accountNames: Map<string
     ...(payment.checkDate ? { checkDate: payment.checkDate } : {}),
     ...(payment.orNo ? { orNo: payment.orNo } : {}),
     ...(payment.orDate ? { orDate: payment.orDate } : {}),
+    ...(payment.form2307Cents ? { form2307Cents: payment.form2307Cents } : {}),
+    ...(payment.form2307Date ? { form2307Date: payment.form2307Date } : {}),
     note: payment.note,
     status: payment.status,
     ...(payment.voidReason ? { voidReason: payment.voidReason } : {}),

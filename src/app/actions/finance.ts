@@ -34,6 +34,8 @@ import {
   voidInvoice,
 } from "@/lib/dal/finance-invoices";
 import { InputError } from "@/lib/dal/refs";
+import { setClientDocType } from "@/lib/dal/finance-clients";
+import { isDocType } from "@/lib/finance-clients";
 import { EXPENSE_CATEGORIES, FEE_KINDS, MONEY_NATURES } from "@/lib/finance";
 import { PAYMENT_TYPE_MAX_LENGTH } from "@/lib/payment-types";
 import { PCV_MAX_LENGTH } from "@/lib/pcv";
@@ -64,7 +66,8 @@ import type {
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string; duplicates?: DuplicateMatch[] };
 
 function refresh() {
-  revalidatePath("/finance");
+  // The Finance tabs and every client page under them.
+  revalidatePath("/finance", "layout");
   // The dashboard carries the reconciliation alert.
   revalidatePath("/dashboard");
 }
@@ -189,7 +192,7 @@ export async function voidPaymentAction(ref: string, reason: string): Promise<Re
   });
 }
 
-/** The cheque and official receipt, as typed: short text, and days that the DAL checks. */
+/** The cheque, official receipt and 2307, as typed: short text, and days that the DAL checks. */
 function readPapers(raw: unknown): PaymentPapers {
   const papers = raw && typeof raw === "object" ? (raw as Partial<PaymentPapers>) : {};
   return {
@@ -197,6 +200,8 @@ function readPapers(raw: unknown): PaymentPapers {
     checkDate: text(papers.checkDate, 10),
     orNo: text(papers.orNo, 40),
     orDate: text(papers.orDate, 10),
+    form2307: text(papers.form2307, 20),
+    form2307Date: text(papers.form2307Date, 10),
   };
 }
 
@@ -696,6 +701,19 @@ export async function resolveCountAction(ref: string, resolution: string, adjust
   return guard(async () => {
     const actor = await adminActor();
     await resolveCount(text(ref, 20), text(resolution, 600), adjust === true, actor);
+    refresh();
+    return { ok: true };
+  });
+}
+
+/** Sets the one document (DR, CSI or SI) a customer's invoices or a supplier's bills go by. */
+export async function setClientDocTypeAction(side: string, key: string, docType: string): Promise<Result> {
+  await requireModule("finance");
+  return guard(async () => {
+    const actor = await financeActor();
+    if (side !== "receivables" && side !== "payables") throw new InputError("That list is not on record.");
+    if (!isDocType(docType)) throw new InputError("Choose DR, CSI or SI.");
+    await setClientDocType(side, text(key, 200), docType, actor);
     refresh();
     return { ok: true };
   });

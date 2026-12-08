@@ -103,6 +103,7 @@ import {
 } from "@/lib/finance-periods";
 import { PAYMENT_TYPES, paymentTypeProblem, pickPaymentType, suggestPaymentTypes, tidyPaymentType } from "@/lib/payment-types";
 import { dailySales, saleLabel, saleParticulars } from "@/lib/daily-sales";
+import { bareDocNumber, clientKey, docTypeOf, nextDocNumber, resolveDocTypes, storedDocNumber } from "@/lib/finance-clients";
 import type { ArFollowUp, DailySale, ExpenseCategory, MoneyAccount } from "@/types";
 
 const peso = (amount: number) => Math.round(amount * 100);
@@ -442,21 +443,60 @@ console.log("✓ bills: terms read as days, no future dates, no paying more than
 
 // Cheque and OR, the AP and AR sheets' columns: a cheque may be post-dated, an OR may not.
 assert.equal(papersProblem(NO_PAPERS, today), null);
-assert.equal(papersProblem({ checkNo: "536555", checkDate: "2026-11-30", orNo: "", orDate: "" }, today), null);
+assert.equal(papersProblem({ ...NO_PAPERS, checkNo: "536555", checkDate: "2026-11-30" }, today), null);
 assert.match(papersProblem({ ...NO_PAPERS, orNo: "548", orDate: "2026-10-17" }, today)!, /future/);
 assert.match(papersProblem({ ...NO_PAPERS, orDate: "2026-10-10" }, today)!, /official receipt number/);
 assert.match(papersProblem({ ...NO_PAPERS, checkDate: "2026-10-10" }, today)!, /cheque number/);
-assert.deepEqual(paperFields({ checkNo: " 536555 ", checkDate: "", orNo: "", orDate: "" }), { checkNo: "536555" });
+assert.deepEqual(paperFields({ ...NO_PAPERS, checkNo: " 536555 " }), { checkNo: "536555" });
 assert.equal(papersLabel({ checkNo: "536555", orNo: "548" }), "Cheque 536555 · OR 548");
+// The 2307 is optional: an amount on its own is fine, a date needs an amount, neither may be in the future.
+assert.equal(papersProblem({ ...NO_PAPERS, form2307: "1,250.50" }, today), null);
+assert.equal(papersProblem({ ...NO_PAPERS, form2307: "250", form2307Date: "2026-10-12" }, today), null);
+assert.match(papersProblem({ ...NO_PAPERS, form2307: "abc" }, today)!, /amount/);
+assert.match(papersProblem({ ...NO_PAPERS, form2307: "0" }, today)!, /above zero/);
+assert.match(papersProblem({ ...NO_PAPERS, form2307Date: "2026-10-12" }, today)!, /tax withheld/);
+assert.match(papersProblem({ ...NO_PAPERS, form2307: "250", form2307Date: "2026-10-17" }, today)!, /future/);
+assert.deepEqual(paperFields({ ...NO_PAPERS, form2307: "1,250.50", form2307Date: "2026-10-12" }), { form2307Cents: 125_050, form2307Date: "2026-10-12" });
+assert.equal(papersLabel({ orNo: "548", form2307Cents: 25_000 }), "OR 548 · 2307 ₱ 250.00");
 assert.deepEqual(
   paperColumns([
-    { status: "recorded", checkNo: "536555", orNo: "548", orDate: "2026-10-02" },
-    { status: "recorded", checkNo: "536555", orNo: "593", orDate: "2026-10-09" },
-    { status: "void", checkNo: "999", orNo: "1", orDate: "2026-10-12" },
+    { status: "recorded", checkNo: "536555", orNo: "548", orDate: "2026-10-02", form2307Cents: 10_000 },
+    { status: "recorded", checkNo: "536555", orNo: "593", orDate: "2026-10-09", form2307Cents: 5_000, form2307Date: "2026-10-11" },
+    { status: "void", checkNo: "999", orNo: "1", orDate: "2026-10-12", form2307Cents: 99_900 },
   ]),
-  { checkNo: "536555", checkDate: null, orNo: "548, 593", orDate: "2026-10-09" },
+  { checkNo: "536555", checkDate: null, orNo: "548, 593", orDate: "2026-10-09", form2307Cents: 15_000, form2307Date: "2026-10-11" },
 );
-console.log("✓ cheque and OR: an OR is never future-dated, each number needs its date's partner, void payments are left out");
+console.log("✓ cheque, OR and 2307: an OR or 2307 is never future-dated, a 2307 date needs its amount, each number needs its date's partner, void payments are left out");
+
+// One document per client: DR, CSI or SI. A DR or CSI is written with its kind, a sales invoice bare.
+assert.equal(clientKey("CUS-0004", "Acme"), "CUS-0004");
+assert.equal(clientKey(null, "  Acme Corp "), "name:acme corp");
+assert.equal(docTypeOf("DR 3293"), "dr");
+assert.equal(docTypeOf("csi#0012"), "csi");
+assert.equal(docTypeOf("0004"), null);
+assert.equal(bareDocNumber("DR 3293"), "3293");
+assert.equal(bareDocNumber("CSI-0012"), "0012");
+assert.equal(storedDocNumber("dr", "3293"), "DR 3293");
+assert.equal(storedDocNumber("dr", "DR 3293"), "DR 3293");
+assert.equal(storedDocNumber("si", "0004"), "0004");
+assert.equal(nextDocNumber(["0004", "0009", "DR 3293", "CSI 0012"], "si"), "0010");
+assert.equal(nextDocNumber(["0004", "DR 3293", "DR 0100"], "dr"), "3294");
+assert.equal(nextDocNumber(["0004"], "csi"), "");
+assert.equal(nextDocNumber([], "si"), "0001");
+assert.deepEqual(
+  resolveDocTypes(
+    { "CUS-1": "csi" },
+    [
+      { key: "CUS-1", number: "DR 1", date: "2026-10-01" },
+      { key: "CUS-2", number: "0004", date: "2026-10-01" },
+      { key: "CUS-2", number: "DR 7", date: "2026-10-05" },
+      { key: "CUS-3", number: "0005", date: "2026-10-01" },
+    ],
+    null,
+  ),
+  { "CUS-1": "csi", "CUS-2": "dr", "CUS-3": null },
+);
+console.log("✓ clients: one document each, set on their page or read from their newest number, each booklet numbered on its own");
 
 assert.equal(dueLabel("2026-10-21", today), "Due in 5 days");
 assert.equal(dueLabel("2026-10-16", today), "Due today");

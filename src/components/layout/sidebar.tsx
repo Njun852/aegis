@@ -159,7 +159,7 @@ export function Sidebar({
                   <IconButton
                     icon={module.icon}
                     label={hint}
-                    active={pathname === href}
+                    active={pathname === href || pathname.startsWith(`${href}/`)}
                     onClick={() => go(href)}
                   />
                 ) : (
@@ -169,7 +169,7 @@ export function Sidebar({
                       icon={module.icon}
                       label={module.name}
                       badge={enabled ? undefined : "Off"}
-                      active={pathname === href}
+                      active={pathname === href || pathname.startsWith(`${href}/`)}
                       onClick={onNavigate}
                     />
                   </span>

@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { createInvoiceAction, updateInvoiceAction } from "@/app/actions/finance";
+import { createInvoiceAction, setClientDocTypeAction, updateInvoiceAction } from "@/app/actions/finance";
 import { Field, INPUT, Modal, Notice, SELECT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button } from "@/components/ui";
@@ -11,7 +11,17 @@ import { addDaysToKey } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
 import { paymentTypeForMethod } from "@/lib/payment-types";
 import { amountInput, formatQuoteDay, parseAmount } from "@/lib/quotations";
-import { sameName } from "./company-folders";
+import {
+  bareDocNumber,
+  clientKey,
+  DOC_TYPE_LABEL,
+  docTypeOf,
+  nextDocNumber,
+  sameName,
+  storedDocNumber,
+  type ClientDocType,
+} from "@/lib/finance-clients";
+import { useDocType } from "./doc-type-field";
 import { DuplicateNotice } from "./duplicate-notice";
 import { useFee } from "./fee-fields";
 import { usePaymentType } from "./payment-type-field";
@@ -27,7 +37,7 @@ const TERMS = [
 
 /**
  * Issues an invoice, corrects one (`invoice`), or invoices a completed job
- * order (`job`), or starts one for a customer's folder (`company`). An invoice collected in full when it is issued, such as a
+ * order (`job`), or starts one from a customer's page (`company`). An invoice collected in full when it is issued, such as a
  * cash sale, records the collection with it. A correction needs a reason; a
  * new invoice that looks like one on record is held until the person says it
  * is different.
@@ -39,7 +49,8 @@ export function InvoiceModal({
   customers,
   accounts,
   feeRules,
-  suggestedNumber,
+  numbers,
+  docTypes,
   today,
   defaultPerson,
   onClose,
@@ -47,13 +58,16 @@ export function InvoiceModal({
 }: {
   invoice: InvoiceSummary | null;
   job: UninvoicedJob | null;
-  /** The customer whose folder the new invoice was started from. */
+  /** The customer whose page the new invoice was started from. */
   company?: { name: string; ref: string | null } | null;
   customers: CustomerOption[];
   /** Active accounts, to collect into. */
   accounts: MoneyAccountSummary[];
   feeRules: FeeRule[];
-  suggestedNumber: string;
+  /** Every invoice number issued, for the next one in the customer's booklet. */
+  numbers: string[];
+  /** Each customer's one document (DR, CSI or SI), by client key. */
+  docTypes: Record<string, ClientDocType | null>;
   today: string;
   defaultPerson: string;
   onClose: () => void;
@@ -62,8 +76,10 @@ export function InvoiceModal({
   const router = useRouter();
   const toast = useToast();
   const [customerName, setCustomerName] = useState(invoice?.customerName ?? job?.customerName ?? company?.name ?? "");
-  const [number, setNumber] = useState(invoice?.number ?? suggestedNumber);
-  const [drNumber, setDrNumber] = useState(invoice?.drNumber ?? job?.drNumber ?? "");
+  // The number as typed, without its kind; until it is typed, the next one in the booklet is offered.
+  const [number, setNumber] = useState(invoice ? bareDocNumber(invoice.number) : "");
+  const [numberTouched, setNumberTouched] = useState(Boolean(invoice));
+  const [drNumber] = useState(invoice?.drNumber ?? job?.drNumber ?? "");
   const [poNumber, setPoNumber] = useState(invoice?.poNumber ?? job?.poNumber ?? "");
   const [unit, setUnit] = useState(invoice?.unit ?? job?.unit ?? "");
   const [soaDate, setSoaDate] = useState(invoice?.soaDate ?? "");
@@ -87,6 +103,25 @@ export function InvoiceModal({
 
   const moneyLocked = Boolean(invoice && invoice.collectedCents > 0);
   const customer = customers.find((entry) => sameName(entry.name, customerName)) ?? null;
+  const customerRef =
+    job?.customerRef ?? invoice?.customerRef ?? customer?.ref ?? (company && sameName(company.name, customerName) ? company.ref : null);
+  const key = clientKey(customerRef, customerName);
+  const doc = useDocType({
+    known: customerName.trim() ? (docTypes[key] ?? null) : null,
+    initial: invoice ? (docTypeOf(invoice.number) ?? "si") : null,
+    who: "customer",
+  });
+  const shownNumber = numberTouched
+    ? number
+    : doc.type === "dr" && job?.drNumber
+      ? job.drNumber
+      : doc.type
+        ? nextDocNumber(numbers, doc.type)
+        : "";
+  const typeNumber = (value: string) => {
+    setNumber(value);
+    setNumberTouched(true);
+  };
 
   /** Puts what a scan read into the fields; anything it did not find is left as it was. */
   const fill = (next: Scan) => {
@@ -94,7 +129,11 @@ export function InvoiceModal({
     setScan(next);
     setDuplicates(null);
     if (read.party) setCustomerName(read.party);
-    if (read.reference) setNumber(read.reference);
+    if (read.reference) {
+      typeNumber(bareDocNumber(read.reference));
+      const kind = docTypeOf(read.reference);
+      if (kind) doc.choose(kind);
+    }
     if (read.date) setInvoiceDate(read.date);
     if (read.dueDate) setDueDate(read.dueDate);
     if (read.amountCents !== null) setAmount(scanAmount(read.amountCents));
@@ -112,20 +151,26 @@ export function InvoiceModal({
       setError("Enter the invoice amount, such as 12500 or 12,500.00.");
       return;
     }
+    const type = doc.type;
+    if (!type) {
+      setError("Choose the document this customer gets: DR, CSI or SI.");
+      return;
+    }
     const due = collectedNow && !dueDate ? invoiceDate : dueDate;
+    // A correction keeps how the number was first written; a new one is written as its kind.
+    const keepBare = invoice && !docTypeOf(invoice.number);
     const input = {
       customerName,
-      customerRef:
-        job?.customerRef ?? invoice?.customerRef ?? customer?.ref ?? (company && sameName(company.name, customerName) ? company.ref : null),
+      customerRef,
       jobOrderRef: job?.ref ?? null,
-      number,
+      number: keepBare ? bareDocNumber(shownNumber) : storedDocNumber(type, shownNumber),
       invoiceDate,
       dueDate: due,
       amountCents,
       responsiblePerson: person,
       remarks,
       nextFollowUpDate: followUpOn || null,
-      drNumber,
+      drNumber: type === "dr" ? bareDocNumber(shownNumber) : drNumber,
       poNumber,
       unit,
       soaDate: soaDate || null,
@@ -152,10 +197,11 @@ export function InvoiceModal({
         return;
       }
       setDuplicates(null);
+      if (doc.isNew) await setClientDocTypeAction("receivables", key, type);
       const attached = invoice ? "" : await attachScan(result.ref, scan?.file);
       toast({
         tone: "success",
-        title: invoice ? `${result.ref} corrected` : `Invoice ${number.trim()} issued`,
+        title: invoice ? `${result.ref} corrected` : `${DOC_TYPE_LABEL[type]} ${bareDocNumber(shownNumber)} issued`,
         description: invoice
           ? "The reason and the old and new values are in its history."
           : (input.collectedInto
@@ -218,8 +264,13 @@ export function InvoiceModal({
             ))}
           </datalist>
         </Field>
-        <Field label="Invoice number" required hint={invoice ? undefined : "The next number after the last one issued. Change it to match the printed invoice."}>
-          <input style={INPUT} value={number} maxLength={40} onChange={(event) => setNumber(event.target.value)} />
+        <div className="wide:col-span-2">{doc.field}</div>
+        <Field
+          label={doc.type ? `${DOC_TYPE_LABEL[doc.type]} no.` : "Document no."}
+          required
+          hint={invoice ? undefined : doc.type ? "The next number in that booklet. Change it to match the printed one." : "Pick the document first."}
+        >
+          <input style={INPUT} value={shownNumber} maxLength={40} onChange={(event) => typeNumber(event.target.value)} />
         </Field>
         <Field label="Amount" required>
           <input style={locked(INPUT, moneyLocked)} inputMode="decimal" value={amount} disabled={moneyLocked} placeholder="0.00" onChange={(event) => setAmount(event.target.value)} />
@@ -236,9 +287,6 @@ export function InvoiceModal({
               setCollectedOn(event.target.value);
             }}
           />
-        </Field>
-        <Field label="DR no." hint="The delivery receipts behind it.">
-          <input style={INPUT} value={drNumber} maxLength={80} placeholder="5546, 5547" onChange={(event) => setDrNumber(event.target.value)} />
         </Field>
         <Field label="Customer PO no.">
           <input style={INPUT} value={poNumber} maxLength={40} onChange={(event) => setPoNumber(event.target.value)} />

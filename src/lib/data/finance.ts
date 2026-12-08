@@ -15,7 +15,8 @@ export interface FinanceIndex {
     | "financeEvents"
     | "feeRules"
     | "financeAttachments"
-    | "financeIntake";
+    | "financeIntake"
+    | "financeClients";
   keys: Record<string, 1 | -1>;
   options?: { unique?: boolean; partialFilterExpression?: Record<string, unknown> };
 }
@@ -81,4 +82,6 @@ export const FINANCE_INDEXES: FinanceIndex[] = [
   // The daily read limit and the 90-day removal of discarded uploads.
   { collection: "financeIntake", keys: { businessId: 1, status: 1, discardedAt: 1 } },
   { collection: "financeIntake", keys: { businessId: 1, billed: 1, readAt: 1 } },
+  // One document type per customer or supplier.
+  { collection: "financeClients", keys: { businessId: 1, side: 1, key: 1 }, options: { unique: true } },
 ];

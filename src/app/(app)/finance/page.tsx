@@ -22,10 +22,9 @@ import { can } from "@/lib/business-roles";
 import { isModuleEnabled } from "@/lib/businesses";
 import { getActiveBusiness } from "@/lib/dal/businesses";
 import { verifySession } from "@/lib/dal/session";
-import { financeActor, listEventsFor } from "@/lib/dal/finance";
+import { financeActor } from "@/lib/dal/finance";
 import { loadDailySales } from "@/lib/dal/daily-sales";
 import { listAccountSummaries, listCounts, loadAccountHistory } from "@/lib/dal/finance-accounts";
-import { listAttachmentsFor } from "@/lib/dal/finance-attachments";
 import { listFeeRules } from "@/lib/dal/finance-fees";
 import { countIntakeWaiting, intakeAllowance, listIntake } from "@/lib/dal/finance-intake";
 import { findPaymentDetail } from "@/lib/dal/finance-money";
@@ -38,20 +37,10 @@ import {
 } from "@/lib/dal/finance-invoices";
 import { loadArchive, loadIncome, loadOverview, loadReport, loadStanding } from "@/lib/dal/finance-reports";
 import { isDateKey, isMonthKey, isYearKey, monthKeyOf } from "@/lib/finance-periods";
-import type { FinanceReportKind, RecordTrail } from "@/types";
-import { nextInvoiceNumber } from "@/lib/finance";
-
-/**
- * The history and attachments of an open bill or invoice, its payments'
- * included: a bill payment is logged under its own ref, and a deposit slip
- * may be attached to the payment rather than the record it settles.
- */
-async function loadTrail(record: { ref: string; payments: { ref: string }[] } | null): Promise<RecordTrail> {
-  if (!record) return { history: [], attachments: [] };
-  const refs = [record.ref, ...record.payments.map((payment) => payment.ref)];
-  const [history, attachments] = await Promise.all([listEventsFor(refs), listAttachmentsFor(refs)]);
-  return { history, attachments };
-}
+import type { FinanceReportKind } from "@/types";
+import { billDocRecords, clientKey, clientPath, invoiceDocRecords, resolveDocTypes } from "@/lib/finance-clients";
+import { listClientDocTypes } from "@/lib/dal/finance-clients";
+import { loadTrail } from "./load-trail";
 
 export default async function FinancePage(props: PageProps<"/finance">) {
   const business = await getActiveBusiness();
@@ -87,6 +76,12 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     has("quotes") ? listUninvoicedJobs() : Promise.resolve([]),
     countIntakeWaiting(),
   ]);
+
+  // A bill or invoice opens on its client's page, so every link to one lands there.
+  const invoice = openInvoice ? invoices.find((entry) => entry.ref === openInvoice) : null;
+  if (invoice) redirect(clientPath("receivables", clientKey(invoice.customerRef, invoice.customerName), { param: "invoice", ref: invoice.ref }));
+  const bill = openBill ? bills.find((entry) => entry.ref === openBill) : null;
+  if (bill) redirect(clientPath("payables", clientKey(bill.supplierRef, bill.payee), { param: "bill", ref: bill.ref }));
 
   const alerts = {
     intake: waiting,
@@ -194,11 +189,11 @@ export default async function FinancePage(props: PageProps<"/finance">) {
       />
     );
   } else if (tab === "receivables") {
-    const [customers, numbers, trail, feeRules] = await Promise.all([
+    const [customers, numbers, feeRules, stored] = await Promise.all([
       has("crm") ? listCustomerOptions() : Promise.resolve([]),
       listInvoiceNumbers(),
-      loadTrail(invoices.find((invoice) => invoice.ref === openInvoice) ?? null),
       listFeeRules(),
+      listClientDocTypes("receivables"),
     ]);
     panel = (
       <ReceivablesPanel
@@ -206,20 +201,18 @@ export default async function FinancePage(props: PageProps<"/finance">) {
         accounts={accounts}
         customers={customers}
         jobs={jobs}
-        suggestedNumber={nextInvoiceNumber(numbers)}
-        openRef={openInvoice}
-        trail={trail}
+        numbers={numbers}
+        docTypes={resolveDocTypes(stored, invoiceDocRecords(invoices), "si")}
         feeRules={feeRules}
-        isAdmin={isAdmin}
         today={today}
         userName={actor.name}
       />
     );
   } else {
-    const [payees, trail, feeRules] = await Promise.all([
+    const [payees, feeRules, stored] = await Promise.all([
       has("suppliers") ? listPayees() : Promise.resolve([]),
-      loadTrail(bills.find((bill) => bill.ref === openBill) ?? null),
       listFeeRules(),
+      listClientDocTypes("payables"),
     ]);
     panel = (
       <PayablesPanel
@@ -227,10 +220,8 @@ export default async function FinancePage(props: PageProps<"/finance">) {
         accounts={accounts}
         payees={payees}
         receipts={receipts}
-        openRef={openBill}
-        trail={trail}
+        docTypes={resolveDocTypes(stored, billDocRecords(bills), null)}
         feeRules={feeRules}
-        isAdmin={isAdmin}
         today={today}
         userName={actor.name}
       />

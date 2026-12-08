@@ -1,58 +1,37 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { Fragment, useMemo, useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import { Modal, Notice } from "@/components/forms/form-kit";
-import { Badge, Button, SearchInput } from "@/components/ui";
-import { AR_AGING_BUCKETS, paperColumns } from "@/lib/finance";
+import { Button, SearchInput } from "@/components/ui";
+import { paperColumns } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
-import { CollectModal } from "./collect-modal";
-import { buildFolders, FolderBar, folderKey, FolderRow, LayoutToggle, recordMatches, useFolderToggle, type CompanyFolder, type FolderLayout } from "./company-folders";
-import { InvoiceDrawer } from "./invoice-drawer";
+import { clientKey, clientPath, recordMatches, type ClientDocType } from "@/lib/finance-clients";
+import { DocTag, LIST_MONEY, LIST_SUB, LIST_TD, LIST_TH, LIST_TOTAL, ListTable, ViewChips } from "./client-sheet";
 import { InvoiceModal } from "./invoice-modal";
-import { StateBadge } from "./bill-badges";
 import { StatTiles, type StatTile } from "./stat-tiles";
-import type { ArAgingBucket, CustomerOption, FeeRule, InvoiceSummary, MoneyAccountSummary, RecordTrail, UninvoicedJob } from "@/types";
+import type { CustomerOption, FeeRule, InvoiceSummary, MoneyAccountSummary, UninvoicedJob } from "@/types";
 
-type View = "outstanding" | "paid" | "void";
+type View = "owing" | "all";
 
 export interface ReceivablesPanelProps {
   invoices: InvoiceSummary[];
   accounts: MoneyAccountSummary[];
   customers: CustomerOption[];
   jobs: UninvoicedJob[];
-  suggestedNumber: string;
-  openRef: string | null;
-  /** The open invoice's history and attachments. */
-  trail: RecordTrail;
+  numbers: string[];
+  /** Each customer's one document (DR, CSI or SI), by client key. */
+  docTypes: Record<string, ClientDocType | null>;
   feeRules: FeeRule[];
-  isAdmin: boolean;
   today: string;
   userName: string;
 }
 
-const TH = {
-  padding: "8px 10px",
-  fontSize: "var(--text-overline-size)",
-  letterSpacing: ".08em",
-  textTransform: "uppercase" as const,
-  color: "var(--text-muted)",
-  fontWeight: 500,
-  textAlign: "left" as const,
-  whiteSpace: "nowrap" as const,
-  borderBottom: "1px solid var(--border-subtle)",
-};
-const TD = { padding: "9px 10px", fontSize: "12.5px", borderBottom: "1px solid var(--gray-50)", verticalAlign: "top" as const };
-const MONEY = { ...TD, textAlign: "right" as const, fontVariantNumeric: "tabular-nums" as const, whiteSpace: "nowrap" as const };
-
-/** Oldest first: the money least likely to come in is what needs looking at. */
-const BUCKET_ORDER: ArAgingBucket[] = ["90+", "61-90", "31-60", "0-30"];
-
-const companyOf = (invoice: InvoiceSummary) => folderKey(invoice.customerRef, invoice.customerName);
+export const customerOf = (invoice: InvoiceSummary) => clientKey(invoice.customerRef, invoice.customerName);
 
 /** What the search finds an invoice by: who, its numbers and job order, the follow-up, the dates and the amounts. */
-const invoiceMatches = (invoice: InvoiceSummary, query: string) =>
+export const invoiceMatches = (invoice: InvoiceSummary, query: string) =>
   recordMatches(
     [
       invoice.customerName,
@@ -62,7 +41,7 @@ const invoiceMatches = (invoice: InvoiceSummary, query: string) =>
       invoice.drNumber,
       invoice.poNumber,
       invoice.unit,
-      ...invoice.payments.flatMap((payment) => [payment.checkNo, payment.orNo]),
+      ...invoice.payments.flatMap((payment) => [payment.ref, payment.checkNo, payment.orNo]),
       invoice.state === "Paid" ? "Collected" : invoice.state,
       invoice.followUp.responsiblePerson,
       invoice.followUp.remarks,
@@ -76,55 +55,82 @@ const invoiceMatches = (invoice: InvoiceSummary, query: string) =>
     query,
   );
 
+/** One customer's line on the Receivables tab. */
+interface CustomerRow {
+  key: string;
+  name: string;
+  ref: string | null;
+  invoices: InvoiceSummary[];
+  /** Invoices that are not void. */
+  count: number;
+  lastDate: string;
+  billedCents: number;
+  collectedCents: number;
+  form2307Cents: number;
+  outstandingCents: number;
+  lateCents: number;
+  over90Cents: number;
+  needFollowUp: number;
+}
+
+function customerRows(invoices: InvoiceSummary[]): CustomerRow[] {
+  const rows = new Map<string, CustomerRow>();
+  for (const invoice of invoices) {
+    const key = customerOf(invoice);
+    const row =
+      rows.get(key) ??
+      ({
+        key,
+        name: invoice.customerName,
+        ref: invoice.customerRef,
+        invoices: [],
+        count: 0,
+        lastDate: "",
+        billedCents: 0,
+        collectedCents: 0,
+        form2307Cents: 0,
+        outstandingCents: 0,
+        lateCents: 0,
+        over90Cents: 0,
+        needFollowUp: 0,
+      } satisfies CustomerRow);
+    row.invoices.push(invoice);
+    if (invoice.state !== "Void") {
+      row.count += 1;
+      row.billedCents += invoice.amountCents;
+      row.collectedCents += invoice.collectedCents;
+      row.form2307Cents += paperColumns(invoice.payments).form2307Cents;
+      row.outstandingCents += invoice.outstandingCents;
+      if (invoice.invoiceDate > row.lastDate) row.lastDate = invoice.invoiceDate;
+      if (invoice.outstandingCents > 0 && invoice.bucket === "61-90") row.lateCents += invoice.outstandingCents;
+      if (invoice.outstandingCents > 0 && invoice.bucket === "90+") row.over90Cents += invoice.outstandingCents;
+      if (invoice.outstandingCents > 0 && invoice.problems.length > 0) row.needFollowUp += 1;
+    }
+    rows.set(key, row);
+  }
+  return [...rows.values()].sort((a, b) => b.outstandingCents - a.outstandingCents || a.name.localeCompare(b.name));
+}
+
 /**
- * The Accounts Receivable screen: every invoice with money still owed, with
- * who is chasing it and when. A receivable over 90 days without the follow-up
- * the control requires is marked and counted. Invoices are filed in a
- * collapsible folder per customer, oldest first inside each; the List layout
- * groups them by age.
+ * The Accounts Receivable tab: every customer with what was billed, what came
+ * in and what is still owed. Each customer opens their own page with every
+ * invoice and every collection on it.
  */
-export function ReceivablesPanel({
-  invoices,
-  accounts,
-  customers,
-  jobs,
-  suggestedNumber,
-  openRef,
-  trail,
-  feeRules,
-  isAdmin,
-  today,
-  userName,
-}: ReceivablesPanelProps) {
+export function ReceivablesPanel({ invoices, accounts, customers, jobs, numbers, docTypes, feeRules, today, userName }: ReceivablesPanelProps) {
   const router = useRouter();
-  const open = openRef ? invoices.find((invoice) => invoice.ref === openRef) ?? null : null;
-  const [view, setView] = useState<View>("outstanding");
-  const [layout, setLayout] = useState<FolderLayout>("folders");
+  const [view, setView] = useState<View>("owing");
   const [query, setQuery] = useState("");
-  const expanded = useFolderToggle(open ? companyOf(open) : null);
   const [adding, setAdding] = useState(false);
-  /** The company a new invoice was started for, from its folder. */
-  const [addingFor, setAddingFor] = useState<{ name: string; ref: string | null } | null>(null);
   const [fromJob, setFromJob] = useState<UninvoicedJob | null>(null);
   const [choosingJob, setChoosingJob] = useState(false);
-  const [editing, setEditing] = useState<InvoiceSummary | null>(null);
-  const [collecting, setCollecting] = useState<InvoiceSummary | null>(null);
-  const [, startNavigation] = useTransition();
+  const [opening, startNavigation] = useTransition();
 
   const active = accounts.filter((account) => account.active);
   const outstanding = invoices.filter((invoice) => invoice.outstandingCents > 0);
   const needFollowUp = outstanding.filter((invoice) => invoice.problems.length > 0);
-
-  const select = (ref: string | null) => {
-    startNavigation(() =>
-      router.replace(ref ? `/finance?tab=receivables&invoice=${encodeURIComponent(ref)}` : "/finance?tab=receivables", { scroll: false }),
-    );
-  };
-
   const sum = (list: InvoiceSummary[]) => list.reduce((total, invoice) => total + invoice.outstandingCents, 0);
-  const inBucket = (bucket: ArAgingBucket) => outstanding.filter((invoice) => invoice.bucket === bucket);
-  const over90 = inBucket("90+");
-  const late = inBucket("61-90");
+  const over90 = outstanding.filter((invoice) => invoice.bucket === "90+");
+  const late = outstanding.filter((invoice) => invoice.bucket === "61-90");
 
   const tiles: StatTile[] = [
     { label: `Total receivable · ${outstanding.length} ${outstanding.length === 1 ? "invoice" : "invoices"}`, value: formatMoney(sum(outstanding)), icon: "inbox", tone: "accent" },
@@ -133,89 +139,34 @@ export function ReceivablesPanel({
     { label: "90+ without required follow-up", value: String(needFollowUp.length), icon: "circle-alert", tone: needFollowUp.length > 0 ? "alert" : "plain" },
   ];
 
+  const all = useMemo(() => customerRows(invoices), [invoices]);
+  const owing = all.filter((row) => row.outstandingCents > 0);
   const searching = query.trim() !== "";
-  /** The AR sheet's columns; the List layout adds the customer in front, since it mixes customers. */
-  const columns = layout === "list" ? 15 : 14;
-  const shown = useMemo(() => {
-    const inView =
-      view === "paid"
-        ? invoices.filter((invoice) => invoice.state === "Paid")
-        : view === "void"
-          ? invoices.filter((invoice) => invoice.state === "Void")
-          : outstanding;
-    return inView.filter((invoice) => invoiceMatches(invoice, query));
-  }, [invoices, outstanding, view, query]);
-  /** While searching, every folder with a match is open, so the matches show. */
-  const isOpen = (key: string) => searching || expanded.isOpen(key);
+  const shown = (view === "owing" ? owing : all).filter(
+    (row) => recordMatches([row.name, row.ref], query) || row.invoices.some((invoice) => invoiceMatches(invoice, query)),
+  );
+  const total = (pick: (row: CustomerRow) => number) => shown.reduce((cents, row) => cents + pick(row), 0);
 
-  const byAge =
-    view === "outstanding"
-      ? BUCKET_ORDER.map((bucket) => ({
-          key: bucket,
-          label: AR_AGING_BUCKETS.find((entry) => entry.key === bucket)?.label ?? bucket,
-          invoices: shown.filter((invoice) => invoice.bucket === bucket),
-        })).filter((group) => group.invoices.length > 0)
-      : [{ key: view, label: "", invoices: shown }];
-
-  const folders = buildFolders(shown, (invoice) => ({
-    key: companyOf(invoice),
-    name: invoice.customerName,
-    outstandingCents: invoice.outstandingCents,
-    alert: invoice.outstandingCents > 0 && invoice.bucket === "90+",
-  }));
-  /** Inside a folder, the oldest invoices first: the same order as the List. */
-  const oldest = byAge.flatMap((group) => group.invoices);
-  const groups: { key: string; label: string; folder?: CompanyFolder; invoices: InvoiceSummary[] }[] =
-    layout === "folders"
-      ? folders.map((folder) => ({
-          key: folder.key,
-          label: "",
-          folder,
-          invoices: oldest.filter((invoice) => companyOf(invoice) === folder.key),
-        }))
-      : byAge;
-
-  const views: { id: View; label: string; count: number }[] = [
-    { id: "outstanding", label: "Outstanding", count: outstanding.length },
-    { id: "paid", label: "Collected", count: invoices.filter((invoice) => invoice.state === "Paid").length },
-    { id: "void", label: "Void", count: invoices.filter((invoice) => invoice.state === "Void").length },
-  ];
+  const openClient = (key: string) => startNavigation(() => router.push(clientPath("receivables", key)));
+  /** A saved invoice opens on its customer's page; the Finance page sends it there. */
+  const openInvoice = (ref: string) =>
+    startNavigation(() => router.push(`/finance?tab=receivables&invoice=${encodeURIComponent(ref)}`));
 
   return (
     <>
       <div className="flex flex-col gap-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Which invoices">
-            {views.map((entry) => {
-              const on = view === entry.id;
-              return (
-                <button
-                  key={entry.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={on}
-                  onClick={() => setView(entry.id)}
-                  style={{
-                    height: 28,
-                    padding: "0 11px",
-                    border: `1px solid ${on ? "var(--accent-primary)" : "var(--border-default)"}`,
-                    borderRadius: 999,
-                    cursor: "pointer",
-                    fontFamily: "var(--font-body)",
-                    fontSize: "12px",
-                    fontWeight: on ? 700 : 500,
-                    color: on ? "var(--text-accent)" : "var(--text-secondary)",
-                    background: on ? "var(--accent-soft)" : "var(--surface-card)",
-                  }}
-                >
-                  {entry.label} {entry.count}
-                </button>
-              );
-            })}
-          </div>
+          <ViewChips
+            label="Which customers"
+            value={view}
+            onChange={setView}
+            views={[
+              { id: "owing", label: "With balance", count: owing.length },
+              { id: "all", label: "All customers", count: all.length },
+            ]}
+          />
           <div className="flex flex-wrap items-center gap-2.5">
-            <SearchInput placeholder="Search customer, SI, DR, plate, PO, cheque, OR..." value={query} onChange={setQuery} width={260} />
-            <LayoutToggle layout={layout} onChange={setLayout} />
+            <SearchInput placeholder="Search customer, SI, DR, plate, PO, cheque, OR..." value={query} onChange={setQuery} width={280} />
             {jobs.length > 0 && (
               <Button variant="secondary" icon="wrench" onClick={() => setChoosingJob(true)}>
                 From a job order ({jobs.length})
@@ -235,8 +186,8 @@ export function ReceivablesPanel({
               {needFollowUp.length === 1 ? "1 receivable over 90 days is" : `${needFollowUp.length} receivables over 90 days are`} missing the
               follow-up the control requires.
             </strong>{" "}
-            Open {needFollowUp.length === 1 ? "it" : "each one"} and record the reason, remarks, who is responsible, the last and next action,
-            and the next follow-up date.
+            Open the customer, then each marked invoice, and record the reason, remarks, who is responsible, the last and next action, and the
+            next follow-up date.
           </Notice>
         )}
         {jobs.length > 0 && (
@@ -255,213 +206,108 @@ export function ReceivablesPanel({
           </Notice>
         )}
 
-        <section
-          style={{
-            background: "var(--surface-card)",
-            border: "1px solid var(--border-default)",
-            borderRadius: "var(--radius-lg)",
-            boxShadow: "var(--shadow-card)",
-            padding: "6px 6px 4px",
-            minWidth: 0,
-          }}
+        <ListTable
+          minWidth={1180}
+          head={
+            <tr>
+              <th style={LIST_TH}>Customer</th>
+              <th style={LIST_TH}>Document</th>
+              <th style={LIST_TH}>Invoices</th>
+              <th style={LIST_TH}>Last invoice</th>
+              <th style={{ ...LIST_TH, textAlign: "right" }}>Billed</th>
+              <th style={{ ...LIST_TH, textAlign: "right" }}>Collected</th>
+              <th style={{ ...LIST_TH, textAlign: "right" }}>2307</th>
+              <th style={{ ...LIST_TH, textAlign: "right" }}>Balance</th>
+              <th style={{ ...LIST_TH, textAlign: "right" }}>61-90 days</th>
+              <th style={{ ...LIST_TH, textAlign: "right" }}>90+ days</th>
+              <th style={LIST_TH}>Follow-up</th>
+            </tr>
+          }
         >
-          {layout === "folders" && (
-            <FolderBar
-              total={folders.length}
-              onExpandAll={() => expanded.setAll(folders.map((folder) => folder.key))}
-              onCollapseAll={() => expanded.setAll([])}
-            />
+          {shown.map((row) => (
+            <tr
+              key={row.key}
+              tabIndex={0}
+              aria-busy={opening}
+              onClick={() => openClient(row.key)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") openClient(row.key);
+              }}
+              style={{ cursor: "pointer" }}
+              className="hover:bg-[var(--surface-active)]"
+              title={`Open ${row.name}`}
+            >
+              <td style={LIST_TD}>
+                <strong>{row.name}</strong>
+                {row.ref && <span style={{ ...LIST_SUB, fontFamily: "var(--font-mono)" }}>{row.ref}</span>}
+              </td>
+              <td style={LIST_TD}>
+                <DocTag type={docTypes[row.key] ?? null} />
+              </td>
+              <td style={LIST_TD}>{row.count}</td>
+              <td style={{ ...LIST_TD, whiteSpace: "nowrap" }}>{row.lastDate ? formatQuoteDay(row.lastDate) : "—"}</td>
+              <td style={LIST_MONEY}>{formatMoney(row.billedCents)}</td>
+              <td style={LIST_MONEY}>{formatMoney(row.collectedCents)}</td>
+              <td style={LIST_MONEY}>{row.form2307Cents ? formatMoney(row.form2307Cents) : "—"}</td>
+              <td style={{ ...LIST_MONEY, fontWeight: 700 }}>{formatMoney(row.outstandingCents)}</td>
+              <td style={{ ...LIST_MONEY, color: row.lateCents ? "var(--status-warning)" : undefined }}>{row.lateCents ? formatMoney(row.lateCents) : "—"}</td>
+              <td style={{ ...LIST_MONEY, color: row.over90Cents ? "var(--status-negative)" : undefined, fontWeight: row.over90Cents ? 700 : 400 }}>
+                {row.over90Cents ? formatMoney(row.over90Cents) : "—"}
+              </td>
+              <td style={{ ...LIST_TD, color: row.needFollowUp ? "var(--status-negative)" : "var(--text-muted)", fontWeight: row.needFollowUp ? 700 : 400 }}>
+                {row.needFollowUp ? `${row.needFollowUp} needed` : "—"}
+              </td>
+            </tr>
+          ))}
+          {shown.length > 0 ? (
+            <tr>
+              <td colSpan={2} style={LIST_TOTAL}>Total · {shown.length} {shown.length === 1 ? "customer" : "customers"}</td>
+              <td style={LIST_TOTAL}>{total((row) => row.count)}</td>
+              <td style={LIST_TOTAL} />
+              <td style={{ ...LIST_TOTAL, textAlign: "right" }}>{formatMoney(total((row) => row.billedCents))}</td>
+              <td style={{ ...LIST_TOTAL, textAlign: "right" }}>{formatMoney(total((row) => row.collectedCents))}</td>
+              <td style={{ ...LIST_TOTAL, textAlign: "right" }}>{formatMoney(total((row) => row.form2307Cents))}</td>
+              <td style={{ ...LIST_TOTAL, textAlign: "right" }}>{formatMoney(total((row) => row.outstandingCents))}</td>
+              <td style={{ ...LIST_TOTAL, textAlign: "right" }}>{formatMoney(total((row) => row.lateCents))}</td>
+              <td style={{ ...LIST_TOTAL, textAlign: "right" }}>{formatMoney(total((row) => row.over90Cents))}</td>
+              <td style={LIST_TOTAL} />
+            </tr>
+          ) : (
+            <tr>
+              <td colSpan={11} style={{ ...LIST_TD, padding: "26px 10px", textAlign: "center", color: "var(--text-muted)" }}>
+                {searching
+                  ? `No customer or invoice matches “${query.trim()}”.`
+                  : invoices.length === 0
+                    ? "No invoices yet. Every sale is an invoice: invoice completed job orders, and enter cash sales as invoices collected in full."
+                    : "Nothing is owed. Every invoice is collected."}
+              </td>
+            </tr>
           )}
-          <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", minWidth: layout === "list" ? 1440 : 1300, borderCollapse: "collapse" }}>
-              <thead>
-                <tr>
-                  {layout === "list" && <th style={TH}>Customer</th>}
-                  <th style={TH}>Date</th>
-                  <th style={TH}>SI no.</th>
-                  <th style={TH}>DR #</th>
-                  <th style={TH}>Asset / unit</th>
-                  <th style={TH}>P.O #</th>
-                  <th style={{ ...TH, textAlign: "right" }}>Amount</th>
-                  <th style={{ ...TH, textAlign: "right" }}>Payment</th>
-                  <th style={TH}>OR date</th>
-                  <th style={TH}>OR no.</th>
-                  <th style={TH}>Check no.</th>
-                  <th style={{ ...TH, textAlign: "right" }}>Balance</th>
-                  <th style={TH}>Aging</th>
-                  <th style={TH}>SOA date</th>
-                  <th style={TH}>Remarks</th>
-                </tr>
-              </thead>
-              <tbody>
-                {groups.map((group) => (
-                  <Fragment key={group.key}>
-                    {group.folder && (
-                      <FolderRow
-                        folder={group.folder}
-                        open={isOpen(group.key)}
-                        noun="invoice"
-                        alertLabel="over 90 days"
-                        colSpan={columns}
-                        onToggle={() => expanded.toggle(group.key)}
-                        onAdd={() => setAddingFor({ name: group.folder!.name, ref: group.invoices[0]?.customerRef ?? null })}
-                      />
-                    )}
-                    {group.label && (
-                      <tr>
-                        <td colSpan={columns} style={{ padding: "12px 10px 6px", background: "var(--gray-25)", borderBottom: "1px solid var(--border-subtle)" }}>
-                          <span className="flex items-center gap-2">
-                            <span
-                              style={{
-                                width: 8,
-                                height: 8,
-                                borderRadius: 999,
-                                background: group.key === "90+" ? "var(--status-negative)" : group.key === "61-90" ? "var(--status-warning)" : "var(--text-muted)",
-                              }}
-                            />
-                            <strong style={{ fontSize: "12.5px" }}>{group.label}</strong>
-                            <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-                              {group.invoices.length} · {formatMoney(sum(group.invoices))}
-                            </span>
-                          </span>
-                        </td>
-                      </tr>
-                    )}
-                    {(!group.folder || isOpen(group.key)) &&
-                      group.invoices.map((invoice) => {
-                      const followUpDue = invoice.outstandingCents > 0 && invoice.followUp.nextFollowUpDate && invoice.followUp.nextFollowUpDate <= today;
-                      const paper = paperColumns(invoice.payments);
-                      return (
-                        <tr
-                          key={invoice.ref}
-                          tabIndex={0}
-                          onClick={() => select(invoice.ref)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter") select(invoice.ref);
-                          }}
-                          style={{ cursor: "pointer", background: invoice.ref === openRef ? "var(--surface-active)" : "transparent" }}
-                        >
-                          {layout === "list" && (
-                            <td style={TD}>
-                              <span className="flex flex-col leading-tight">
-                                <span style={{ fontWeight: 600 }}>{invoice.customerName}</span>
-                                <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" }}>{invoice.ref}</span>
-                              </span>
-                            </td>
-                          )}
-                          <td style={{ ...TD, whiteSpace: "nowrap" }}>{formatQuoteDay(invoice.invoiceDate)}</td>
-                          <td style={TD}>
-                            <span className="flex flex-col leading-tight">
-                              <span style={{ whiteSpace: "nowrap" }}>{invoice.number}</span>
-                              <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" }}>
-                                {layout === "folders" ? invoice.ref : ""}
-                                {invoice.jobOrderRef ? `${layout === "folders" ? " · " : ""}${invoice.jobOrderRef}` : ""}
-                              </span>
-                            </span>
-                          </td>
-                          <td style={TD}>{invoice.drNumber || "—"}</td>
-                          <td style={{ ...TD, maxWidth: 200 }}>{invoice.unit || "—"}</td>
-                          <td style={{ ...TD, whiteSpace: "nowrap" }}>{invoice.poNumber || "—"}</td>
-                          <td style={MONEY}>{formatMoney(invoice.amountCents)}</td>
-                          <td style={MONEY}>{invoice.collectedCents > 0 ? formatMoney(invoice.collectedCents) : "—"}</td>
-                          <td style={{ ...TD, whiteSpace: "nowrap" }}>{paper.orDate ? formatQuoteDay(paper.orDate) : "—"}</td>
-                          <td style={TD}>{paper.orNo || "—"}</td>
-                          <td style={TD}>{paper.checkNo || "—"}</td>
-                          <td style={{ ...MONEY, fontWeight: 700 }}>{formatMoney(invoice.outstandingCents)}</td>
-                          <td style={{ ...TD, whiteSpace: "nowrap" }}>
-                            {invoice.bucket ? (
-                              <span className="flex flex-col items-start gap-1 leading-tight">
-                                <span style={{ fontVariantNumeric: "tabular-nums" }}>{invoice.daysOutstanding} days</span>
-                                <Badge tone={invoice.bucket === "90+" ? "negative" : invoice.bucket === "61-90" ? "warning" : "neutral"}>
-                                  {AR_AGING_BUCKETS.find((entry) => entry.key === invoice.bucket)?.label}
-                                </Badge>
-                              </span>
-                            ) : (
-                              <StateBadge state={invoice.state} />
-                            )}
-                          </td>
-                          <td style={{ ...TD, whiteSpace: "nowrap" }}>{invoice.soaDate ? formatQuoteDay(invoice.soaDate) : "—"}</td>
-                          <td style={{ ...TD, maxWidth: 240, color: "var(--text-secondary)" }}>
-                            {invoice.problems.length > 0 && (
-                              <span style={{ display: "block", marginBottom: 3 }}>
-                                <Badge tone="negative">Needs follow-up</Badge>
-                              </span>
-                            )}
-                            <span style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
-                              {invoice.followUp.remarks || "—"}
-                            </span>
-                            {invoice.followUp.nextFollowUpDate && invoice.outstandingCents > 0 && (
-                              <span style={{ display: "block", marginTop: 3, fontSize: "11px", color: followUpDue ? "var(--status-negative)" : "var(--text-muted)", fontWeight: followUpDue ? 600 : 400 }}>
-                                Follow up {formatQuoteDay(invoice.followUp.nextFollowUpDate)}
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </Fragment>
-                ))}
-                {shown.length === 0 && (
-                  <tr>
-                    <td colSpan={columns} style={{ padding: "30px 10px", textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)" }}>
-                      {searching
-                        ? `No ${view === "outstanding" ? "outstanding" : view === "paid" ? "collected" : "void"} invoices match “${query.trim()}”.`
-                        : view === "outstanding"
-                        ? invoices.length === 0
-                          ? "No invoices yet. Every sale is an invoice: invoice completed job orders, and enter cash sales as invoices collected in full."
-                          : "Nothing is owed. Every invoice is collected."
-                        : view === "paid"
-                          ? "No invoice has been collected in full yet."
-                          : "No void invoices."}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        </ListTable>
       </div>
 
-      {open && (
-        <InvoiceDrawer
-          key={open.ref}
-          invoice={open}
-          trail={trail}
-          isAdmin={isAdmin}
-          today={today}
-          canCollect={active.length > 0}
-          onCollect={() => setCollecting(open)}
-          onEdit={() => setEditing(open)}
-          onClose={() => select(null)}
-        />
-      )}
-      {(adding || addingFor || fromJob || editing) && (
+      {(adding || fromJob) && (
         <InvoiceModal
-          invoice={editing}
-          company={addingFor}
+          invoice={null}
           job={fromJob}
           customers={customers}
           accounts={active}
           feeRules={feeRules}
-          suggestedNumber={suggestedNumber}
+          numbers={numbers}
+          docTypes={docTypes}
           today={today}
           defaultPerson={userName}
           onClose={() => {
             setAdding(false);
-            setAddingFor(null);
             setFromJob(null);
-            setEditing(null);
           }}
           onSaved={(ref) => {
             setAdding(false);
-            setAddingFor(null);
             setFromJob(null);
-            setEditing(null);
-            select(ref);
+            openInvoice(ref);
           }}
         />
       )}
-      {collecting && <CollectModal invoice={collecting} accounts={active} feeRules={feeRules} today={today} onClose={() => setCollecting(null)} />}
       {choosingJob && (
         <Modal title="Completed job orders with no invoice" icon="wrench" width={620} onClose={() => setChoosingJob(false)}>
           <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>

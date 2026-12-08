@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { createBillAction, updateBillAction } from "@/app/actions/finance";
+import { createBillAction, setClientDocTypeAction, updateBillAction } from "@/app/actions/finance";
 import { Field, INPUT, Modal, Notice, SELECT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button } from "@/components/ui";
@@ -10,7 +10,8 @@ import { EXPENSE_CATEGORIES, MIN_CORRECTION_REASON, billInputProblem, termsDays 
 import { addDaysToKey } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
 import { amountInput, formatQuoteDay, parseAmount } from "@/lib/quotations";
-import { sameName } from "./company-folders";
+import { bareDocNumber, clientKey, DOC_TYPE_LABEL, docTypeOf, sameName, type ClientDocType } from "@/lib/finance-clients";
+import { useDocType } from "./doc-type-field";
 import { DuplicateNotice } from "./duplicate-notice";
 import { useFee } from "./fee-fields";
 import { usePcv } from "./pcv-field";
@@ -20,7 +21,7 @@ import type { BillSummary, DuplicateMatch, ExpenseCategory, FeeRule, MoneyAccoun
 
 /**
  * Enters a bill, corrects one (`bill`), or makes one from a supplier receipt
- * (`receipt`), or starts one for a supplier's folder (`company`). A bill already paid in full when it is entered, such as a cash
+ * (`receipt`), or starts one from a supplier's page (`company`). A bill already paid in full when it is entered, such as a cash
  * purchase, records the payment with it. A correction needs a reason; a new
  * bill that looks like one on record is held until the person says it is
  * different.
@@ -32,6 +33,7 @@ export function BillModal({
   payees,
   accounts,
   feeRules,
+  docTypes,
   today,
   defaultPerson,
   onClose,
@@ -39,12 +41,14 @@ export function BillModal({
 }: {
   bill: BillSummary | null;
   receipt: UnbilledReceipt | null;
-  /** The supplier whose folder the new bill was started from. */
+  /** The supplier whose page the new bill was started from. */
   company?: { name: string; ref: string | null } | null;
   payees: PayeeOption[];
   /** Active accounts, to pay from. */
   accounts: MoneyAccountSummary[];
   feeRules: FeeRule[];
+  /** Each supplier's one document (DR, CSI or SI), by client key; null where never set. */
+  docTypes: Record<string, ClientDocType | null>;
   today: string;
   defaultPerson: string;
   onClose: () => void;
@@ -53,7 +57,9 @@ export function BillModal({
   const router = useRouter();
   const toast = useToast();
   const [payee, setPayee] = useState(bill?.payee ?? receipt?.supplierName ?? company?.name ?? "");
-  const [reference, setReference] = useState(bill?.reference ?? receipt?.receiptNo ?? "");
+  // The number without its kind; the kind is the supplier's one document.
+  const [reference, setReference] = useState(bareDocNumber(bill?.reference ?? receipt?.receiptNo ?? ""));
+  const firstReference = bill?.reference ?? receipt?.receiptNo ?? "";
   const [poNumber, setPoNumber] = useState(bill?.poNumber ?? receipt?.poNumber ?? "");
   const [category, setCategory] = useState<ExpenseCategory>(bill?.category ?? "parts");
   const [billDate, setBillDate] = useState(bill?.billDate ?? receipt?.receivedDate ?? today);
@@ -82,6 +88,12 @@ export function BillModal({
   const supplier = payees.find((entry) => sameName(entry.name, payee)) ?? null;
   const supplierRef =
     receipt?.supplierRef ?? bill?.supplierRef ?? supplier?.ref ?? (company && sameName(company.name, payee) ? company.ref : null);
+  const key = clientKey(supplierRef, payee);
+  const doc = useDocType({
+    known: payee.trim() ? (docTypes[key] ?? null) : null,
+    initial: docTypeOf(firstReference),
+    who: "supplier",
+  });
   const terms = receipt?.terms ?? supplier?.terms ?? "";
   const days = termsDays(terms);
   const moneyLocked = Boolean(bill && bill.paidCents > 0);
@@ -98,7 +110,11 @@ export function BillModal({
     setScan(next);
     setDuplicates(null);
     if (read.party) setPayee(read.party);
-    if (read.reference) setReference(read.reference);
+    if (read.reference) {
+      setReference(bareDocNumber(read.reference));
+      const kind = docTypeOf(read.reference);
+      if (kind) doc.choose(kind);
+    }
     if (read.date) setBillDate(read.date);
     if (read.dueDate) {
       setDueDate(read.dueDate);
@@ -121,11 +137,18 @@ export function BillModal({
       setError("Enter the bill's amount, such as 4500 or 4,500.00.");
       return;
     }
+    const type = doc.type;
+    if (!type) {
+      setError("Choose the document this supplier gives: DR, CSI or SI.");
+      return;
+    }
+    const bare = bareDocNumber(reference);
     const input = {
       payee,
       supplierRef,
       receiptRef: receipt?.ref ?? null,
-      reference,
+      // Written with its kind, as "CSI 1136", so it reads the same anywhere it shows.
+      reference: bare ? `${DOC_TYPE_LABEL[type]} ${bare}` : "",
       poNumber,
       billDate,
       dueDate,
@@ -154,6 +177,7 @@ export function BillModal({
         return;
       }
       setDuplicates(null);
+      if (doc.isNew) await setClientDocTypeAction("payables", key, type);
       const attached = bill ? "" : await attachScan(result.ref, scan?.file);
       toast({
         tone: "success",
@@ -229,8 +253,12 @@ export function BillModal({
             ))}
           </datalist>
         </Field>
-        <Field label="CSI / DR / SI no." hint="The number on their invoice or delivery receipt.">
-          <input style={INPUT} value={reference} maxLength={80} placeholder="CSI 1136, DR 15926" onChange={(event) => setReference(event.target.value)} />
+        <div className="wide:col-span-2">{doc.field}</div>
+        <Field
+          label={doc.type ? `${DOC_TYPE_LABEL[doc.type]} no.` : "Document no."}
+          hint={doc.type ? `The number on their ${DOC_TYPE_LABEL[doc.type]}.` : "Pick the document first."}
+        >
+          <input style={INPUT} value={reference} maxLength={80} placeholder="1136" onChange={(event) => setReference(event.target.value)} />
         </Field>
         <Field label="PO no." hint="The shop's PO it was ordered on.">
           <input style={INPUT} value={poNumber} maxLength={40} placeholder="35680" onChange={(event) => setPoNumber(event.target.value)} />

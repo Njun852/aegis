@@ -859,16 +859,24 @@ export function billPaymentProblem(
   return null;
 }
 
-// ---- Cheque and official receipt ------------------------------------------------
+// ---- Cheque, official receipt and BIR 2307 ------------------------------------
 
-export const NO_PAPERS: PaymentPapers = { checkNo: "", checkDate: "", orNo: "", orDate: "" };
+export const NO_PAPERS: PaymentPapers = { checkNo: "", checkDate: "", orNo: "", orDate: "", form2307: "", form2307Date: "" };
 
-type PaperFields = Pick<PaymentDocument, "checkNo" | "checkDate" | "orNo" | "orDate">;
+type PaperFields = Pick<PaymentDocument, "checkNo" | "checkDate" | "orNo" | "orDate" | "form2307Cents" | "form2307Date">;
+
+/** A 2307's withheld tax as typed: null when empty, undefined when it is not an amount. */
+function parse2307(input: string): number | null | undefined {
+  const cleaned = input.replace(/php|[₱$,\s]/gi, "");
+  if (!cleaned) return null;
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return undefined;
+  return Math.round(Number(cleaned) * 100);
+}
 
 /**
- * Why a payment's cheque and OR details cannot be saved, or null when they
- * can. A cheque may be post-dated; an official receipt is issued on or
- * before today.
+ * Why a payment's cheque, OR and 2307 details cannot be saved, or null when
+ * they can. A cheque may be post-dated; an official receipt and a 2307 are
+ * dated on or before today. Every one of them is optional.
  */
 export function papersProblem(papers: PaymentPapers, today: DateKey): string | null {
   if (papers.checkDate && !DAY.test(papers.checkDate)) return "Choose the cheque's date.";
@@ -876,6 +884,12 @@ export function papersProblem(papers: PaymentPapers, today: DateKey): string | n
   if (papers.orDate && papers.orDate > today) return "An official receipt cannot be dated in the future.";
   if (papers.checkDate && !papers.checkNo.trim()) return "Enter the cheque number for that cheque date.";
   if (papers.orDate && !papers.orNo.trim()) return "Enter the official receipt number for that OR date.";
+  const withheld = parse2307(papers.form2307 ?? "");
+  if (withheld === undefined) return "Enter the 2307 tax withheld as an amount, such as 1,250.00.";
+  if (withheld === 0) return "The 2307 tax withheld must be above zero, or leave it empty.";
+  if (papers.form2307Date && !DAY.test(papers.form2307Date)) return "Choose the 2307's date.";
+  if (papers.form2307Date && papers.form2307Date > today) return "A 2307 cannot be dated in the future.";
+  if (papers.form2307Date && withheld === null) return "Enter the tax withheld on that 2307.";
   return null;
 }
 
@@ -884,26 +898,41 @@ export function paperFields(papers: PaymentPapers | undefined): PaperFields {
   if (!papers) return {};
   const checkNo = papers.checkNo.trim();
   const orNo = papers.orNo.trim();
+  const form2307Cents = parse2307(papers.form2307 ?? "");
   return {
     ...(checkNo ? { checkNo } : {}),
     ...(papers.checkDate ? { checkDate: papers.checkDate } : {}),
     ...(orNo ? { orNo } : {}),
     ...(papers.orDate ? { orDate: papers.orDate } : {}),
+    ...(form2307Cents ? { form2307Cents } : {}),
+    ...(form2307Cents && papers.form2307Date ? { form2307Date: papers.form2307Date } : {}),
   };
 }
 
-/** "Cheque 536555 · OR 548", for notes and history; "" when there are none. */
-export function papersLabel(papers: Pick<PaymentDocument, "checkNo" | "orNo">): string {
-  return [papers.checkNo && `Cheque ${papers.checkNo}`, papers.orNo && `OR ${papers.orNo}`].filter(Boolean).join(" · ");
+/** "Cheque 536555 · OR 548 · 2307 ₱ 250.00", for notes and history; "" when there are none. */
+export function papersLabel(papers: Pick<PaymentDocument, "checkNo" | "orNo" | "form2307Cents">): string {
+  return [
+    papers.checkNo && `Cheque ${papers.checkNo}`,
+    papers.orNo && `OR ${papers.orNo}`,
+    papers.form2307Cents && `2307 ${formatMoney(papers.form2307Cents)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /**
- * The OR and cheque columns of an AP or AR sheet row, read from a record's
- * recorded payments: every distinct number, and the latest date.
+ * The OR, cheque and 2307 columns of an AP or AR sheet row, read from a
+ * record's recorded payments: every distinct number, the latest date, and
+ * the tax withheld added up.
  */
-export function paperColumns(
-  payments: (PaperFields & Pick<PaymentDocument, "status">)[],
-): { checkNo: string; checkDate: DateKey | null; orNo: string; orDate: DateKey | null } {
+export function paperColumns(payments: (PaperFields & Pick<PaymentDocument, "status">)[]): {
+  checkNo: string;
+  checkDate: DateKey | null;
+  orNo: string;
+  orDate: DateKey | null;
+  form2307Cents: number;
+  form2307Date: DateKey | null;
+} {
   const live = payments.filter((payment) => payment.status === "recorded");
   const distinct = (values: (string | undefined)[]) => [...new Set(values.filter((value): value is string => Boolean(value)))].join(", ");
   const latest = (values: (string | undefined)[]) =>
@@ -913,6 +942,8 @@ export function paperColumns(
     checkDate: latest(live.map((payment) => payment.checkDate)),
     orNo: distinct(live.map((payment) => payment.orNo)),
     orDate: latest(live.map((payment) => payment.orDate)),
+    form2307Cents: live.reduce((total, payment) => total + (payment.form2307Cents ?? 0), 0),
+    form2307Date: latest(live.map((payment) => payment.form2307Date)),
   };
 }
 
