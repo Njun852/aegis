@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import {
@@ -15,8 +16,10 @@ import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Icon, IconButton } from "@/components/ui";
 import { amountInput, formatPeso, parseAmount } from "@/lib/quotations";
 import { STALE_COST_DAYS, comparisonId, describeAge, planningCost } from "@/lib/suppliers";
-import { SupplierModal } from "./supplier-modal";
 import type { InventoryOption, Supplier, SupplierItem } from "@/types";
+
+// Opened on demand: loaded the first time, not with the page.
+const SupplierModal = dynamic(() => import("./supplier-modal").then((mod) => mod.SupplierModal));
 
 export interface SupplierDrawerProps {
   supplier: Supplier;

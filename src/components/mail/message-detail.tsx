@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useTypewriter } from "@/hooks/use-typewriter";
 import { draftReplyAction } from "@/app/actions/ai";
 import {
@@ -41,6 +41,8 @@ export function MessageDetail({
 }: MessageDetailProps) {
   const priority = getPriorityStyle(message.priority);
   const policy = replyPolicy(message.category);
+  const full = useFullMessage(message);
+  const body = full?.body ?? null;
   const { user, activeBusiness } = useBusiness();
   const toast = useToast();
   const { connected: mailboxConnected } = useSync();
@@ -534,7 +536,8 @@ export function MessageDetail({
         </div>
 
         <div className="flex flex-col gap-3">
-          {message.body.map((paragraph) => (
+          {body === null && <p style={{ margin: 0, fontSize: "13px", color: "var(--text-muted)" }}>Loading the message…</p>}
+          {(body ?? []).map((paragraph) => (
             <p
               key={paragraph}
               style={{
@@ -566,7 +569,7 @@ export function MessageDetail({
         </div>
 
         {/* The photos, files and links the email came with. */}
-        <MessageExtras message={message} />
+        {full && <MessageExtras message={full} />}
 
         {sentReplies.map((reply) => (
           <div
@@ -940,4 +943,35 @@ export function MessageDetail({
       </div>
     </section>
   );
+}
+
+/**
+ * The message with its body, attachments and links: as sent, or fetched when
+ * the inbox came without them. Null while it loads. The detail is keyed by
+ * message id, so each message starts afresh.
+ */
+function useFullMessage(message: MailMessage): MailMessage | null {
+  type Parts = Pick<MailMessage, "body" | "attachments" | "links">;
+  const [fetched, setFetched] = useState<Parts | null>(null);
+  const { id, bodyLater } = message;
+  useEffect(() => {
+    if (!bodyLater) return;
+    let current = true;
+    fetch(`/api/mail/message?id=${encodeURIComponent(id)}`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await response.text());
+        return (await response.json()) as Parts;
+      })
+      .then((parts) => {
+        if (current) setFetched(parts);
+      })
+      .catch(() => {
+        if (current) setFetched({ body: ["The message could not be loaded. Check the connection and open it again."], attachments: null, links: null });
+      });
+    return () => {
+      current = false;
+    };
+  }, [id, bodyLater]);
+  if (!bodyLater) return message;
+  return fetched ? { ...message, ...fetched, bodyLater: false } : null;
 }

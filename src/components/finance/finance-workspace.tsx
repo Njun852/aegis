@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useTransition, type ReactNode } from "react";
+import { useState, useTransition, type ReactNode } from "react";
 import { Icon } from "@/components/ui";
 import { FINANCE_TABS, defaultFinanceTab, type FinanceTab } from "@/lib/finance-tabs";
 
@@ -19,9 +19,15 @@ export function FinanceWorkspace({
   children: ReactNode;
 }) {
   const router = useRouter();
-  const [, startNavigation] = useTransition();
-  const go = (next: FinanceTab) =>
+  // The tab asked for shows as chosen at once, and the current one dims,
+  // while the next one's figures are worked out on the server.
+  const [pending, startNavigation] = useTransition();
+  const [asked, setAsked] = useState<FinanceTab | null>(null);
+  const go = (next: FinanceTab) => {
+    setAsked(next);
     startNavigation(() => router.replace(next === defaultFinanceTab(isAdmin) ? "/finance" : `/finance?tab=${next}`, { scroll: false }));
+  };
+  const current = pending && asked ? asked : tab;
 
   return (
     <div className="flex flex-col gap-3.5">
@@ -32,7 +38,7 @@ export function FinanceWorkspace({
         </div>
       <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Finance view">
         {FINANCE_TABS.filter((item) => isAdmin || !item.adminOnly).map((item, index, shown) => {
-          const active = tab === item.id;
+          const active = current === item.id;
           const count = alerts[item.id] ?? 0;
           // A thin rule between the owner's reports and the working tabs.
           const divider = index > 0 && shown[index - 1].adminOnly && !item.adminOnly;
@@ -60,7 +66,7 @@ export function FinanceWorkspace({
                   background: active ? "var(--accent-soft)" : "transparent",
                 }}
               >
-                <Icon name={item.icon} size={14} />
+                <Icon name={pending && active ? "loader" : item.icon} size={14} className={pending && active ? "animate-spin" : undefined} />
                 {item.label}
                 {count > 0 && (
                   <span
@@ -86,7 +92,9 @@ export function FinanceWorkspace({
           );
         })}
       </div>
-      {children}
+      <div aria-busy={pending} style={{ opacity: pending ? 0.55 : 1, pointerEvents: pending ? "none" : undefined, transition: "opacity var(--dur-fast) var(--ease-standard)" }}>
+        {children}
+      </div>
     </div>
   );
 }

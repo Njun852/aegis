@@ -7,6 +7,7 @@ import { Button } from "@/components/ui";
 import { EXPENSE_CATEGORIES } from "@/lib/finance";
 import { addMonths, monthLabel } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
+import { rowCount } from "@/lib/figure-rows";
 import { DrillModal, FigureButton, type DrillRequest } from "./drill-down";
 import { OfficialNotice } from "./official-notice";
 import type { IncomeFigures, MonthKey, OfficialReport } from "@/types";
@@ -129,7 +130,7 @@ export function IncomePanel({
               return (
                 <div key={key} className="flex items-baseline justify-between gap-3" style={{ padding: "7px 0", borderBottom: "1px solid var(--gray-50)" }}>
                   <span style={{ fontSize: "12.5px", color: figure.cents === 0 ? "var(--text-muted)" : "var(--text-primary)" }}>{name}</span>
-                  {figure.rows.length > 0 ? (
+                  {rowCount(figure) > 0 ? (
                     <FigureButton label={name} onClick={() => setDrill(one(name, figure))} style={{ fontSize: "13px", fontWeight: 600 }}>
                       {formatMoney(figure.cents)}
                     </FigureButton>

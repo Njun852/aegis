@@ -47,6 +47,8 @@ export interface MailMessage {
   aiSummary: string;
   actionItems: string[];
   body: string[];
+  /** Set when the inbox was sent without the body: it loads when the message is opened. */
+  bodyLater?: boolean;
   replies: string[];
   /**
    * An explicit deadline stated in the email, in the words the email used.

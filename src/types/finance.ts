@@ -918,14 +918,14 @@ export interface AccountHistoryLine {
 /** One account as the Accounts tab lists it, with its balance today. */
 export interface MoneyAccountSummary extends MoneyAccount {
   audit: RecordAudit;
+  /**
+   * Only the balance: every screen that lists accounts shows just that, and
+   * one account's lines can run to thousands (its history loads them).
+   */
   balanceCents: number;
-  /** What the balance is made of, oldest first; adds up to `balanceCents`. */
-  rows: SourceRow[];
   lastCount: Reconciliation | null;
   openCounts: number;
   hasActivity: boolean;
-  /** Transfers and adjustments in `rows`, which can be voided from here. */
-  voidableRefs: string[];
 }
 
 // ---- Reconciliation -----------------------------------------------------------
@@ -972,6 +972,24 @@ export interface SourceRow {
 export interface Figure {
   cents: number;
   rows: SourceRow[];
+  /**
+   * Set when a long list of rows was left on the server: `rows` is then
+   * empty, and the drill-down fetches them from `source` when opened.
+   */
+  later?: FigureRowsLater;
+}
+
+/** Where a figure's rows are worked out again, or read again, when asked for. */
+export type FigureSource =
+  | { from: "standing"; asOf: DateKey }
+  | { from: "income"; month: MonthKey }
+  | { from: "report"; kind: FinanceReportKind; period: string; revision: number };
+
+export interface FigureRowsLater {
+  count: number;
+  source: FigureSource;
+  /** The figure's place in its source, such as "standing.bank" or "attention.ar90". */
+  path: string;
 }
 
 export interface IncomeFigures {

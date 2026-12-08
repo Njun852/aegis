@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Icon } from "@/components/ui";
 import { monthLabel } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
+import { rowCount } from "@/lib/figure-rows";
 import { formatQuoteDay } from "@/lib/quotations";
 import { DrillModal, FigureButton, type DrillRequest } from "./drill-down";
 import type { FinanceOverview } from "@/types";
@@ -26,7 +27,7 @@ export function OverviewPanel({ overview, accountNames }: { overview: FinanceOve
   const [drill, setDrill] = useState<DrillRequest | null>(null);
   const { income, standing, alerts } = overview;
   const held = standing.cash.cents + standing.bank.cents + standing.ewallet.cents;
-  const heldLabel = standing.ewallet.rows.length > 0 ? "Cash + Bank/Passbook + E-wallets" : "Cash + Bank/Passbook";
+  const heldLabel = rowCount(standing.ewallet) > 0 ? "Cash + Bank/Passbook + E-wallets" : "Cash + Bank/Passbook";
   const month = monthLabel(overview.month);
 
   const tiles: { label: string; sub: string; cents: number; drill: DrillRequest; headline?: boolean; negative?: boolean }[] = [
@@ -74,20 +75,20 @@ export function OverviewPanel({ overview, accountNames }: { overview: FinanceOve
         sections: [
           { label: "Cash on hand", figure: standing.cash, sign: 1 },
           { label: "Bank / Passbook", figure: standing.bank, sign: 1 },
-          ...(standing.ewallet.rows.length > 0 ? [{ label: "E-wallets", figure: standing.ewallet, sign: 1 as const }] : []),
+          ...(rowCount(standing.ewallet) > 0 ? [{ label: "E-wallets", figure: standing.ewallet, sign: 1 as const }] : []),
         ],
         shownCents: held,
       },
     },
     {
       label: "Total accounts receivable",
-      sub: `${standing.receivable.rows.length} ${standing.receivable.rows.length === 1 ? "invoice" : "invoices"} still owed`,
+      sub: `${rowCount(standing.receivable)} ${rowCount(standing.receivable) === 1 ? "invoice" : "invoices"} still owed`,
       cents: standing.receivable.cents,
       drill: { title: "Accounts receivable", subtitle: "What is still owed on each invoice today.", sections: [{ label: "Receivable", figure: standing.receivable, sign: 1 }], shownCents: standing.receivable.cents },
     },
     {
       label: "Total accounts payable",
-      sub: `${standing.payable.rows.length} ${standing.payable.rows.length === 1 ? "bill" : "bills"} still to pay, due or not`,
+      sub: `${rowCount(standing.payable)} ${rowCount(standing.payable) === 1 ? "bill" : "bills"} still to pay, due or not`,
       cents: standing.payable.cents,
       drill: { title: "Accounts payable", subtitle: "What is still owed on each bill today, due or not.", sections: [{ label: "Payable", figure: standing.payable, sign: 1 }], shownCents: standing.payable.cents },
     },

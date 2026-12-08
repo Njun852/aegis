@@ -23,14 +23,17 @@ import {
   Th,
   ViewChips,
 } from "./client-sheet";
-import { CollectModal } from "./collect-modal";
-import { InvoiceDrawer } from "./invoice-drawer";
-import { InvoiceModal } from "./invoice-modal";
-import { invoiceMatches } from "./receivables-panel";
+import { CollectModal } from "./lazy";
+import { InvoiceDrawer } from "./lazy";
+import { InvoiceModal } from "./lazy";
+import { invoiceMatches } from "@/lib/finance-client-rows";
 import { StatTiles, type StatTile } from "./stat-tiles";
 import type { CustomerOption, FeeRule, InvoiceSummary, MoneyAccountSummary, RecordTrail, UninvoicedJob } from "@/types";
 
 type View = "all" | "outstanding" | "paid" | "void";
+
+/** Lines drawn on a client's sheet before "Show all". */
+const SHEET_DRAWN = 200;
 
 const COLUMNS = 14;
 
@@ -87,6 +90,7 @@ export function ReceivableClient({
   const [editing, setEditing] = useState<InvoiceSummary | null>(null);
   const [collecting, setCollecting] = useState<InvoiceSummary | null>(null);
   const [, startNavigation] = useTransition();
+  const [drawAll, setDrawAll] = useState(false);
 
   const docType = docTypes[clientKey] ?? null;
   const docLabel = docType ? `${DOC_TYPE_LABEL[docType]} no.` : "Document no.";
@@ -130,6 +134,11 @@ export function ReceivableClient({
     .filter((invoice) => invoiceMatches(invoice, query))
     .sort((a, b) => a.invoiceDate.localeCompare(b.invoiceDate) || a.number.localeCompare(b.number));
   const shownLive = shown.filter((invoice) => invoice.state !== "Void");
+  // A regular client's sheet runs to hundreds of lines: the newest are drawn
+  // and the earlier ones on request (a search draws every match). The totals
+  // below always count every line in view.
+  const hidden = drawAll || query.trim() ? 0 : Math.max(0, shown.length - SHEET_DRAWN);
+  const drawn = hidden ? shown.slice(hidden) : shown;
 
   const views: { id: View; label: string; count: number }[] = [
     { id: "all", label: "All", count: invoices.length },
@@ -199,7 +208,17 @@ export function ReceivableClient({
             </tr>
           }
         >
-          {shown.map((invoice) => {
+          {hidden > 0 && (
+            <tr>
+              <td colSpan={COLUMNS} style={{ ...SHEET_TD, textAlign: "center", color: "var(--text-muted)" }}>
+                {hidden} earlier {hidden === 1 ? "invoice" : "invoices"} not shown{" "}
+                <Button size="sm" variant="ghost" onClick={() => setDrawAll(true)}>
+                  Show all
+                </Button>
+              </td>
+            </tr>
+          )}
+          {drawn.map((invoice) => {
             const isOpen = invoice.ref === openRef;
             const isVoid = invoice.state === "Void";
             const followUpDue = invoice.outstandingCents > 0 && invoice.followUp.nextFollowUpDate && invoice.followUp.nextFollowUpDate <= today;

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useOptimistic, useRef, useState, useTransition } from "react";
 import { generateAdsDailyReportAction, generateAdsInsightAction } from "@/app/actions/ai";
@@ -32,7 +33,6 @@ import { AD_ACCOUNT, AD_LEVELS, AD_STATES } from "@/lib/data/ads";
 import { formatMoneyIn } from "@/lib/format";
 import { freshnessTone, relativeAge } from "@/lib/freshness";
 import type { DayFigures } from "@/lib/meta/ranges";
-import { AdDrawer } from "./ad-drawer";
 import { CampaignBookingsModal, FunnelSignals } from "./campaign-funnel";
 import type {
   AdLevel,
@@ -43,6 +43,9 @@ import type {
   CampaignFunnel,
   MetaAdsStatus,
 } from "@/types";
+
+// Opened on demand: loaded the first time, not with the page.
+const AdDrawer = dynamic(() => import("./ad-drawer").then((mod) => mod.AdDrawer));
 
 /** Live figures older than this are shown as STALE rather than current. */
 const ADS_STALE_AFTER_MS = 24 * 60 * 60 * 1000;

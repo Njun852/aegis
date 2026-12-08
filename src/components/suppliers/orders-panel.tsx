@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { ColumnLabel } from "@/components/forms/form-kit";
@@ -8,8 +9,10 @@ import type { BadgeTone } from "@/components/ui";
 import { activateOnKey } from "@/lib/interaction";
 import { OPEN_STATUSES, filterOrders } from "@/lib/purchasing";
 import { formatPeso } from "@/lib/quotations";
-import { RestockModal } from "./restock-modal";
 import type { PurchaseOrder, PurchaseOrderStatus, PurchaseOrderStatusFilter, Receipt, RestockSuggestion } from "@/types";
+
+// Opened on demand: loaded the first time, not with the page.
+const RestockModal = dynamic(() => import("./restock-modal").then((mod) => mod.RestockModal));
 
 export const ORDER_TONE: Record<PurchaseOrderStatus, BadgeTone> = {
   Draft: "neutral",

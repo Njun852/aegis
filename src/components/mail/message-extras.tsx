@@ -57,7 +57,7 @@ export function MessageExtras({ message }: { message: MailMessage }) {
     return (
       <span className="flex items-center gap-2" style={{ fontSize: "12px", color: "var(--text-muted)" }}>
         <Icon name="paperclip" size={13} />
-        Checking Gmail for attachments and links…
+        Loading attachments and links…
       </span>
     );
   }

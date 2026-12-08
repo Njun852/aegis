@@ -8,16 +8,17 @@ import { accountTypeLabel } from "@/lib/finance";
 import { formatMoney, formatSignedMoney } from "@/lib/format";
 import { activateOnKey } from "@/lib/interaction";
 import { formatQuoteDay } from "@/lib/quotations";
-import { AccountDrawer } from "./account-drawer";
-import { AccountModal } from "./account-modal";
+import { AccountDrawer } from "./lazy";
+import { AccountModal } from "./lazy";
 import { CountBadge } from "./count-badge";
-import { CountModal } from "./count-modal";
+import { CountModal } from "./lazy";
 import { FeeRulesSection } from "./fee-rules";
-import { MoneyModal } from "./money-modal";
-import { PaymentDrawer } from "./payment-drawer";
+import { MoneyModal } from "./lazy";
+import { PaymentDrawer } from "./lazy";
 import { StatTiles, type StatTile } from "./stat-tiles";
-import { TransferModal } from "./transfer-modal";
-import type { AccountHistoryLine, CountRow, FeeRule, MoneyAccountSummary, PaymentDetail, RecordTrail } from "@/types";
+import { TransferModal } from "./lazy";
+import type { AccountHistoryView } from "@/lib/account-periods";
+import type { CountRow, FeeRule, MoneyAccountSummary, PaymentDetail, RecordTrail } from "@/types";
 
 const GRID =
   "grid gap-3 items-center grid-cols-[minmax(150px,1.4fr)_minmax(90px,1fr)_20px] wide:grid-cols-[minmax(180px,1.4fr)_110px_minmax(0,1fr)_minmax(0,1.1fr)_130px_22px]";
@@ -30,7 +31,7 @@ export interface AccountsPanelProps {
   /** The payment open over the account, with its history and documents. */
   openPayment: { payment: PaymentDetail; trail: RecordTrail } | null;
   /** The open account's history, newest first. Empty when no account is open. */
-  history: AccountHistoryLine[];
+  history: AccountHistoryView;
   isAdmin: boolean;
   /** Manila's today, as the server saw it. */
   today: string;

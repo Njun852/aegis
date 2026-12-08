@@ -1,22 +1,25 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useMemo, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { Modal, Notice } from "@/components/forms/form-kit";
 import { Button, SearchInput } from "@/components/ui";
-import { paperColumns } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
-import { clientKey, clientPath, recordMatches, type ClientDocType } from "@/lib/finance-clients";
+import { clientPath, recordMatches, type ClientDocType } from "@/lib/finance-clients";
+import type { CustomerRow, ReceivablesTotals } from "@/lib/finance-client-rows";
 import { DocTag, LIST_MONEY, LIST_SUB, LIST_TD, LIST_TH, LIST_TOTAL, ListTable, ViewChips } from "./client-sheet";
-import { InvoiceModal } from "./invoice-modal";
+import { InvoiceModal } from "./lazy";
 import { StatTiles, type StatTile } from "./stat-tiles";
-import type { CustomerOption, FeeRule, InvoiceSummary, MoneyAccountSummary, UninvoicedJob } from "@/types";
+import { useClientSearch } from "./use-client-search";
+import type { CustomerOption, FeeRule, MoneyAccountSummary, UninvoicedJob } from "@/types";
 
 type View = "owing" | "all";
 
 export interface ReceivablesPanelProps {
-  invoices: InvoiceSummary[];
+  /** One line per customer, worked out on the server from every invoice. */
+  rows: CustomerRow[];
+  totals: ReceivablesTotals;
   accounts: MoneyAccountSummary[];
   customers: CustomerOption[];
   jobs: UninvoicedJob[];
@@ -28,95 +31,13 @@ export interface ReceivablesPanelProps {
   userName: string;
 }
 
-export const customerOf = (invoice: InvoiceSummary) => clientKey(invoice.customerRef, invoice.customerName);
-
-/** What the search finds an invoice by: who, its numbers and job order, the follow-up, the dates and the amounts. */
-export const invoiceMatches = (invoice: InvoiceSummary, query: string) =>
-  recordMatches(
-    [
-      invoice.customerName,
-      invoice.number,
-      invoice.ref,
-      invoice.jobOrderRef,
-      invoice.drNumber,
-      invoice.poNumber,
-      invoice.unit,
-      ...invoice.payments.flatMap((payment) => [payment.ref, payment.checkNo, payment.orNo]),
-      invoice.state === "Paid" ? "Collected" : invoice.state,
-      invoice.followUp.responsiblePerson,
-      invoice.followUp.remarks,
-      invoice.followUp.reasonUnpaid,
-      invoice.followUp.nextAction,
-      formatQuoteDay(invoice.invoiceDate),
-      formatQuoteDay(invoice.dueDate),
-      formatMoney(invoice.amountCents),
-      formatMoney(invoice.outstandingCents),
-    ],
-    query,
-  );
-
-/** One customer's line on the Receivables tab. */
-interface CustomerRow {
-  key: string;
-  name: string;
-  ref: string | null;
-  invoices: InvoiceSummary[];
-  /** Invoices that are not void. */
-  count: number;
-  lastDate: string;
-  billedCents: number;
-  collectedCents: number;
-  form2307Cents: number;
-  outstandingCents: number;
-  lateCents: number;
-  over90Cents: number;
-  needFollowUp: number;
-}
-
-function customerRows(invoices: InvoiceSummary[]): CustomerRow[] {
-  const rows = new Map<string, CustomerRow>();
-  for (const invoice of invoices) {
-    const key = customerOf(invoice);
-    const row =
-      rows.get(key) ??
-      ({
-        key,
-        name: invoice.customerName,
-        ref: invoice.customerRef,
-        invoices: [],
-        count: 0,
-        lastDate: "",
-        billedCents: 0,
-        collectedCents: 0,
-        form2307Cents: 0,
-        outstandingCents: 0,
-        lateCents: 0,
-        over90Cents: 0,
-        needFollowUp: 0,
-      } satisfies CustomerRow);
-    row.invoices.push(invoice);
-    if (invoice.state !== "Void") {
-      row.count += 1;
-      row.billedCents += invoice.amountCents;
-      row.collectedCents += invoice.collectedCents;
-      row.form2307Cents += paperColumns(invoice.payments).form2307Cents;
-      row.outstandingCents += invoice.outstandingCents;
-      if (invoice.invoiceDate > row.lastDate) row.lastDate = invoice.invoiceDate;
-      if (invoice.outstandingCents > 0 && invoice.bucket === "61-90") row.lateCents += invoice.outstandingCents;
-      if (invoice.outstandingCents > 0 && invoice.bucket === "90+") row.over90Cents += invoice.outstandingCents;
-      if (invoice.outstandingCents > 0 && invoice.problems.length > 0) row.needFollowUp += 1;
-    }
-    rows.set(key, row);
-  }
-  return [...rows.values()].sort((a, b) => b.outstandingCents - a.outstandingCents || a.name.localeCompare(b.name));
-}
-
 /**
  * The Accounts Receivable tab: every customer with what was billed, what came
  * in and what is still owed. Each customer opens their own page with every
- * invoice and every collection on it.
+ * invoice and every collection on it. The invoices themselves are not sent
+ * here: a search through them runs on the server.
  */
-export function ReceivablesPanel({ invoices, accounts, customers, jobs, numbers, docTypes, feeRules, today, userName }: ReceivablesPanelProps) {
+export function ReceivablesPanel({ rows: all, totals, accounts, customers, jobs, numbers, docTypes, feeRules, today, userName }: ReceivablesPanelProps) {
   const router = useRouter();
   const [view, setView] = useState<View>("owing");
   const [query, setQuery] = useState("");
@@ -124,26 +45,21 @@ export function ReceivablesPanel({ invoices, accounts, customers, jobs, numbers,
   const [fromJob, setFromJob] = useState<UninvoicedJob | null>(null);
   const [choosingJob, setChoosingJob] = useState(false);
   const [opening, startNavigation] = useTransition();
+  const search = useClientSearch("receivables", query);
 
   const active = accounts.filter((account) => account.active);
-  const outstanding = invoices.filter((invoice) => invoice.outstandingCents > 0);
-  const needFollowUp = outstanding.filter((invoice) => invoice.problems.length > 0);
-  const sum = (list: InvoiceSummary[]) => list.reduce((total, invoice) => total + invoice.outstandingCents, 0);
-  const over90 = outstanding.filter((invoice) => invoice.bucket === "90+");
-  const late = outstanding.filter((invoice) => invoice.bucket === "61-90");
-
+  const { outstanding, late, over90, needFollowUp } = totals;
   const tiles: StatTile[] = [
-    { label: `Total receivable · ${outstanding.length} ${outstanding.length === 1 ? "invoice" : "invoices"}`, value: formatMoney(sum(outstanding)), icon: "inbox", tone: "accent" },
-    { label: `61-90 days · ${late.length}`, value: formatMoney(sum(late)), icon: "clock" },
-    { label: `90+ days · ${over90.length}`, value: formatMoney(sum(over90)), icon: "alert-triangle", tone: over90.length > 0 ? "alert" : "plain" },
-    { label: "90+ without required follow-up", value: String(needFollowUp.length), icon: "circle-alert", tone: needFollowUp.length > 0 ? "alert" : "plain" },
+    { label: `Total receivable · ${outstanding.count} ${outstanding.count === 1 ? "invoice" : "invoices"}`, value: formatMoney(outstanding.cents), icon: "inbox", tone: "accent" },
+    { label: `61-90 days · ${late.count}`, value: formatMoney(late.cents), icon: "clock" },
+    { label: `90+ days · ${over90.count}`, value: formatMoney(over90.cents), icon: "alert-triangle", tone: over90.count > 0 ? "alert" : "plain" },
+    { label: "90+ without required follow-up", value: String(needFollowUp), icon: "circle-alert", tone: needFollowUp > 0 ? "alert" : "plain" },
   ];
 
-  const all = useMemo(() => customerRows(invoices), [invoices]);
   const owing = all.filter((row) => row.outstandingCents > 0);
   const searching = query.trim() !== "";
   const shown = (view === "owing" ? owing : all).filter(
-    (row) => recordMatches([row.name, row.ref], query) || row.invoices.some((invoice) => invoiceMatches(invoice, query)),
+    (row) => recordMatches([row.name, row.ref], query) || (search.keys?.has(row.key) ?? false),
   );
   const total = (pick: (row: CustomerRow) => number) => shown.reduce((cents, row) => cents + pick(row), 0);
 
@@ -180,10 +96,10 @@ export function ReceivablesPanel({ invoices, accounts, customers, jobs, numbers,
 
         <StatTiles tiles={tiles} />
 
-        {needFollowUp.length > 0 && (
+        {needFollowUp > 0 && (
           <Notice tone="error">
             <strong>
-              {needFollowUp.length === 1 ? "1 receivable over 90 days is" : `${needFollowUp.length} receivables over 90 days are`} missing the
+              {needFollowUp === 1 ? "1 receivable over 90 days is" : `${needFollowUp} receivables over 90 days are`} missing the
               follow-up the control requires.
             </strong>{" "}
             Open the customer, then each marked invoice, and record the reason, remarks, who is responsible, the last and next action, and the
@@ -275,9 +191,11 @@ export function ReceivablesPanel({ invoices, accounts, customers, jobs, numbers,
           ) : (
             <tr>
               <td colSpan={11} style={{ ...LIST_TD, padding: "26px 10px", textAlign: "center", color: "var(--text-muted)" }}>
-                {searching
+                {search.searching
+                  ? "Searching the invoices…"
+                  : searching
                   ? `No customer or invoice matches “${query.trim()}”.`
-                  : invoices.length === 0
+                  : !totals.any
                     ? "No invoices yet. Every sale is an invoice: invoice completed job orders, and enter cash sales as invoices collected in full."
                     : "Nothing is owed. Every invoice is collected."}
               </td>

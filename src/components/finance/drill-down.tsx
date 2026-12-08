@@ -1,12 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { figureRowsAction } from "@/app/actions/finance";
 import { Modal } from "@/components/forms/form-kit";
-import { Icon } from "@/components/ui";
+import { Button, Icon } from "@/components/ui";
 import { formatMoney, formatSignedMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
+import { rowCount } from "@/lib/figure-rows";
 import type { Figure, SourceRow } from "@/types";
+
+/** Rows drawn at a time in one section; a bank balance can be thousands. */
+const SHOW_STEP = 200;
 
 /**
  * One part of what a number is made of. Net income is sales (+) and costs
@@ -56,12 +61,38 @@ export function DrillModal({
   accountNames: Record<string, string>;
   onClose: () => void;
 }) {
+  // A long figure comes without its rows (see `holdRows`): they are fetched now.
+  const [fetched, setFetched] = useState<Record<string, SourceRow[]>>({});
+  const [failed, setFailed] = useState<string | null>(null);
+  const [shown, setShown] = useState<Record<string, number>>({});
+  useEffect(() => {
+    let current = true;
+    for (const section of request.sections) {
+      const later = section.figure.later;
+      if (!later) continue;
+      figureRowsAction(later.source, later.path)
+        .then((result) => {
+          if (!current) return;
+          if (result.ok) setFetched((done) => ({ ...done, [later.path]: result.rows }));
+          else setFailed(result.error);
+        })
+        .catch(() => {
+          if (current) setFailed("The records could not be loaded. Check the connection and open it again.");
+        });
+    }
+    return () => {
+      current = false;
+    };
+  }, [request]);
+  const rowsOf = (figure: Figure): SourceRow[] | null => (figure.later ? (fetched[figure.later.path] ?? null) : figure.rows);
+  const loading = request.sections.some((section) => rowsOf(section.figure) === null);
+
   const total = request.sections.reduce(
-    (sum, section) => sum + section.sign * section.figure.rows.reduce((inner, row) => inner + row.amountCents, 0),
+    (sum, section) => sum + section.sign * (rowsOf(section.figure) ?? []).reduce((inner, row) => inner + row.amountCents, 0),
     0,
   );
   const matches = total === request.shownCents;
-  const lines = request.sections.reduce((count, section) => count + section.figure.rows.length, 0);
+  const lines = request.sections.reduce((count, section) => count + rowCount(section.figure), 0);
 
   return (
     <Modal title={request.title} icon="layers" width={700} onClose={onClose}>
@@ -81,10 +112,15 @@ export function DrillModal({
             </div>
           )}
           <div style={{ border: "1px solid var(--border-default)", borderRadius: 12, overflow: "hidden" }}>
-            {section.figure.rows.length === 0 && (
+            {rowsOf(section.figure) === null && (
+              <div style={{ padding: "10px 12px", fontSize: "12px", color: failed ? "var(--status-negative)" : "var(--text-muted)" }}>
+                {failed ?? `Loading ${rowCount(section.figure).toLocaleString("en-US")} records…`}
+              </div>
+            )}
+            {rowsOf(section.figure)?.length === 0 && (
               <div style={{ padding: "10px 12px", fontSize: "12px", color: "var(--text-muted)" }}>No records.</div>
             )}
-            {section.figure.rows.map((row) => {
+            {(rowsOf(section.figure) ?? []).slice(0, shown[section.label] ?? SHOW_STEP).map((row) => {
               const href = rowHref(row);
               const account = row.accountRef ? accountNames[row.accountRef] : undefined;
               const label = (
@@ -125,25 +161,52 @@ export function DrillModal({
                 </div>
               );
             })}
+            {(() => {
+              const rows = rowsOf(section.figure) ?? [];
+              const limit = shown[section.label] ?? SHOW_STEP;
+              if (rows.length <= limit) return null;
+              return (
+                <div className="flex items-center justify-between gap-3" style={{ padding: "8px 12px", fontSize: "12px", color: "var(--text-muted)" }}>
+                  <span>
+                    Showing {limit.toLocaleString("en-US")} of {rows.length.toLocaleString("en-US")}
+                  </span>
+                  <span className="flex gap-2">
+                    <Button size="sm" variant="secondary" onClick={() => setShown((now) => ({ ...now, [section.label]: limit + SHOW_STEP }))}>
+                      Show {Math.min(SHOW_STEP, rows.length - limit)} more
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setShown((now) => ({ ...now, [section.label]: rows.length }))}>
+                      Show all
+                    </Button>
+                  </span>
+                </div>
+              );
+            })()}
           </div>
         </section>
       ))}
-      <div
-        className="flex items-center justify-between gap-3"
-        style={{
-          padding: "10px 12px",
-          borderRadius: 12,
-          background: matches ? "var(--status-positive-soft, var(--gray-25))" : "var(--status-negative-soft)",
-          color: matches ? "var(--text-primary)" : "var(--status-negative)",
-        }}
-      >
-        <span className="flex items-center gap-2" style={{ fontSize: "12px" }}>
-          <Icon name={matches ? "check-circle-2" : "alert-triangle"} size={15} />
-          {lines} {lines === 1 ? "record" : "records"}, adding up to {formatMoney(total)}
-          {matches ? ": the figure shown." : `, but the figure shown is ${formatMoney(request.shownCents)}.`}
-        </span>
-        <strong style={{ fontSize: "13px", fontVariantNumeric: "tabular-nums" }}>{formatMoney(total)}</strong>
-      </div>
+      {loading ? (
+        <div className="flex items-center gap-2" style={{ padding: "10px 12px", borderRadius: 12, background: "var(--gray-25)", fontSize: "12px", color: "var(--text-secondary)" }}>
+          <Icon name={failed ? "alert-triangle" : "loader"} size={15} />
+          {failed ?? `Loading ${lines.toLocaleString("en-US")} records…`}
+        </div>
+      ) : (
+        <div
+          className="flex items-center justify-between gap-3"
+          style={{
+            padding: "10px 12px",
+            borderRadius: 12,
+            background: matches ? "var(--status-positive-soft, var(--gray-25))" : "var(--status-negative-soft)",
+            color: matches ? "var(--text-primary)" : "var(--status-negative)",
+          }}
+        >
+          <span className="flex items-center gap-2" style={{ fontSize: "12px" }}>
+            <Icon name={matches ? "check-circle-2" : "alert-triangle"} size={15} />
+            {lines} {lines === 1 ? "record" : "records"}, adding up to {formatMoney(total)}
+            {matches ? ": the figure shown." : `, but the figure shown is ${formatMoney(request.shownCents)}.`}
+          </span>
+          <strong style={{ fontSize: "13px", fontVariantNumeric: "tabular-nums" }}>{formatMoney(total)}</strong>
+        </div>
+      )}
     </Modal>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { Avatar, Button, Icon, SearchInput } from "@/components/ui";
@@ -12,9 +13,11 @@ import {
   sortByActivity,
 } from "@/lib/crm";
 import { activateOnKey } from "@/lib/interaction";
-import { CustomerDrawer } from "./customer-drawer";
-import { NewCustomerModal } from "./new-customer-modal";
 import type { CustomerProfile, CustomerSummary } from "@/types";
+
+// Opened on demand: loaded the first time, not with the page.
+const CustomerDrawer = dynamic(() => import("./customer-drawer").then((mod) => mod.CustomerDrawer));
+const NewCustomerModal = dynamic(() => import("./new-customer-modal").then((mod) => mod.NewCustomerModal));
 
 /** Columns collapse to the essentials below the 1240px `wide` breakpoint. */
 const GRID =

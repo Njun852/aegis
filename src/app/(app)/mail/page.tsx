@@ -26,7 +26,11 @@ export default async function MailPage(props: { searchParams: Promise<{ message?
   // runs in the automatic sync, never from rendering this page.
   return (
     <MailWorkspace
-      messages={messages}
+      // Bodies, attachments and links load as each message is opened (the
+      // one asked for comes whole): they are most of the inbox's weight.
+      messages={messages.map((message) =>
+        message.id === requested ? message : { ...message, body: [], bodyLater: true, attachments: null, links: null },
+      )}
       aiEnabled={isAiConfigured()}
       mailbox={await mailboxAddress()}
       initialMessageId={typeof requested === "string" ? requested : null}

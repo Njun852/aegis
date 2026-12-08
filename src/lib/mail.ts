@@ -118,3 +118,23 @@ export function countByFlag(messages: MailMessage[], flag: MailFlagFilter) {
 export function countAwaitingReply(messages: Pick<MailMessage, "actionItems" | "sentReplies">[]): number {
   return messages.filter((message) => message.actionItems.length > 0 && message.sentReplies.length === 0).length;
 }
+
+/**
+ * What the card shows of the inbox, worked out by the dashboard page: the
+ * counts and the newest few headers, not every message with its body.
+ */
+export interface EmailSummary {
+  unread: number;
+  urgent: number;
+  awaitingReply: number;
+  recent: Pick<MailMessage, "id" | "subject" | "from" | "time" | "priority">[];
+}
+
+export function emailSummary(messages: MailMessage[]): EmailSummary {
+  return {
+    unread: countUnread(messages),
+    urgent: countByPriority(messages, "Urgent"),
+    awaitingReply: countAwaitingReply(messages),
+    recent: recentMessages(messages, 3).map(({ id, subject, from, time, priority }) => ({ id, subject, from, time, priority })),
+  };
+}

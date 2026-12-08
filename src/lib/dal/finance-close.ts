@@ -132,10 +132,22 @@ async function freeze(
   return true;
 }
 
-async function revisionsOf(businessId: string): Promise<FinanceReportDocument[]> {
+/**
+ * Every revision, oldest first. Frozen standing reports carry every record
+ * behind each line, megabytes across a few years, so callers leave out what
+ * they do not read.
+ */
+async function revisionsOf(businessId: string, leaveOut: Record<string, 0> = {}): Promise<FinanceReportDocument[]> {
   const { reports } = await collections();
-  return reports.find({ businessId }, { projection: { _id: 0 } }).sort({ period: 1, kind: 1, revision: 1 }).toArray();
+  return reports.find({ businessId }, { projection: { _id: 0, ...leaveOut } }).sort({ period: 1, kind: 1, revision: 1 }).toArray();
 }
+
+/**
+ * What comparing a revision with the records never reads: `standing.bank`
+ * repeats the bank and passbook lines, and the exceptions are left out of the
+ * comparison on purpose (see `standingChanges`).
+ */
+const NOT_COMPARED: Record<string, 0> = { "standing.bank": 0, attention: 0 };
 
 /**
  * Closes every month that has ended and lacks a report, oldest first, writing
@@ -145,7 +157,8 @@ async function revisionsOf(businessId: string): Promise<FinanceReportDocument[]>
  */
 export async function closeDueMonths(businessId: string, now = new Date()): Promise<string[]> {
   const books = await readBooksFor(businessId);
-  const existing = await revisionsOf(businessId);
+  // Only which reports exist is read here.
+  const existing = await revisionsOf(businessId, { income: 0, standing: 0, attention: 0 });
   const has = (kind: FinanceReportKind, period: string) => existing.some((doc) => doc.kind === kind && doc.period === period);
   const complete = (kinds: FinanceReportKind[]) =>
     new Set(existing.map((doc) => doc.period).filter((period) => kinds.every((kind) => has(kind, period))));
@@ -190,7 +203,7 @@ export async function issueRevision(
   if (why.length < MIN_REVISION_REASON) {
     throw new InputError(`Say what was corrected and why (at least ${MIN_REVISION_REASON} characters).`);
   }
-  const current = (await revisionsOf(businessId)).filter((doc) => doc.kind === kind && doc.period === period).at(-1);
+  const current = (await revisionsOf(businessId, NOT_COMPARED)).filter((doc) => doc.kind === kind && doc.period === period).at(-1);
   if (!current) throw new InputError("That period has not been closed yet, so there is nothing to revise.");
 
   const books = await readBooksFor(businessId);
@@ -220,8 +233,8 @@ function toRevision(doc: FinanceReportDocument): ReportRevision {
  * months), with every revision of each report and what differs between each
  * report's current revision and the records now.
  */
-export async function listArchive(businessId: string): Promise<ArchiveMonth[]> {
-  const [docs, books] = await Promise.all([revisionsOf(businessId), readBooksFor(businessId)]);
+export async function listArchive(businessId: string, read?: Books): Promise<ArchiveMonth[]> {
+  const [docs, books] = await Promise.all([revisionsOf(businessId, NOT_COMPARED), read ?? readBooksFor(businessId)]);
   const periods = [...new Set(docs.map((doc) => doc.period))].sort((a, b) => {
     const year = b.slice(0, 4).localeCompare(a.slice(0, 4));
     if (year !== 0) return year;

@@ -1628,6 +1628,56 @@ imported from the old sheet".
   Month-end reports generated after the import are not tagged; remove those
   with the records if undoing.
 
+## Loading on demand (8 Dec 2026)
+
+After the import, pages sent every record they might ever show: Payables
+2.6 MB, an account's drawer 2.2 MB (11.8 MB of HTML), Overview 0.8 MB, and
+Finance report tabs took 3 to 5 s. Now each page sends what it shows and the
+rest loads when asked for. Measured on a copy of production:
+
+| Page | Before | After |
+|---|---|---|
+| Finance · Payables / Receivables | 2.6 MB / 1.75 MB | 44 KB / 40 KB |
+| Finance · Overview / Standing | 0.79 MB / 0.77 MB | 38 KB / 46 KB |
+| Finance · an account's history | 2.2 MB | 154 KB |
+| A frozen Standing report | 1.2 MB | 75 KB |
+| Suppliers (not the Price list) | 1.0 MB | 32 KB |
+| Dashboard / Mail | 0.28 MB / 0.27 MB | 24 KB / 26 KB |
+
+- **Money accounts** no longer carry their rows (`MoneyAccountSummary` has
+  the balance only); they were on every Finance screen and every client page.
+- **Figures** with more than 150 rows (`INLINE_ROWS`, `src/lib/figure-rows.ts`)
+  are sent with `rows: []` and `later: { count, source, path }`; the drill-down
+  fetches them with `figureRowsAction`. Use `rowCount(figure)` rather than
+  `figure.rows.length` in client code. Pages apply `holdRows` before passing
+  figures to a panel; server code always has the full rows.
+- **Payables / Receivables tabs** get one line per client and the tile totals
+  (`src/lib/finance-client-rows.ts`). Searching by a bill's or invoice's details
+  runs on the server (`searchClientsAction`).
+- **Account history** sends the newest 100 lines and the day/week/month
+  totals (`historyView`); earlier lines and each period's lines come from
+  `accountHistoryAction`.
+- **Mail** is sent without bodies, attachments or links; a message's come from
+  `GET /api/mail/message?id=` when opened (a route, not a server action, so it
+  never queues behind marking the message read in Gmail). The dashboard gets
+  only counts and the newest three headers.
+- **Suppliers** sends parts only to the Price list tab (drawn 100 at a time)
+  and to an open supplier's drawer (its parts and the same parts elsewhere);
+  the tiles are counted on the server.
+- **Client ledgers** (`/finance/payables/[client]`, `/receivables/[client]`)
+  still receive every record, for their search and totals, but draw the newest
+  200 lines until "Show all".
+- **Server time:** Standing worked out what was settled on each invoice and
+  bill by scanning every payment for each one; `settledByRef` indexes them
+  once (535 ms to 11 ms). The report archive no longer reads the frozen
+  `standing.bank` and exceptions it never compares.
+- **Code:** each Finance tab is its own bundle (`src/components/finance/panels.tsx`,
+  132 KB to under 26 KB for the page), and forms and drawers across the modules
+  load the first time they are opened (`src/components/finance/lazy.tsx`, and
+  `dynamic()` at the top of each workspace). `src/app/(app)/loading.tsx` shows
+  a skeleton when moving between modules; changes within a page keep it on
+  screen (the Finance tabs dim while the next one loads).
+
 ## Known issue
 
 The booking drawer's timeline (`bookingTimeline`, `src/lib/bookings.ts`) shows

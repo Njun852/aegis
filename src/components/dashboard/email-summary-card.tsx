@@ -3,22 +3,21 @@
 import { useRouter } from "next/navigation";
 import { Card, ListRow } from "@/components/ui";
 import { withoutEmoji } from "@/lib/format";
-import { countAwaitingReply, countByPriority, countUnread, getPriorityStyle, recentMessages } from "@/lib/mail";
-import type { MailMessage, MailStat } from "@/types";
+import { getPriorityStyle, type EmailSummary } from "@/lib/mail";
+import type { MailStat } from "@/types";
 
 export interface EmailSummaryCardProps {
-  /** The inbox, loaded and tenant-scoped by the dashboard page. */
-  messages: MailMessage[];
+  summary: EmailSummary;
 }
 
-export function EmailSummaryCard({ messages }: EmailSummaryCardProps) {
+export function EmailSummaryCard({ summary }: EmailSummaryCardProps) {
   const router = useRouter();
 
   const stats: MailStat[] = [
-    { label: "Unread", value: countUnread(messages), color: "var(--text-primary)" },
+    { label: "Unread", value: summary.unread, color: "var(--text-primary)" },
     // Deepened semantic hues: the token reds sit too light on a white tile.
-    { label: "Urgent", value: countByPriority(messages, "Urgent"), color: "#B42318" },
-    { label: "Awaiting reply", value: countAwaitingReply(messages), color: "#B25E09" },
+    { label: "Urgent", value: summary.urgent, color: "#B42318" },
+    { label: "Awaiting reply", value: summary.awaitingReply, color: "#B25E09" },
   ];
 
   return (
@@ -52,7 +51,7 @@ export function EmailSummaryCard({ messages }: EmailSummaryCardProps) {
         ))}
       </div>
       <div className="flex flex-col overflow-hidden">
-        {recentMessages(messages, 3).map((message) => {
+        {summary.recent.map((message) => {
           const priority = getPriorityStyle(message.priority);
           return (
             <ListRow

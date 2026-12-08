@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useMemo, useState, useTransition, type ReactNode } from "react";
@@ -18,7 +19,6 @@ import { CELL, NUMBER_CELL, Notice } from "@/components/forms/form-kit";
 import { MatchList, matchKeys, type MatchOption } from "@/components/forms/match-list";
 import { finishProblem, jobOrderLabel, saleRecorded, uncheckedParts } from "@/lib/job-orders";
 import { formatPeso } from "@/lib/quotations";
-import { FinishModal } from "./finish-modal";
 import { jobStatusTone } from "./job-orders-panel";
 import { PartCost } from "./part-cost";
 import { ScanBeside, ScanPane, SideBySideToggle, useSideBySide } from "./scan-beside";
@@ -35,6 +35,9 @@ import type {
   JobPurchase,
   QuotePhotoView,
 } from "@/types";
+
+// Opened on demand: loaded the first time, not with the page.
+const FinishModal = dynamic(() => import("./finish-modal").then((mod) => mod.FinishModal));
 
 const CARD = {
   background: "var(--surface-card)",

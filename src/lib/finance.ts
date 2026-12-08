@@ -248,6 +248,22 @@ export function settledCents(
 }
 
 /**
+ * `settledCents` for every invoice and bill at once: one pass over the
+ * payments instead of one per record, which is what keeps a Standing over
+ * thousands of records quick. Same rule, same sums.
+ */
+export function settledByRef(payments: StandingPayment[], asOf: DateKey): { invoices: Map<string, number>; bills: Map<string, number> } {
+  const invoices = new Map<string, number>();
+  const bills = new Map<string, number>();
+  for (const payment of payments) {
+    if (!counts(payment, asOf)) continue;
+    if (payment.invoiceRef) invoices.set(payment.invoiceRef, (invoices.get(payment.invoiceRef) ?? 0) + payment.amountCents);
+    if (payment.billRef) bills.set(payment.billRef, (bills.get(payment.billRef) ?? 0) + payment.amountCents);
+  }
+  return { invoices, bills };
+}
+
+/**
  * What a payment moves in the account it is recorded against: money in
  * arrives less its fee, money out (a transfer too) leaves with its fee on top.
  * Signed, positive for in. The other side of a transfer receives the gross.
@@ -325,6 +341,7 @@ export function standingFigures(
     seen.add(account.ref);
   }
 
+  const settled = settledByRef(payments, asOf);
   const ofType = (type: MoneyAccount["type"]) =>
     figureOf(accounts.filter((account) => account.type === type).flatMap((account) => accountRows(account, payments, asOf)));
 
@@ -336,7 +353,7 @@ export function standingFigures(
         ref: invoice.ref,
         dateKey: invoice.invoiceDate,
         label: `Invoice ${invoice.number} · ${invoice.customerName}`,
-        amountCents: invoice.amountCents - settledCents(payments, { invoiceRef: invoice.ref }, asOf),
+        amountCents: invoice.amountCents - (settled.invoices.get(invoice.ref) ?? 0),
       }))
       .filter((row) => row.amountCents !== 0),
   );
@@ -349,7 +366,7 @@ export function standingFigures(
         ref: bill.ref,
         dateKey: bill.billDate,
         label: bill.reference ? `${bill.payee} · ${bill.reference}` : bill.payee,
-        amountCents: bill.amountCents - settledCents(payments, { billRef: bill.ref }, asOf),
+        amountCents: bill.amountCents - (settled.bills.get(bill.ref) ?? 0),
       }))
       .filter((row) => row.amountCents !== 0),
   );

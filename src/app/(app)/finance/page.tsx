@@ -1,18 +1,20 @@
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
-import { AccountsPanel } from "@/components/finance/accounts-panel";
-import { DailySalesPanel } from "@/components/finance/daily-sales-panel";
-import { PettyCashPanel } from "@/components/finance/petty-cash-panel";
-import { cashSheet } from "@/lib/account-periods";
+import { cashSheet, EMPTY_HISTORY, historyView } from "@/lib/account-periods";
 import { FinanceWorkspace } from "@/components/finance/finance-workspace";
+import {
+  AccountsPanel,
+  DailySalesPanel,
+  IncomePanel,
+  IntakePanel,
+  OverviewPanel,
+  PayablesPanel,
+  PettyCashPanel,
+  ReceivablesPanel,
+  ReportsPanel,
+  StandingPanel,
+} from "@/components/finance/panels";
 import { FINANCE_TABS, defaultFinanceTab, type FinanceTab } from "@/lib/finance-tabs";
-import { IncomePanel } from "@/components/finance/income-panel";
-import { IntakePanel } from "@/components/finance/intake-panel";
-import { OverviewPanel } from "@/components/finance/overview-panel";
-import { PayablesPanel } from "@/components/finance/payables-panel";
-import { ReceivablesPanel } from "@/components/finance/receivables-panel";
-import { ReportsPanel } from "@/components/finance/reports-panel";
-import { StandingPanel } from "@/components/finance/standing-panel";
 import { isAiConfigured } from "@/lib/ai/client";
 import { cachedFinanceSummary } from "@/lib/ai/finance-summary";
 import { manilaDateKey } from "@/lib/booking-slots";
@@ -40,6 +42,8 @@ import { isDateKey, isMonthKey, isYearKey, monthKeyOf } from "@/lib/finance-peri
 import type { FinanceReportKind } from "@/types";
 import { billDocRecords, clientKey, clientPath, invoiceDocRecords, resolveDocTypes } from "@/lib/finance-clients";
 import { listClientDocTypes } from "@/lib/dal/finance-clients";
+import { holdRows } from "@/lib/figure-rows";
+import { customerRows, payablesTotals, receivablesTotals, supplierRows } from "@/lib/finance-client-rows";
 import { loadTrail } from "./load-trail";
 
 export default async function FinancePage(props: PageProps<"/finance">) {
@@ -93,11 +97,17 @@ export default async function FinancePage(props: PageProps<"/finance">) {
   let panel: ReactNode;
   if (tab === "overview") {
     const { accountNames, ...overview } = await loadOverview(business);
-    panel = <OverviewPanel overview={overview} accountNames={accountNames} />;
+    // Long drill-down lists stay on the server until a figure is opened.
+    const light = {
+      ...overview,
+      income: holdRows(overview.income, { from: "income", month: overview.month }, "income"),
+      standing: holdRows(overview.standing, { from: "standing", asOf: overview.today }, "standing"),
+    };
+    panel = <OverviewPanel overview={light} accountNames={accountNames} />;
   } else if (tab === "income") {
     const month = typeof params.month === "string" && isMonthKey(params.month) && params.month <= currentMonth ? params.month : currentMonth;
     const { income, firstMonth, accountNames, official } = await loadIncome(month);
-    panel = <IncomePanel income={income} currentMonth={currentMonth} firstMonth={firstMonth} accountNames={accountNames} official={official} />;
+    panel = <IncomePanel income={holdRows(income, { from: "income", month }, "income")} currentMonth={currentMonth} firstMonth={firstMonth} accountNames={accountNames} official={official} />;
   } else if (tab === "standing") {
     const asOf = typeof params.asOf === "string" && isDateKey(params.asOf) && params.asOf <= today ? params.asOf : today;
     const [{ standing, attention, accountNames, official }, ownerItems] = await Promise.all([
@@ -109,7 +119,10 @@ export default async function FinancePage(props: PageProps<"/finance">) {
         : Promise.resolve([]),
     ]);
     panel = (
-      <StandingPanel standing={standing} attention={attention} ownerItems={ownerItems} today={today} accountNames={accountNames} official={official} />
+      <StandingPanel
+        standing={holdRows(standing, { from: "standing", asOf }, "standing")}
+        attention={holdRows(attention, { from: "standing", asOf }, "attention")}
+        ownerItems={ownerItems} today={today} accountNames={accountNames} official={official} />
     );
   } else if (tab === "reports") {
     // ?report=income:2026-09:2 opens that revision as it was frozen.
@@ -125,7 +138,17 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     ]);
     // A cache read only: opening a report never pays for a summary.
     const openSummary = openReport ? await cachedFinanceSummary(openReport) : null;
-    panel = <ReportsPanel archive={archive} openReport={openReport} openSummary={openSummary} aiReady={isAiConfigured()} />;
+    // A frozen standing report keeps every record behind each line; those load when opened.
+    const source = openReport && { from: "report" as const, kind: openReport.kind, period: openReport.period, revision: openReport.revision };
+    const lightReport =
+      openReport && source
+        ? {
+            ...openReport,
+            standing: openReport.standing && holdRows(openReport.standing, source, "standing"),
+            attention: openReport.attention && holdRows(openReport.attention, source, "attention"),
+          }
+        : null;
+    panel = <ReportsPanel archive={archive} openReport={lightReport} openSummary={openSummary} aiReady={isAiConfigured()} />;
   } else if (tab === "sales") {
     const asked = { from: String(params.from ?? ""), to: String(params.to ?? "") };
     const range = rangeProblem(asked.from, asked.to) ? { from: `${currentMonth}-01`, to: today } : asked;
@@ -160,7 +183,7 @@ export default async function FinancePage(props: PageProps<"/finance">) {
       listFeeRules(),
       paymentRef ? findPaymentDetail(paymentRef) : Promise.resolve(null),
       // Only the open account's history is built: it reads its documents too.
-      openRef ? loadAccountHistory(openRef, today) : Promise.resolve([]),
+      openRef ? loadAccountHistory(openRef, today).then(historyView) : Promise.resolve(EMPTY_HISTORY),
     ]);
     const openPayment = payment ? { payment, trail: await loadTrail({ ref: payment.ref, payments: [] }) } : null;
     panel = (
@@ -197,7 +220,8 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     ]);
     panel = (
       <ReceivablesPanel
-        invoices={invoices}
+        rows={customerRows(invoices)}
+        totals={receivablesTotals(invoices)}
         accounts={accounts}
         customers={customers}
         jobs={jobs}
@@ -216,7 +240,8 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     ]);
     panel = (
       <PayablesPanel
-        bills={bills}
+        rows={supplierRows(bills)}
+        totals={payablesTotals(bills)}
         accounts={accounts}
         payees={payees}
         receipts={receipts}

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { ColumnLabel } from "@/components/forms/form-kit";
@@ -7,11 +8,8 @@ import { Badge, Button, Icon, SearchInput } from "@/components/ui";
 import { activateOnKey } from "@/lib/interaction";
 import { STALE_COST_DAYS, compareParts, filterSuppliers } from "@/lib/suppliers";
 import { CostChangesPanel } from "./cost-changes-panel";
-import { ImportModal } from "./import-modal";
 import { OrdersPanel, ReceiptsPanel } from "./orders-panel";
 import { PriceComparison } from "./price-comparison";
-import { SupplierDrawer } from "./supplier-drawer";
-import { SupplierModal } from "./supplier-modal";
 import type {
   PriceItemUse,
   PurchaseOrder,
@@ -25,14 +23,29 @@ import type {
   SupplierSummary,
 } from "@/types";
 
+// Opened on demand: loaded the first time, not with the page.
+const ImportModal = dynamic(() => import("./import-modal").then((mod) => mod.ImportModal));
+const SupplierDrawer = dynamic(() => import("./supplier-drawer").then((mod) => mod.SupplierDrawer));
+const SupplierModal = dynamic(() => import("./supplier-modal").then((mod) => mod.SupplierModal));
+
 export type SuppliersTab = "suppliers" | "prices" | "changes" | "orders" | "receipts";
 
 const GRID =
   "grid gap-3 items-center grid-cols-[minmax(160px,1.4fr)_90px_20px] wide:grid-cols-[minmax(190px,1.4fr)_minmax(0,1.2fr)_110px_90px_120px_22px]";
 
+export interface SupplierStats {
+  partsPriced: number;
+  costsUp30: number;
+  staleCosts: number;
+}
+
 export interface SuppliersWorkspaceProps {
   suppliers: SupplierSummary[];
+  /** Counted on the server from every part and cost change. */
+  stats: SupplierStats;
+  /** Every part on the Price list tab; otherwise only what an open supplier's drawer compares. */
   items: SupplierItem[];
+  /** Only on the Cost changes tab. */
   changes: SupplierCostChange[];
   inventory: InventoryOption[];
   candidates: SupplierImportCandidate[];
@@ -49,12 +62,11 @@ export interface SuppliersWorkspaceProps {
   crmEnabled: boolean;
   tab: SuppliersTab;
   openRef: string | null;
-  /** "Now" as the server saw it, so the 30-day window agrees on both sides. */
-  nowIso: string;
 }
 
 export function SuppliersWorkspace({
   suppliers,
+  stats: counts,
   items,
   changes,
   inventory,
@@ -70,7 +82,6 @@ export function SuppliersWorkspace({
   crmEnabled,
   tab,
   openRef,
-  nowIso,
 }: SuppliersWorkspaceProps) {
   const router = useRouter();
   const [search, setSearch] = useState("");
@@ -78,7 +89,7 @@ export function SuppliersWorkspace({
   const [importing, setImporting] = useState(false);
   const [, startNavigation] = useTransition();
 
-  const groups = useMemo(() => compareParts(items), [items]);
+  const groups = useMemo(() => (tab === "prices" ? compareParts(items) : []), [items, tab]);
   const visibleSuppliers = useMemo(() => filterSuppliers(suppliers, search), [suppliers, search]);
   const open = openRef ? suppliers.find((supplier) => supplier.ref === openRef) ?? null : null;
 
@@ -92,16 +103,12 @@ export function SuppliersWorkspace({
     startNavigation(() => router.replace(query ? `/suppliers?${query}` : "/suppliers", { scroll: false }));
   };
 
-  const rises = changes.filter(
-    (change) => (change.changePercent ?? 0) > 0 && Date.parse(nowIso) - Date.parse(change.at) < 30 * 86_400_000,
-  );
-  const stale = items.filter((item) => item.costAgeDays > STALE_COST_DAYS);
 
   const stats = [
     { label: "Suppliers", value: String(suppliers.filter((s) => s.active).length), icon: "truck", bg: "var(--accent-soft)", fg: "var(--accent-primary)" },
-    { label: "Parts priced", value: String(groups.length), icon: "layers", bg: "var(--surface-inset)", fg: "var(--text-secondary)" },
-    { label: "Costs up in 30 days", value: String(rises.length), icon: "trending-up", bg: "var(--status-negative-soft)", fg: "var(--status-negative)" },
-    { label: `Costs older than ${STALE_COST_DAYS} days`, value: String(stale.length), icon: "clock", bg: "var(--status-warning-soft)", fg: "var(--status-warning)" },
+    { label: "Parts priced", value: String(counts.partsPriced), icon: "layers", bg: "var(--surface-inset)", fg: "var(--text-secondary)" },
+    { label: "Costs up in 30 days", value: String(counts.costsUp30), icon: "trending-up", bg: "var(--status-negative-soft)", fg: "var(--status-negative)" },
+    { label: `Costs older than ${STALE_COST_DAYS} days`, value: String(counts.staleCosts), icon: "clock", bg: "var(--status-warning-soft)", fg: "var(--status-warning)" },
   ];
 
   const tabs: { id: SuppliersTab; label: string; icon: string }[] = [

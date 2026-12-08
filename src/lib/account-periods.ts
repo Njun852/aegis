@@ -101,6 +101,45 @@ export function historyByPeriod(lines: AccountHistoryLine[], period: HistoryPeri
   return [...rows.values()].sort((a, b) => (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
 }
 
+// ---- Loading the history a page at a time ------------------------------------------
+
+/** History lines sent at a time: an account used daily has thousands. */
+export const HISTORY_PAGE = 100;
+
+/** A period's totals without its lines, which load when it is opened. */
+export type HistoryPeriodTotal = Omit<HistoryPeriodRow, "lines"> & { count: number };
+
+/**
+ * What an account's drawer is sent: the newest lines, how many there are in
+ * all, and the totals by day, week and month (each period's own lines load
+ * when it is opened).
+ */
+export interface AccountHistoryView {
+  /** The newest `HISTORY_PAGE` lines, newest first. */
+  lines: AccountHistoryLine[];
+  /** Every line, the opening balance included. */
+  total: number;
+  /** Lines that are movements, not the opening balance. */
+  movements: number;
+  documents: number;
+  periods: Record<HistoryPeriod, HistoryPeriodTotal[]>;
+}
+
+const totalsOf = (lines: AccountHistoryLine[], period: HistoryPeriod): HistoryPeriodTotal[] =>
+  historyByPeriod(lines, period).map(({ lines: own, ...row }) => ({ ...row, count: own.length }));
+
+export function historyView(lines: AccountHistoryLine[]): AccountHistoryView {
+  return {
+    lines: lines.slice(0, HISTORY_PAGE),
+    total: lines.length,
+    movements: lines.filter((line) => line.kind !== "opening").length,
+    documents: lines.reduce((sum, line) => sum + line.attachments.length, 0),
+    periods: { day: totalsOf(lines, "day"), week: totalsOf(lines, "week"), month: totalsOf(lines, "month") },
+  };
+}
+
+export const EMPTY_HISTORY: AccountHistoryView = { lines: [], total: 0, movements: 0, documents: 0, periods: { day: [], week: [], month: [] } };
+
 // ---- The petty cash sheet ----------------------------------------------------------
 
 export interface CashSheetRow {

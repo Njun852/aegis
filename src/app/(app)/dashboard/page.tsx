@@ -6,6 +6,7 @@ import { BookingsCard } from "@/components/dashboard/bookings-card";
 import { DashboardHeader } from "@/components/dashboard/dashboard-header";
 import { DashboardRangeProvider } from "@/components/dashboard/dashboard-range-provider";
 import { EmailSummaryCard } from "@/components/dashboard/email-summary-card";
+import { emailSummary } from "@/lib/mail";
 import { KpiGrid } from "@/components/dashboard/kpi-grid";
 import { RevenueCard } from "@/components/dashboard/revenue-card";
 import { isAiConfigured } from "@/lib/ai/client";
@@ -59,7 +60,7 @@ export default async function DashboardPage() {
         </div>
 
         <div className="grid grid-cols-1 items-stretch gap-4 wide:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,0.95fr)_minmax(0,0.95fr)]">
-          <EmailSummaryCard messages={messages} />
+          <EmailSummaryCard summary={emailSummary(messages)} />
           <AlertsCard />
           <AdsSummaryCard />
           <AiInsightsCard cached={cachedInsights} cachedDaily={await cachedDailyReport()} aiEnabled={isAiConfigured()} />

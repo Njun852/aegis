@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import {
@@ -33,10 +34,8 @@ import {
   INVENTORY_STATUSES,
 } from "@/lib/data/inventory";
 import { activateOnKey } from "@/lib/interaction";
-import { ItemDrawer } from "./item-drawer";
 import { PO_GRID, PoLinesList } from "./po-lines-list";
 import { JobUsesList, filterJobUses } from "./job-uses-list";
-import { StockMoveModal } from "./stock-move-modal";
 import type {
   InventoryItem,
   InventoryPeriod,
@@ -46,6 +45,10 @@ import type {
   StockMove,
   StockMoveKind,
 } from "@/types";
+
+// Opened on demand: loaded the first time, not with the page.
+const ItemDrawer = dynamic(() => import("./item-drawer").then((mod) => mod.ItemDrawer));
+const StockMoveModal = dynamic(() => import("./stock-move-modal").then((mod) => mod.StockMoveModal));
 
 /** Unit cost and value drop below the 1240px `wide` breakpoint. */
 const GRID =

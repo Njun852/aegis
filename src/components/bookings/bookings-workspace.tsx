@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { Avatar, Badge, Button, Icon, SearchInput, Select } from "@/components/ui";
@@ -21,10 +22,7 @@ import { formatCode } from "@/lib/booking-slots";
 import { todayTally, monthOfKey, monthPrefix } from "@/lib/booking-calendar";
 import type { CalendarMonth } from "@/lib/booking-calendar";
 import { activateOnKey } from "@/lib/interaction";
-import { BookingDrawer } from "./booking-drawer";
 import { BookingsCalendar } from "./bookings-calendar";
-import { DayBookingsModal } from "./day-bookings-modal";
-import { NewBookingModal } from "./new-booking-modal";
 import type { BookingJob } from "@/lib/job-orders";
 import type {
   AdCampaignOption,
@@ -37,6 +35,11 @@ import type {
   RequestMatches,
   VehicleOption,
 } from "@/types";
+
+// Opened on demand: loaded the first time, not with the page.
+const BookingDrawer = dynamic(() => import("./booking-drawer").then((mod) => mod.BookingDrawer));
+const DayBookingsModal = dynamic(() => import("./day-bookings-modal").then((mod) => mod.DayBookingsModal));
+const NewBookingModal = dynamic(() => import("./new-booking-modal").then((mod) => mod.NewBookingModal));
 
 /** Columns collapse to the essentials below the 1240px `wide` breakpoint. */
 const GRID =

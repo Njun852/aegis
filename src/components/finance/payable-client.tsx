@@ -10,8 +10,8 @@ import { formatQuoteDay } from "@/lib/quotations";
 import { bareDocNumber, DOC_TYPE_LABEL, type ClientDocType } from "@/lib/finance-clients";
 import { StateBadge } from "./bill-badges";
 import { Form2307Cell } from "./payment-papers-field";
-import { BillDrawer } from "./bill-drawer";
-import { BillModal } from "./bill-modal";
+import { BillDrawer } from "./lazy";
+import { BillModal } from "./lazy";
 import {
   ClientHeader,
   clientPath,
@@ -25,12 +25,16 @@ import {
   Th,
   ViewChips,
 } from "./client-sheet";
-import { billMatches, ReceiptChooser } from "./payables-panel";
-import { PayBillModal } from "./pay-bill-modal";
+import { billMatches } from "@/lib/finance-client-rows";
+import { ReceiptChooser } from "./payables-panel";
+import { PayBillModal } from "./lazy";
 import { StatTiles, type StatTile } from "./stat-tiles";
 import type { BillSummary, FeeRule, MoneyAccountSummary, PayeeOption, RecordTrail, UnbilledReceipt } from "@/types";
 
 type View = "all" | "outstanding" | "paid" | "void";
+
+/** Lines drawn on a client's sheet before "Show all". */
+const SHEET_DRAWN = 200;
 
 const COLUMNS = 12;
 
@@ -85,6 +89,7 @@ export function PayableClient({
   const [editing, setEditing] = useState<BillSummary | null>(null);
   const [paying, setPaying] = useState<BillSummary | null>(null);
   const [, startNavigation] = useTransition();
+  const [drawAll, setDrawAll] = useState(false);
 
   const docType = docTypes[clientKey] ?? null;
   const docLabel = docType ? `${DOC_TYPE_LABEL[docType]} no.` : "CSI / DR / SI no.";
@@ -123,6 +128,11 @@ export function PayableClient({
     .filter((bill) => billMatches(bill, query))
     .sort((a, b) => a.billDate.localeCompare(b.billDate) || a.ref.localeCompare(b.ref));
   const shownLive = shown.filter((bill) => bill.state !== "Void");
+  // A regular client's sheet runs to hundreds of lines: the newest are drawn
+  // and the earlier ones on request (a search draws every match). The totals
+  // below always count every line in view.
+  const hidden = drawAll || query.trim() ? 0 : Math.max(0, shown.length - SHEET_DRAWN);
+  const drawn = hidden ? shown.slice(hidden) : shown;
 
   const views: { id: View; label: string; count: number }[] = [
     { id: "all", label: "All", count: bills.length },
@@ -188,7 +198,17 @@ export function PayableClient({
             </tr>
           }
         >
-          {shown.map((bill) => {
+          {hidden > 0 && (
+            <tr>
+              <td colSpan={COLUMNS} style={{ ...SHEET_TD, textAlign: "center", color: "var(--text-muted)" }}>
+                {hidden} earlier {hidden === 1 ? "bill" : "bills"} not shown{" "}
+                <Button size="sm" variant="ghost" onClick={() => setDrawAll(true)}>
+                  Show all
+                </Button>
+              </td>
+            </tr>
+          )}
+          {drawn.map((bill) => {
             const isOpen = bill.ref === openRef;
             const isVoid = bill.state === "Void";
             const late = bill.outstandingCents > 0 && bill.daysUntilDue < 0;

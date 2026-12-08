@@ -10,15 +10,16 @@ import { MIN_RESOLUTION, accountTypeLabel } from "@/lib/finance";
 import { formatMoney, formatSignedMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
 import { AccountHistory } from "./account-history";
-import { AccountModal } from "./account-modal";
+import { AccountModal } from "./lazy";
 import { CountBadge } from "./count-badge";
 import { AuditLines } from "./record-trail";
-import type { AccountHistoryLine, CountRow, MoneyAccountSummary } from "@/types";
+import type { AccountHistoryView } from "@/lib/account-periods";
+import type { CountRow, MoneyAccountSummary } from "@/types";
 
 export interface AccountDrawerProps {
   account: MoneyAccountSummary;
   /** Every line of its balance, newest first, with who recorded each and its documents. */
-  history: AccountHistoryLine[];
+  history: AccountHistoryView;
   counts: CountRow[];
   isAdmin: boolean;
   /** Manila's today, the latest an opening balance can be for. */
@@ -122,7 +123,7 @@ export function AccountDrawer({
             </span>
           </div>
 
-          <AccountHistory accountRef={account.ref} accountType={account.type} lines={history} balanceCents={account.balanceCents} isAdmin={isAdmin} onOpenPayment={onOpenPayment} />
+          <AccountHistory accountRef={account.ref} accountType={account.type} history={history} balanceCents={account.balanceCents} isAdmin={isAdmin} onOpenPayment={onOpenPayment} />
 
           <section style={SECTION}>
             <h3 style={HEADING}>Counts</h3>

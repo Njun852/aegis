@@ -13,7 +13,7 @@ import { formatMoney } from "@/lib/format";
 import { shrinkImage } from "@/lib/image-resize";
 import { formatQuoteDay } from "@/lib/quotations";
 import { StatusBadge } from "./intake-badge";
-import { IntakeDrawer } from "./intake-drawer";
+import { IntakeDrawer } from "./lazy";
 import { formatStamp } from "./record-trail";
 import { StatTiles, type StatTile } from "./stat-tiles";
 import type { FeeRule, IntakeAllowance, IntakeItem, MoneyAccountSummary } from "@/types";

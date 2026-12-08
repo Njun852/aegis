@@ -1,22 +1,26 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useMemo, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { Modal, Notice } from "@/components/forms/form-kit";
 import { Button, SearchInput } from "@/components/ui";
-import { dueLabel, expenseCategoryLabel, paperColumns } from "@/lib/finance";
+import { dueLabel } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
-import { BillModal } from "./bill-modal";
-import { clientKey, clientPath, recordMatches, type ClientDocType } from "@/lib/finance-clients";
+import { BillModal } from "./lazy";
+import { clientPath, recordMatches, type ClientDocType } from "@/lib/finance-clients";
+import type { PayablesTotals, SupplierRow } from "@/lib/finance-client-rows";
 import { DocTag, LIST_MONEY, LIST_SUB, LIST_TD, LIST_TH, LIST_TOTAL, ListTable, ViewChips } from "./client-sheet";
 import { StatTiles, type StatTile } from "./stat-tiles";
-import type { BillSummary, FeeRule, MoneyAccountSummary, PayeeOption, UnbilledReceipt } from "@/types";
+import { useClientSearch } from "./use-client-search";
+import type { FeeRule, MoneyAccountSummary, PayeeOption, UnbilledReceipt } from "@/types";
 
 type View = "owing" | "all";
 
 export interface PayablesPanelProps {
-  bills: BillSummary[];
+  /** One line per supplier, worked out on the server from every bill. */
+  rows: SupplierRow[];
+  totals: PayablesTotals;
   accounts: MoneyAccountSummary[];
   payees: PayeeOption[];
   receipts: UnbilledReceipt[];
@@ -27,97 +31,13 @@ export interface PayablesPanelProps {
   userName: string;
 }
 
-export const supplierOf = (bill: BillSummary) => clientKey(bill.supplierRef, bill.payee);
-
-/** What the search finds a bill by: who, its numbers, what it is for, who handles it, the dates and the amounts. */
-export const billMatches = (bill: BillSummary, query: string) =>
-  recordMatches(
-    [
-      bill.payee,
-      bill.ref,
-      bill.reference,
-      bill.poNumber,
-      bill.receiptRef,
-      ...bill.payments.flatMap((payment) => [payment.ref, payment.checkNo, payment.orNo]),
-      expenseCategoryLabel(bill.category),
-      bill.responsiblePerson,
-      bill.remarks,
-      bill.state,
-      formatQuoteDay(bill.billDate),
-      formatQuoteDay(bill.dueDate),
-      formatMoney(bill.amountCents),
-      formatMoney(bill.outstandingCents),
-    ],
-    query,
-  );
-
-/** One supplier's line on the Payables tab. */
-interface SupplierRow {
-  key: string;
-  name: string;
-  ref: string | null;
-  bills: BillSummary[];
-  /** Bills that are not void. */
-  count: number;
-  lastDate: string;
-  billedCents: number;
-  paidCents: number;
-  form2307Cents: number;
-  outstandingCents: number;
-  overdueCents: number;
-  overdueCount: number;
-  /** The soonest due date of a bill still owed. */
-  nextDue: string;
-}
-
-function supplierRows(bills: BillSummary[]): SupplierRow[] {
-  const rows = new Map<string, SupplierRow>();
-  for (const bill of bills) {
-    const key = supplierOf(bill);
-    const row =
-      rows.get(key) ??
-      ({
-        key,
-        name: bill.payee,
-        ref: bill.supplierRef,
-        bills: [],
-        count: 0,
-        lastDate: "",
-        billedCents: 0,
-        paidCents: 0,
-        form2307Cents: 0,
-        outstandingCents: 0,
-        overdueCents: 0,
-        overdueCount: 0,
-        nextDue: "",
-      } satisfies SupplierRow);
-    row.bills.push(bill);
-    if (bill.state !== "Void") {
-      row.count += 1;
-      row.billedCents += bill.amountCents;
-      row.paidCents += bill.paidCents;
-      row.form2307Cents += paperColumns(bill.payments).form2307Cents;
-      row.outstandingCents += bill.outstandingCents;
-      if (bill.billDate > row.lastDate) row.lastDate = bill.billDate;
-      if (bill.outstandingCents > 0) {
-        if (bill.daysUntilDue < 0) {
-          row.overdueCents += bill.outstandingCents;
-          row.overdueCount += 1;
-        }
-        if (!row.nextDue || bill.dueDate < row.nextDue) row.nextDue = bill.dueDate;
-      }
-    }
-    rows.set(key, row);
-  }
-  return [...rows.values()].sort((a, b) => b.outstandingCents - a.outstandingCents || a.name.localeCompare(b.name));
-}
-
 /**
  * The Accounts Payable tab: every supplier with what they billed, what was
  * paid and what is still owed. Each supplier opens their own page with every
- * bill and every payment on it.
+ * bill and every payment on it. The bills themselves are not sent here: a
+ * search through them runs on the server.
  */
-export function PayablesPanel({ bills, accounts, payees, receipts, docTypes, feeRules, today, userName }: PayablesPanelProps) {
+export function PayablesPanel({ rows: all, totals, accounts, payees, receipts, docTypes, feeRules, today, userName }: PayablesPanelProps) {
   const router = useRouter();
   const [view, setView] = useState<View>("owing");
   const [query, setQuery] = useState("");
@@ -125,27 +45,21 @@ export function PayablesPanel({ bills, accounts, payees, receipts, docTypes, fee
   const [fromReceipt, setFromReceipt] = useState<UnbilledReceipt | null>(null);
   const [choosingReceipt, setChoosingReceipt] = useState(false);
   const [opening, startNavigation] = useTransition();
+  const search = useClientSearch("payables", query);
 
   const active = accounts.filter((account) => account.active);
-  const outstanding = bills.filter((bill) => bill.outstandingCents > 0);
-  const sum = (list: BillSummary[]) => list.reduce((total, bill) => total + bill.outstandingCents, 0);
-  const inGroups = (...keys: BillSummary["group"][]) => outstanding.filter((bill) => keys.includes(bill.group));
-  const overdue = inGroups("overdue", "critical-overdue");
-  const dueSoon = inGroups("due-today", "due-7");
-  const notDue = inGroups("due-30", "due-later");
-
+  const { outstanding, overdue, dueSoon, notDue } = totals;
   const tiles: StatTile[] = [
-    { label: `Total payable · ${outstanding.length} ${outstanding.length === 1 ? "bill" : "bills"}`, value: formatMoney(sum(outstanding)), icon: "file-text", tone: "accent" },
-    { label: `Overdue · ${overdue.length}`, value: formatMoney(sum(overdue)), icon: "alert-triangle", tone: overdue.length > 0 ? "alert" : "plain" },
-    { label: `Due within 7 days · ${dueSoon.length}`, value: formatMoney(sum(dueSoon)), icon: "clock" },
-    { label: `Not yet due · ${notDue.length}`, value: formatMoney(sum(notDue)), icon: "calendar" },
+    { label: `Total payable · ${outstanding.count} ${outstanding.count === 1 ? "bill" : "bills"}`, value: formatMoney(outstanding.cents), icon: "file-text", tone: "accent" },
+    { label: `Overdue · ${overdue.count}`, value: formatMoney(overdue.cents), icon: "alert-triangle", tone: overdue.count > 0 ? "alert" : "plain" },
+    { label: `Due within 7 days · ${dueSoon.count}`, value: formatMoney(dueSoon.cents), icon: "clock" },
+    { label: `Not yet due · ${notDue.count}`, value: formatMoney(notDue.cents), icon: "calendar" },
   ];
 
-  const all = useMemo(() => supplierRows(bills), [bills]);
   const owing = all.filter((row) => row.outstandingCents > 0);
   const searching = query.trim() !== "";
   const shown = (view === "owing" ? owing : all).filter(
-    (row) => recordMatches([row.name, row.ref], query) || row.bills.some((bill) => billMatches(bill, query)),
+    (row) => recordMatches([row.name, row.ref], query) || (search.keys?.has(row.key) ?? false),
   );
   const total = (pick: (row: SupplierRow) => number) => shown.reduce((cents, row) => cents + pick(row), 0);
 
@@ -275,9 +189,11 @@ export function PayablesPanel({ bills, accounts, payees, receipts, docTypes, fee
           ) : (
             <tr>
               <td colSpan={10} style={{ ...LIST_TD, padding: "26px 10px", textAlign: "center", color: "var(--text-muted)" }}>
-                {searching
+                {search.searching
+                  ? "Searching the bills…"
+                  : searching
                   ? `No supplier or bill matches “${query.trim()}”.`
-                  : bills.length === 0
+                  : !totals.any
                     ? "No bills yet. Enter each supplier invoice, utility bill, rent and payroll as a bill: that is how costs and payables are recorded."
                     : "Nothing is owed. Every bill is paid."}
               </td>

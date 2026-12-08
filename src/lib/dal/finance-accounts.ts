@@ -140,17 +140,12 @@ export async function listAccountSummaries(asOf: DateKey = todayKey()): Promise<
       return {
         ...account,
         audit: doc ? recordAudit(doc, "Entered in Finance") : recordAudit({ createdAt: new Date(0) }, "Entered in Finance"),
-        rows,
         balanceCents: figureOf(rows).cents,
         lastCount: own[0] ? toReconciliation(own[0]) : null,
         openCounts: own.filter((count) => count.status === "open").length,
         hasActivity:
           own.length > 0 ||
           all.some((payment) => payment.accountRef === account.ref || payment.toAccountRef === account.ref),
-        voidableRefs: recorded
-          .filter((payment) => payment.kind === "transfer" || payment.kind === "other")
-          .filter((payment) => payment.accountRef === account.ref || payment.toAccountRef === account.ref)
-          .map((payment) => payment.ref),
       };
     })
     .sort((a, b) => TYPE_ORDER[a.type] - TYPE_ORDER[b.type] || Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));

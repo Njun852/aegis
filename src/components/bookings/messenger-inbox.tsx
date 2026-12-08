@@ -1,13 +1,16 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Icon, SearchInput } from "@/components/ui";
 import { activateOnKey } from "@/lib/interaction";
-import { NewBookingModal } from "./new-booking-modal";
 import type { Customer, MessengerConversation, VehicleOption } from "@/types";
+
+// Opened on demand: loaded the first time, not with the page.
+const NewBookingModal = dynamic(() => import("./new-booking-modal").then((mod) => mod.NewBookingModal));
 
 type ChatFilter = "Waiting" | "From ads" | "All";
 

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { Badge, Button, Icon, SearchInput } from "@/components/ui";
@@ -9,7 +10,6 @@ import { ColumnLabel } from "@/components/forms/form-kit";
 import { JobOrdersPanel } from "./job-orders-panel";
 import { PriceListPanel } from "./price-list-panel";
 import { ScansPanel } from "./scans-panel";
-import { QuoteSettingsModal } from "./settings-modal";
 import type {
   JobOrderSummary,
   PriceItemUse,
@@ -19,6 +19,9 @@ import type {
   QuoteStatusFilter,
   ScanRecord,
 } from "@/types";
+
+// Opened on demand: loaded the first time, not with the page.
+const QuoteSettingsModal = dynamic(() => import("./settings-modal").then((mod) => mod.QuoteSettingsModal));
 
 const GRID =
   "grid gap-3 items-center grid-cols-[92px_minmax(150px,1.3fr)_110px_20px] wide:grid-cols-[92px_minmax(170px,1.4fr)_minmax(0,1fr)_110px_130px_130px_22px]";

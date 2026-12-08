@@ -4,6 +4,7 @@ import { manilaDateKey } from "@/lib/booking-slots";
 import { ar90Problems, isOver90, reportTitle } from "@/lib/finance";
 import { monthDays, monthKeyOf, periodLabel } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
+import { figureAt } from "@/lib/figure-rows";
 import { listUnbilledReceipts } from "./finance-bills";
 import { accountNamesOf, firstMonthOf, incomeOf, readBooksFor, standingOf, type Books } from "./finance-books";
 import { findReport, listArchive } from "./finance-close";
@@ -16,11 +17,13 @@ import type {
   FinanceAlert,
   FinanceOverview,
   FinanceReportKind,
+  FigureSource,
   FinanceReportView,
   IncomeFigures,
   MonthKey,
   MonthlyReportKind,
   OfficialReport,
+  SourceRow,
   StandingAttention,
   StandingFigures,
 } from "@/types";
@@ -52,7 +55,7 @@ export async function loadIncome(month: MonthKey): Promise<{
   official: OfficialReport | null;
 }> {
   const { businessId, books } = await readBooks();
-  const archive = await listArchive(businessId);
+  const archive = await listArchive(businessId, books);
   return {
     income: incomeOf(books, month),
     firstMonth: firstMonthOf(books) ?? month,
@@ -70,7 +73,7 @@ export async function loadStanding(asOf: DateKey): Promise<{
   const { businessId, books } = await readBooks();
   // Only a month's last day has a frozen standing report to point at.
   const month = asOf.slice(0, 7);
-  const archive = asOf === monthDays(month).last ? await listArchive(businessId) : [];
+  const archive = asOf === monthDays(month).last ? await listArchive(businessId, books) : [];
   return { ...standingOf(books, asOf), accountNames: accountNamesOf(books), official: officialOf(archive, "standing", month) };
 }
 
@@ -91,7 +94,7 @@ export async function loadOverview(business: Business): Promise<FinanceOverview 
     has("quotes") ? listUninvoicedJobs() : Promise.resolve([]),
     has("suppliers") ? listUnbilledReceipts() : Promise.resolve([]),
   ]);
-  const archive = await listArchive(businessId);
+  const archive = await listArchive(businessId, books);
   const income = incomeOf(books, month);
   const { standing, attention } = standingOf(books, today);
 
@@ -214,4 +217,20 @@ export async function loadReport(kind: FinanceReportKind, period: string, revisi
   const { businessId, generatedAt, ...rest } = doc;
   void businessId;
   return { ...rest, generatedAt: generatedAt.toISOString() };
+}
+
+/**
+ * The rows of one figure that was sent without them (see `holdRows`), for
+ * its drill-down. Live figures are worked out again from the records; a
+ * frozen report's are read from the revision itself. Null when there is no
+ * such figure.
+ */
+export async function loadFigureRows(source: FigureSource, path: string): Promise<SourceRow[] | null> {
+  if (source.from === "report") {
+    const report = await loadReport(source.kind, source.period, source.revision);
+    return report ? (figureAt(report, path)?.rows ?? null) : null;
+  }
+  const { books } = await readBooks();
+  const root = source.from === "standing" ? standingOf(books, source.asOf) : { income: incomeOf(books, source.month) };
+  return figureAt(root, path)?.rows ?? null;
 }

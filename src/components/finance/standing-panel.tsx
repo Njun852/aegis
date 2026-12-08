@@ -6,6 +6,7 @@ import { useState, useTransition } from "react";
 import { INPUT, Notice } from "@/components/forms/form-kit";
 import { Button, Icon } from "@/components/ui";
 import { formatMoney, formatSignedMoney } from "@/lib/format";
+import { rowCount } from "@/lib/figure-rows";
 import { formatQuoteDay } from "@/lib/quotations";
 import { DrillModal, FigureButton, type DrillRequest } from "./drill-down";
 import { OfficialNotice } from "./official-notice";
@@ -58,7 +59,7 @@ export function StandingPanel({
     { label: "Cash on hand", figure: standing.cash },
     { label: "Bank accounts", figure: standing.bankAccounts },
     { label: "Passbook accounts", figure: standing.passbooks, hint: "A passbook is a bank account; each is counted once, here or above, never both." },
-    ...(standing.ewallet.rows.length > 0 ? [{ label: "E-wallet balances", figure: standing.ewallet }] : []),
+    ...(rowCount(standing.ewallet) > 0 ? [{ label: "E-wallet balances", figure: standing.ewallet }] : []),
   ];
 
   const position: DrillRequest = {
@@ -119,7 +120,7 @@ export function StandingPanel({
             {balanceLines.map((line) => (
               <div key={line.label}>
                 {row(line.label, line.figure)}
-                {line.hint && line.figure.rows.length > 0 && (
+                {line.hint && rowCount(line.figure) > 0 && (
                   <div style={{ fontSize: "11px", color: "var(--text-muted)", padding: "2px 0 4px" }}>{line.hint}</div>
                 )}
               </div>
@@ -151,9 +152,9 @@ export function StandingPanel({
               <div key={item.label} className="flex items-baseline justify-between gap-3" style={{ padding: "8px 0", borderBottom: "1px solid var(--gray-50)" }}>
                 <span style={{ fontSize: "13px" }}>
                   {item.label}
-                  <span style={{ color: "var(--text-muted)" }}> · {item.figure.rows.length}</span>
+                  <span style={{ color: "var(--text-muted)" }}> · {rowCount(item.figure)}</span>
                 </span>
-                {item.figure.rows.length > 0 ? (
+                {rowCount(item.figure) > 0 ? (
                   <FigureButton
                     label={item.label}
                     onClick={() => open(item.label, item.figure, item.subtitle)}

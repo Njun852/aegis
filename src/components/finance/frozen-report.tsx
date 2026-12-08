@@ -6,6 +6,7 @@ import { Button } from "@/components/ui";
 import { EXPENSE_CATEGORIES, reportTitle } from "@/lib/finance";
 import { monthLabel, periodEnd } from "@/lib/finance-periods";
 import { formatMoney, formatSignedMoney } from "@/lib/format";
+import { rowCount } from "@/lib/figure-rows";
 import { formatQuoteDay } from "@/lib/quotations";
 import { DrillModal, FigureButton, type DrillRequest } from "./drill-down";
 import { ReportSummary } from "./report-summary";
@@ -208,9 +209,9 @@ export function FrozenReport({
             ].map((item) => (
               <div key={item.label} className="flex items-baseline justify-between gap-3" style={ROW}>
                 <span style={{ fontSize: "13px" }}>
-                  {item.label} <span style={{ color: "var(--text-muted)" }}>· {item.figure.rows.length}</span>
+                  {item.label} <span style={{ color: "var(--text-muted)" }}>· {rowCount(item.figure)}</span>
                 </span>
-                {item.figure.rows.length > 0 ? (
+                {rowCount(item.figure) > 0 ? (
                   <FigureButton label={item.label} onClick={() => open(item.label, item.figure)} style={{ fontSize: "13.5px", fontWeight: 600 }}>
                     {item.figure.cents < 0 ? formatSignedMoney(item.figure.cents) : formatMoney(item.figure.cents)}
                   </FigureButton>

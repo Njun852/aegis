@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { setMessageReadAction } from "@/app/actions/mail";
@@ -17,12 +18,14 @@ import type {
   MailMessage,
   MailPriorityFilter,
 } from "@/types";
-import { ComposeModal } from "./compose-modal";
 import { MailFolderRail } from "./mail-folder-rail";
 import { MailHeader } from "./mail-header";
 import { MessageDetail } from "./message-detail";
 import { MessageList } from "./message-list";
 import styles from "./mail-workspace.module.css";
+
+// Opened on demand: loaded the first time, not with the page.
+const ComposeModal = dynamic(() => import("./compose-modal").then((mod) => mod.ComposeModal));
 
 export interface MailWorkspaceProps {
   messages: MailMessage[];

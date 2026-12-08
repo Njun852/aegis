@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { Badge, Icon, SearchInput } from "@/components/ui";
+import { Badge, Button, Icon, SearchInput } from "@/components/ui";
 import { PriceItemDrawer, marginOf, usesTotals } from "@/components/quotations/price-item-drawer";
 import { descriptionKey, formatPeso, priceItemKey } from "@/lib/quotations";
 import { STALE_COST_DAYS, describeAge, planningCost } from "@/lib/suppliers";
@@ -98,6 +98,9 @@ const CARD = {
  * with their jobs. Clicking a part or labor line opens its panel, where the
  * price is edited and every job is listed.
  */
+/** Part cards drawn at a time. */
+const PARTS_DRAWN = 100;
+
 export function PriceComparison({
   groups,
   priceItems,
@@ -121,6 +124,10 @@ export function PriceComparison({
   const [multiOnly, setMultiOnly] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const term = search.trim().toLowerCase();
+  // Thousands of parts: they are drawn a page at a time, from the top again
+  // whenever the search or the filter changes.
+  const [drawing, setDrawing] = useState({ term: "", multiOnly: false, count: PARTS_DRAWN });
+  const drawCount = drawing.term === term && drawing.multiOnly === multiOnly ? drawing.count : PARTS_DRAWN;
 
   const parts = useMemo(() => joinParts(groups, priceItems, uses), [groups, priceItems, uses]);
   const labor = useMemo(
@@ -169,9 +176,17 @@ export function PriceComparison({
           </div>
         ) : (
           <div className="flex flex-col gap-2.5">
-            {visibleParts.map((row) => (
+            {visibleParts.slice(0, drawCount).map((row) => (
               <PartCard key={row.id} row={row} onOpen={row.item ? () => setOpenId(row.id) : null} onOpenSupplier={onOpenSupplier} />
             ))}
+            {visibleParts.length > drawCount && (
+              <div className="flex flex-wrap items-center justify-center gap-2" style={{ padding: "6px 0", fontSize: "12px", color: "var(--text-muted)" }}>
+                Showing {drawCount} of {visibleParts.length}
+                <Button size="sm" variant="secondary" onClick={() => setDrawing({ term, multiOnly, count: drawCount + PARTS_DRAWN })}>
+                  Show {Math.min(PARTS_DRAWN, visibleParts.length - drawCount)} more
+                </Button>
+              </div>
+            )}
             {visibleParts.length === 0 && (
               <div style={{ padding: "20px 10px", textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)" }}>
                 No parts match.

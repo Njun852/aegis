@@ -4,12 +4,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState, useTransition } from "react";
 import type { CSSProperties } from "react";
-import { attachFileAction, voidPaymentAction } from "@/app/actions/finance";
+import { accountHistoryAction, attachFileAction, voidPaymentAction } from "@/app/actions/finance";
 import { DropOverlay, useFileDrop } from "@/components/forms/file-drop";
 import { INPUT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button, Icon } from "@/components/ui";
-import { historyByPeriod, quickRanges, type HistoryPeriod } from "@/lib/account-periods";
+import { HISTORY_PAGE, quickRanges, type AccountHistoryView, type HistoryPeriod } from "@/lib/account-periods";
 import { formatMoney, formatSignedMoney } from "@/lib/format";
 import { formatQuoteDay, manilaDateKey } from "@/lib/quotations";
 import { formatStamp, prepareUpload } from "./record-trail";
@@ -31,6 +31,14 @@ function linkedHref(ref: string): string {
     : `/finance?tab=payables&bill=${encodeURIComponent(ref)}`;
 }
 
+/** What the drawer fetched beyond the history it was sent. */
+interface Fetched {
+  base: AccountHistoryView;
+  lines: AccountHistoryLine[];
+  /** By "month:2026-11", "week:2026-11-23" or "day:2026-11-26". */
+  periods: Record<string, AccountHistoryLine[]>;
+}
+
 /**
  * An account's history, newest first: what each line was, with whom, the
  * balance after it, who recorded it and when, and the documents behind it,
@@ -40,24 +48,69 @@ function linkedHref(ref: string): string {
 export function AccountHistory({
   accountRef,
   accountType,
-  lines,
+  history,
   balanceCents,
   isAdmin,
   onOpenPayment,
 }: {
   accountRef: string;
   accountType: MoneyAccountType;
-  lines: AccountHistoryLine[];
+  /** The newest lines and the totals by period; the rest load as asked for. */
+  history: AccountHistoryView;
   balanceCents: number;
   isAdmin: boolean;
   onOpenPayment: (ref: string) => void;
 }) {
-  const movements = lines.filter((line) => line.kind !== "opening");
-  const documents = lines.reduce((sum, line) => sum + line.attachments.length, 0);
   const [view, setView] = useState<"all" | HistoryPeriod>("all");
   const [open, setOpen] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
-  const periods = useMemo(() => (view === "all" ? [] : historyByPeriod(lines, view)), [lines, view]);
+  // Lines fetched after the first page, and each opened period's lines. Kept
+  // with the history they extend, so a refresh after a change starts afresh.
+  const [fetched, setFetched] = useState<Fetched | null>(null);
+  const mine: Fetched = fetched?.base === history ? fetched : { base: history, lines: [], periods: {} };
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const lines = useMemo(() => [...history.lines, ...mine.lines], [history.lines, mine.lines]);
+  const periods = view === "all" ? [] : history.periods[view];
+  const left = history.total - lines.length;
+
+  const extend = (change: (now: Fetched) => Fetched) =>
+    setFetched((now) => change(now?.base === history ? now : { base: history, lines: [], periods: {} }));
+
+  const loadEarlier = async (all: boolean) => {
+    setBusy("earlier");
+    setFailed(null);
+    try {
+      const result = await accountHistoryAction(accountRef, { offset: lines.length, limit: all ? left : HISTORY_PAGE });
+      if (result.ok) extend((now) => ({ ...now, lines: [...now.lines, ...result.lines] }));
+      else setFailed(result.error);
+    } catch {
+      setFailed("The earlier lines could not be loaded. Check the connection and try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const togglePeriod = async (period: HistoryPeriod, key: string) => {
+    if (open === key) {
+      setOpen(null);
+      return;
+    }
+    setOpen(key);
+    const id = `${period}:${key}`;
+    if (mine.periods[id]) return;
+    setBusy(id);
+    setFailed(null);
+    try {
+      const result = await accountHistoryAction(accountRef, { period, key });
+      if (result.ok) extend((now) => ({ ...now, periods: { ...now.periods, [id]: result.lines } }));
+      else setFailed(result.error);
+    } catch {
+      setFailed("That period could not be loaded. Check the connection and try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
 
   return (
     <section className="flex flex-col gap-2">
@@ -97,7 +150,7 @@ export function AccountHistory({
       </div>
       <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
         {view === "all"
-          ? `${movements.length} ${movements.length === 1 ? "transaction" : "transactions"} · ${documents} ${documents === 1 ? "document" : "documents"} · newest first`
+          ? `${history.movements} ${history.movements === 1 ? "transaction" : "transactions"} · ${history.documents} ${history.documents === 1 ? "document" : "documents"} · newest first`
           : `Money in and out ${view === "day" ? "each day" : view === "week" ? "each week, Monday to Sunday" : "each month"}, newest first. Click a ${view} to see its transactions.`}
       </span>
 
@@ -117,7 +170,7 @@ export function AccountHistory({
                 <button
                   type="button"
                   aria-expanded={expanded}
-                  onClick={() => setOpen(expanded ? null : period.key)}
+                  onClick={() => void togglePeriod(view, period.key)}
                   className={`${PERIOD_GRID} w-full hover:bg-[var(--surface-hover)]`}
                   style={{
                     padding: "9px 12px",
@@ -140,7 +193,7 @@ export function AccountHistory({
                     <span className="flex min-w-0 flex-col leading-tight">
                       <span style={{ fontSize: "12.5px", fontWeight: 600 }}>{period.label}</span>
                       <span style={{ fontSize: "10.5px", color: "var(--text-muted)" }}>
-                        {period.lines.length} {period.lines.length === 1 ? "transaction" : "transactions"}
+                        {period.count} {period.count === 1 ? "transaction" : "transactions"}
                       </span>
                     </span>
                   </span>
@@ -155,9 +208,14 @@ export function AccountHistory({
                 </button>
                 {expanded && (
                   <div style={{ borderTop: "1px solid var(--border-subtle)", background: "var(--surface-card)", paddingLeft: 14 }}>
-                    {period.lines.map((line) => (
+                    {(mine.periods[`${view}:${period.key}`] ?? []).map((line) => (
                       <HistoryLine key={`${line.kind}-${line.ref}`} line={line} isAdmin={isAdmin} onOpenPayment={onOpenPayment} />
                     ))}
+                    {!mine.periods[`${view}:${period.key}`] && (
+                      <div style={{ padding: "10px 12px", fontSize: "12px", color: failed && busy === null ? "var(--status-negative)" : "var(--text-muted)" }}>
+                        {busy === `${view}:${period.key}` || !failed ? `Loading ${period.count} ${period.count === 1 ? "transaction" : "transactions"}…` : failed}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -178,13 +236,28 @@ export function AccountHistory({
         {lines.map((line) => (
           <HistoryLine key={`${line.kind}-${line.ref}`} line={line} isAdmin={isAdmin} onOpenPayment={onOpenPayment} />
         ))}
+        {left > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2" style={{ padding: "9px 12px", borderBottom: "1px solid var(--gray-50)" }}>
+            <span style={{ fontSize: "11.5px", color: failed ? "var(--status-negative)" : "var(--text-muted)" }}>
+              {failed ?? `Showing the newest ${lines.length.toLocaleString("en-US")} of ${history.total.toLocaleString("en-US")} lines`}
+            </span>
+            <span className="flex gap-2">
+              <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void loadEarlier(false)}>
+                {busy === "earlier" ? "Loading…" : `Show ${Math.min(HISTORY_PAGE, left)} earlier`}
+              </Button>
+              <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void loadEarlier(true)}>
+                Show all
+              </Button>
+            </span>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-3" style={{ padding: "9px 12px", background: "var(--gray-25)" }}>
-          <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>Balance today, the sum of every line above</span>
+          <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>{left > 0 ? "Balance today, the sum of every line" : "Balance today, the sum of every line above"}</span>
           <span style={{ fontSize: "13px", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatMoney(balanceCents)}</span>
         </div>
       </div>
       )}
-      {view === "all" && movements.length === 0 && (
+      {view === "all" && history.movements === 0 && (
         <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>Nothing has moved through this account since it was opened.</span>
       )}
     </section>

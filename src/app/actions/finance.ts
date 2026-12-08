@@ -10,6 +10,7 @@ import { addIntake, discardIntake, postIntake, readIntake, scanForEntry } from "
 import { recordMoney, setPaymentPapers, type MoneyEntryResult } from "@/lib/dal/finance-money";
 import {
   createAccount,
+  loadAccountHistory,
   nextPcvNumber,
   recordCount,
   recordTransfer,
@@ -18,15 +19,16 @@ import {
   updateAccount,
   voidPayment,
 } from "@/lib/dal/finance-accounts";
-import { createBill, recordBillPayment, updateBill, voidBill, voidBillPayment } from "@/lib/dal/finance-bills";
+import { createBill, listBills, recordBillPayment, updateBill, voidBill, voidBillPayment } from "@/lib/dal/finance-bills";
 import { issueRevision } from "@/lib/dal/finance-close";
-import { loadReport } from "@/lib/dal/finance-reports";
+import { loadFigureRows, loadReport } from "@/lib/dal/finance-reports";
 import { generateFinanceSummary } from "@/lib/ai/finance-summary";
 import type { FinanceSummary } from "@/lib/finance-summary";
 import { verifySession } from "@/lib/dal/session";
-import { isMonthKey, isYearKey } from "@/lib/finance-periods";
+import { isDateKey, isMonthKey, isYearKey } from "@/lib/finance-periods";
 import {
   createInvoice,
+  listInvoices,
   recordCollection,
   saveFollowUp,
   updateInvoice,
@@ -34,6 +36,9 @@ import {
   voidInvoice,
 } from "@/lib/dal/finance-invoices";
 import { InputError } from "@/lib/dal/refs";
+import { manilaDateKey } from "@/lib/booking-slots";
+import { HISTORY_PAGE, periodKey, type HistoryPeriod } from "@/lib/account-periods";
+import { billMatches, customerOf, invoiceMatches, matchingClients, supplierOf } from "@/lib/finance-client-rows";
 import { setClientDocType } from "@/lib/dal/finance-clients";
 import { isDocType } from "@/lib/finance-clients";
 import { EXPENSE_CATEGORIES, FEE_KINDS, MONEY_NATURES } from "@/lib/finance";
@@ -41,6 +46,7 @@ import { PAYMENT_TYPE_MAX_LENGTH } from "@/lib/payment-types";
 import { PCV_MAX_LENGTH } from "@/lib/pcv";
 import { readFee } from "@/lib/read-fee";
 import type {
+  AccountHistoryLine,
   AiFailure,
   ArFollowUp,
   BillInput,
@@ -50,6 +56,7 @@ import type {
   ExpenseCategory,
   FeeKind,
   FeeRuleInput,
+  FigureSource,
   FinanceReportKind,
   IntakeExtraction,
   IntakePostInput,
@@ -59,6 +66,7 @@ import type {
   MoneyEntryInput,
   MoneyNature,
   PaymentPapers,
+  SourceRow,
   TransferInput,
 } from "@/types";
 
@@ -716,5 +724,80 @@ export async function setClientDocTypeAction(side: string, key: string, docType:
     await setClientDocType(side, text(key, 200), docType, actor);
     refresh();
     return { ok: true };
+  });
+}
+
+/**
+ * The rows of a figure that was sent without them, when its drill-down is
+ * opened. The same owner's-report access as the figure itself: the loaders
+ * check it.
+ */
+export async function figureRowsAction(source: FigureSource, path: string): Promise<Result<{ rows: SourceRow[] }>> {
+  await requireModule("finance");
+  return guard(async () => {
+    const valid =
+      typeof path === "string" &&
+      /^[A-Za-z0-9.-]{1,80}$/.test(path) &&
+      typeof source === "object" &&
+      source !== null &&
+      ((source.from === "standing" && typeof source.asOf === "string" && isDateKey(source.asOf)) ||
+        (source.from === "income" && typeof source.month === "string" && isMonthKey(source.month)) ||
+        (source.from === "report" &&
+          Number.isInteger(source.revision) &&
+          typeof source.period === "string" &&
+          (((source.kind === "income" || source.kind === "standing") && isMonthKey(source.period)) ||
+            ((source.kind === "annual-income" || source.kind === "year-end-standing") && isYearKey(source.period)))));
+    if (!valid) throw new InputError("Those records cannot be found.");
+    const rows = await loadFigureRows(source, path);
+    if (!rows) throw new InputError("Those records cannot be found.");
+    return { ok: true, rows };
+  });
+}
+
+/**
+ * The Payables or Receivables tab's search through every bill or invoice
+ * (numbers, cheques, ORs, remarks, amounts), which the tab is not sent:
+ * the client keys with a match, to filter its lines by.
+ */
+export async function searchClientsAction(side: string, query: string): Promise<Result<{ keys: string[] }>> {
+  await requireModule("finance");
+  return guard(async () => {
+    await financeActor();
+    const typed = text(query, 120);
+    if (!typed) return { ok: true, keys: [] };
+    const today = manilaDateKey(new Date());
+    if (side === "payables") {
+      return { ok: true, keys: matchingClients(await listBills(today), supplierOf, billMatches, typed) };
+    }
+    if (side === "receivables") {
+      return { ok: true, keys: matchingClients(await listInvoices(today), customerOf, invoiceMatches, typed) };
+    }
+    throw new InputError("Search Payables or Receivables.");
+  });
+}
+
+/**
+ * More of one account's history for its drawer, which is sent only the
+ * newest lines: the next lines after `offset`, or every line of one day, week
+ * or month when that period is opened.
+ */
+export async function accountHistoryAction(
+  accountRef: string,
+  ask: { offset: number; limit: number } | { period: HistoryPeriod; key: string },
+): Promise<Result<{ lines: AccountHistoryLine[] }>> {
+  await requireModule("finance");
+  return guard(async () => {
+    await financeActor();
+    const ref = text(accountRef, 20);
+    if (!ref) throw new InputError("That account is not on file.");
+    const lines = await loadAccountHistory(ref, manilaDateKey(new Date()));
+    if ("offset" in ask) {
+      const offset = Number.isInteger(ask.offset) && ask.offset >= 0 ? ask.offset : 0;
+      const limit = Number.isInteger(ask.limit) && ask.limit > 0 ? Math.min(ask.limit, 5000) : HISTORY_PAGE;
+      return { ok: true, lines: lines.slice(offset, offset + limit) };
+    }
+    if (ask.period !== "day" && ask.period !== "week" && ask.period !== "month") throw new InputError("Choose a day, week or month.");
+    const key = text(ask.key, 10);
+    return { ok: true, lines: lines.filter((line) => line.kind !== "opening" && periodKey(line.dateKey, ask.period) === key) };
   });
 }
