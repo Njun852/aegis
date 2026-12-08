@@ -107,6 +107,7 @@ function toReceipt(doc: ReceiptDocument, names: Map<string, string>): Receipt {
     status: doc.status,
     stocked: doc.stocked,
     notes: doc.notes,
+    noBill: doc.noBill ? { reason: doc.noBill.reason, by: doc.noBill.by, at: doc.noBill.at.toISOString() } : null,
     totalCents: doc.lines.reduce((sum, line) => sum + lineTotal(line), 0),
     varianceCents: receiptVariance(doc.lines),
   };

@@ -182,6 +182,19 @@ export interface ReceiptLineSheet {
   note?: string;
 }
 
+/**
+ * Why a posted receipt needs no bill: it was paid when bought, it is billed on
+ * another record, or it was settled before Payables was kept here. Set from
+ * Finance; Payables then stops asking for a bill for it.
+ */
+export interface ReceiptNoBill {
+  reason: string;
+  by: string;
+  at: Date;
+  /** Set when marked in bulk, so that batch can be undone. */
+  batch?: string;
+}
+
 export interface ReceiptDocument {
   businessId: string;
   ref: string;
@@ -204,6 +217,7 @@ export interface ReceiptDocument {
   postedAt?: Date;
   /** Held while one request posts the receipt, so a second cannot post it at the same time. */
   lockedUntil?: Date;
+  noBill?: ReceiptNoBill;
 }
 
 export interface Receipt {
@@ -220,6 +234,8 @@ export interface Receipt {
   status: ReceiptStatus;
   stocked: boolean;
   notes: string;
+  /** Why it needs no bill, when someone has said so. */
+  noBill: { reason: string; by: string; at: string } | null;
   totalCents: number;
   /** Actual minus expected, over lines that had an expected cost. */
   varianceCents: number;

@@ -1678,6 +1678,40 @@ rest loads when asked for. Measured on a copy of production:
   a skeleton when moving between modules; changes within a page keep it on
   screen (the Finance tabs dim while the next one loads).
 
+## Receipts that need no bill (8 Dec 2026)
+
+A posted supplier receipt with no bill is listed in Payables as goods not yet
+billed. Some never get one: paid in cash, billed on another record, or settled
+before Payables was kept in AEGIS. Whoever keeps the books (`financeBooks`) can
+now mark such a receipt **No bill needed** with a reason, from Payables →
+"From a receipt" or the supplier's page. The reason, who and when show on the
+receipt (`/suppliers/receipts/[ref]`), with **Needs a bill after all** to undo.
+
+- **Data:** `receipts.noBill = { reason, by, at, batch? }`; set and cleared by
+  `setReceiptNoBill` (`src/lib/dal/finance-bills.ts`), logged as
+  `receipt.noBill` / `receipt.needsBill` in `financeEvents`. A receipt with a
+  live bill cannot be marked.
+- **Count:** `listUnbilledReceipts` now returns every unbilled receipt (it was
+  the newest 200), so the warning count is the true one.
+- **Imported receipts:** on production the receipts from the spreadsheet import
+  were marked in bulk with `noBill.by = "Spreadsheet import"` and
+  `noBill.batch = "nobill-2026-12-08"`, by these rules, in this order:
+  1. the supplier has no bill at all (never on the PAYABLES ACCOUNT 2026
+     sheet): taken as paid when bought;
+  2. an unlinked bill of the same supplier for the same amount (±₱1) within 45
+     days, each bill used once: "Billed on BL-…";
+  3. dated before the month the sheet started tracking the supplier (the first
+     bill month from which the supplier's next three receipt months all have
+     bills): taken as settled then.
+
+  What is left is the real gap: recent receipts from suppliers the sheet does
+  track (SANDEN, ATHREN, SUPER AA, …). To take the whole batch off again:
+
+  ```js
+  // mongosh, database aegis
+  db.receipts.updateMany({ businessId: "BIZ-1001", "noBill.batch": "nobill-2026-12-08" }, { $unset: { noBill: "" } })
+  ```
+
 ## Known issue
 
 The booking drawer's timeline (`bookingTimeline`, `src/lib/bookings.ts`) shows

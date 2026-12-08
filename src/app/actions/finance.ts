@@ -19,7 +19,7 @@ import {
   updateAccount,
   voidPayment,
 } from "@/lib/dal/finance-accounts";
-import { createBill, listBills, recordBillPayment, updateBill, voidBill, voidBillPayment } from "@/lib/dal/finance-bills";
+import { createBill, listBills, recordBillPayment, setReceiptNoBill, updateBill, voidBill, voidBillPayment } from "@/lib/dal/finance-bills";
 import { issueRevision } from "@/lib/dal/finance-close";
 import { loadFigureRows, loadReport } from "@/lib/dal/finance-reports";
 import { generateFinanceSummary } from "@/lib/ai/finance-summary";
@@ -799,5 +799,21 @@ export async function accountHistoryAction(
     if (ask.period !== "day" && ask.period !== "week" && ask.period !== "month") throw new InputError("Choose a day, week or month.");
     const key = text(ask.key, 10);
     return { ok: true, lines: lines.filter((line) => line.kind !== "opening" && periodKey(line.dateKey, ask.period) === key) };
+  });
+}
+
+/**
+ * Marks a posted supplier receipt as needing no bill, with why, or (reason
+ * null) as needing one after all. For whoever keeps the books: it decides
+ * whether Payables is missing a debt.
+ */
+export async function setReceiptNoBillAction(ref: string, reason: string | null): Promise<Result> {
+  await requireModule("finance");
+  return guard(async () => {
+    const actor = await adminActor();
+    await setReceiptNoBill(text(ref, 20), reason === null ? null : text(reason, 400), actor);
+    refresh();
+    revalidatePath("/suppliers", "layout");
+    return { ok: true };
   });
 }

@@ -67,6 +67,19 @@ export function expenseCategoryLabel(category: ExpenseCategory): string {
   return EXPENSE_CATEGORIES.find((entry) => entry.key === category)?.label ?? category;
 }
 
+// ---- Receipts that need no bill ----------------------------------------------
+
+/** The usual reasons a posted supplier receipt needs no bill, offered as choices. */
+export const NO_BILL_REASONS = [
+  "Paid in cash when bought",
+  "Billed on another record",
+  "Settled before Payables was kept in AEGIS",
+  "No charge (warranty, replacement or free)",
+] as const;
+
+export const NO_BILL_REASON_MIN = 5;
+export const NO_BILL_REASON_MAX = 300;
+
 // ---- Figures ------------------------------------------------------------------
 
 export function figureOf(rows: SourceRow[]): Figure {

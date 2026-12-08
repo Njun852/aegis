@@ -249,6 +249,7 @@ export default async function FinancePage(props: PageProps<"/finance">) {
         feeRules={feeRules}
         today={today}
         userName={actor.name}
+        canWaive={isAdmin}
       />
     );
   }

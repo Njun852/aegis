@@ -3,6 +3,8 @@ import "server-only";
 import { manilaDateKey } from "@/lib/booking-slots";
 import {
   MIN_CORRECTION_REASON,
+  NO_BILL_REASON_MAX,
+  NO_BILL_REASON_MIN,
   apStatusGroup,
   billInputProblem,
   billPayState,
@@ -150,12 +152,26 @@ export async function listPayees(): Promise<PayeeOption[]> {
 
 /**
  * Posted supplier receipts with no live bill, newest first, so goods received
- * on credit are not left out of Accounts Payable.
+ * on credit are not left out of Accounts Payable. Every receipt is checked, so
+ * the count is the true one; a receipt someone marked as needing no bill
+ * (`setReceiptNoBill`) is left out.
  */
 export async function listUnbilledReceipts(): Promise<UnbilledReceipt[]> {
   const [receiptCollection, billCollection, supplierCollection] = await Promise.all([receipts(), bills(), suppliers()]);
   const [docs, billed, supplierDocs] = await Promise.all([
-    receiptCollection.find({ status: "Posted" }).sort({ receivedDate: -1 }).limit(200).toArray(),
+    receiptCollection
+      .find({ status: "Posted", noBill: { $exists: false } })
+      .project<Pick<ReceiptDocument, "ref" | "supplierRef" | "receiptNo" | "poNumber" | "receivedDate" | "lines">>({
+        _id: 0,
+        ref: 1,
+        supplierRef: 1,
+        receiptNo: 1,
+        poNumber: 1,
+        receivedDate: 1,
+        lines: 1,
+      })
+      .sort({ receivedDate: -1 })
+      .toArray(),
     billCollection.find({ receiptRef: { $type: "string" } }).project({ receiptRef: 1, _id: 0 }).toArray(),
     supplierCollection.find().toArray(),
   ]);
@@ -180,6 +196,32 @@ export async function listUnbilledReceipts(): Promise<UnbilledReceipt[]> {
       };
     })
     .filter((receipt) => receipt.totalCents > 0);
+}
+
+/**
+ * Says a posted receipt needs no bill, and why, or (with a null reason) that
+ * it needs one after all. A receipt that already has a bill is refused: its
+ * bill says what was owed. Logged under the receipt's ref.
+ */
+export async function setReceiptNoBill(ref: string, reason: string | null, actor: FinanceActor): Promise<void> {
+  const receiptCollection = await receipts();
+  const receipt = await receiptCollection.findOne({ ref });
+  if (!receipt || receipt.status !== "Posted") throw new InputError("That supplier receipt is not posted, or no longer on record.");
+  if (reason === null) {
+    if (!receipt.noBill) return;
+    await receiptCollection.updateOne({ ref }, { $unset: { noBill: "" } });
+    await logFinanceEvent(actor, "receipt.needsBill", ref, `Needs a bill after all (was: ${receipt.noBill.reason}).`);
+    return;
+  }
+  const why = reason.trim();
+  if (why.length < NO_BILL_REASON_MIN || why.length > NO_BILL_REASON_MAX) {
+    throw new InputError(`Say why it needs no bill (${NO_BILL_REASON_MIN} to ${NO_BILL_REASON_MAX} characters).`);
+  }
+  const billCollection = await bills();
+  const bill = await billCollection.findOne({ receiptRef: ref, status: { $ne: "void" } });
+  if (bill) throw new InputError(`${ref} already has a bill, ${bill.ref}.`);
+  await receiptCollection.updateOne({ ref }, { $set: { noBill: { reason: why, by: actor.name, at: new Date() } } });
+  await logFinanceEvent(actor, "receipt.noBill", ref, `No bill needed: ${why}`);
 }
 
 export async function createBill(input: BillInput, actor: FinanceActor): Promise<string> {

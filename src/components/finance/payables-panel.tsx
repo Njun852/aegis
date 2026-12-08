@@ -8,6 +8,7 @@ import { dueLabel } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
 import { BillModal } from "./lazy";
+import { NoBillForm } from "./no-bill";
 import { clientPath, recordMatches, type ClientDocType } from "@/lib/finance-clients";
 import type { PayablesTotals, SupplierRow } from "@/lib/finance-client-rows";
 import { DocTag, LIST_MONEY, LIST_SUB, LIST_TD, LIST_TH, LIST_TOTAL, ListTable, ViewChips } from "./client-sheet";
@@ -29,6 +30,8 @@ export interface PayablesPanelProps {
   feeRules: FeeRule[];
   today: string;
   userName: string;
+  /** May say a receipt needs no bill (keeps the books). */
+  canWaive: boolean;
 }
 
 /**
@@ -37,7 +40,7 @@ export interface PayablesPanelProps {
  * bill and every payment on it. The bills themselves are not sent here: a
  * search through them runs on the server.
  */
-export function PayablesPanel({ rows: all, totals, accounts, payees, receipts, docTypes, feeRules, today, userName }: PayablesPanelProps) {
+export function PayablesPanel({ rows: all, totals, accounts, payees, receipts, docTypes, feeRules, today, userName, canWaive }: PayablesPanelProps) {
   const router = useRouter();
   const [view, setView] = useState<View>("owing");
   const [query, setQuery] = useState("");
@@ -223,7 +226,7 @@ export function PayablesPanel({ rows: all, totals, accounts, payees, receipts, d
           }}
         />
       )}
-      {choosingReceipt && <ReceiptChooser receipts={receipts} onPick={(receipt) => {
+      {choosingReceipt && <ReceiptChooser receipts={receipts} canWaive={canWaive} onPick={(receipt) => {
         setChoosingReceipt(false);
         setFromReceipt(receipt);
       }} onClose={() => setChoosingReceipt(false)} />}
@@ -231,36 +234,67 @@ export function PayablesPanel({ rows: all, totals, accounts, payees, receipts, d
   );
 }
 
-/** The posted supplier receipts with no bill, to make one from. */
+/**
+ * The posted supplier receipts with no bill, to make one from. Someone who
+ * keeps the books can also say a receipt needs no bill (paid in cash, billed
+ * elsewhere), which takes it off this list.
+ */
 export function ReceiptChooser({
   receipts,
+  canWaive,
   onPick,
   onClose,
 }: {
   receipts: UnbilledReceipt[];
+  canWaive: boolean;
   onPick: (receipt: UnbilledReceipt) => void;
   onClose: () => void;
 }) {
+  const [query, setQuery] = useState("");
+  const [waiving, setWaiving] = useState<string | null>(null);
+  const shown = receipts.filter((receipt) =>
+    recordMatches([receipt.supplierName, receipt.ref, receipt.receiptNo, receipt.poNumber], query),
+  );
+
   return (
-    <Modal title="Supplier receipts with no bill" icon="truck" width={620} onClose={onClose}>
+    <Modal title="Supplier receipts with no bill" icon="truck" width={680} onClose={onClose}>
       <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
         Each posted receipt is goods received. Make a bill for each one so what is owed for it shows in Payables.
+        {canWaive ? " If a receipt was paid in cash or billed elsewhere, mark it as needing no bill." : ""}
       </span>
+      {receipts.length > 8 && (
+        <SearchInput placeholder="Search supplier, receipt, PO..." value={query} onChange={setQuery} width="100%" />
+      )}
       <div style={{ border: "1px solid var(--border-default)", borderRadius: 12, overflow: "hidden" }}>
-        {receipts.map((receipt) => (
-          <div key={receipt.ref} className="flex items-center gap-3" style={{ padding: "9px 12px", borderBottom: "1px solid var(--gray-50)" }}>
-            <span className="flex min-w-0 flex-1 flex-col leading-tight">
-              <span style={{ fontSize: "12.5px", fontWeight: 600 }}>{receipt.supplierName}</span>
-              <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-                {receipt.ref}
-                {receipt.receiptNo ? ` · No. ${receipt.receiptNo}` : ""} · {formatQuoteDay(receipt.receivedDate)}
-                {receipt.terms ? ` · terms: ${receipt.terms}` : ""}
+        {shown.length === 0 && (
+          <div style={{ padding: "18px 12px", textAlign: "center", fontSize: "12px", color: "var(--text-muted)" }}>
+            {receipts.length === 0 ? "Every posted receipt has a bill." : `No receipt matches “${query.trim()}”.`}
+          </div>
+        )}
+        {shown.map((receipt) => (
+          <div key={receipt.ref}>
+            <div className="flex items-center gap-3" style={{ padding: "9px 12px", borderBottom: "1px solid var(--gray-50)" }}>
+              <span className="flex min-w-0 flex-1 flex-col leading-tight">
+                <span style={{ fontSize: "12.5px", fontWeight: 600 }}>{receipt.supplierName}</span>
+                <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                  {receipt.ref}
+                  {receipt.receiptNo ? ` · No. ${receipt.receiptNo}` : ""} · {formatQuoteDay(receipt.receivedDate)}
+                  {receipt.terms ? ` · terms: ${receipt.terms}` : ""}
+                </span>
               </span>
-            </span>
-            <span style={{ fontSize: "12.5px", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{formatMoney(receipt.totalCents)}</span>
-            <Button size="sm" variant="secondary" onClick={() => onPick(receipt)}>
-              Make bill
-            </Button>
+              <span style={{ fontSize: "12.5px", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{formatMoney(receipt.totalCents)}</span>
+              {canWaive && (
+                <Button size="sm" variant="ghost" onClick={() => setWaiving(waiving === receipt.ref ? null : receipt.ref)}>
+                  No bill needed
+                </Button>
+              )}
+              <Button size="sm" variant="secondary" onClick={() => onPick(receipt)}>
+                Make bill
+              </Button>
+            </div>
+            {waiving === receipt.ref && (
+              <NoBillForm receiptRef={receipt.ref} onDone={() => setWaiving(null)} onCancel={() => setWaiving(null)} />
+            )}
           </div>
         ))}
       </div>

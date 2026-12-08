@@ -10,11 +10,12 @@ import { Badge, Button, Icon } from "@/components/ui";
 import { USE_LABEL, purposeOf } from "@/lib/costing";
 import { discountLabel, lineTotal, variancePercent } from "@/lib/purchasing";
 import { formatAmount, formatPeso } from "@/lib/quotations";
+import { NoBillNote } from "@/components/finance/no-bill";
 import type { Receipt } from "@/types";
 
 const GRID = "grid items-center gap-3 grid-cols-[minmax(170px,1.5fr)_70px_110px_110px_90px_100px]";
 
-export function ReceiptView({ receipt }: { receipt: Receipt }) {
+export function ReceiptView({ receipt, canWaive }: { receipt: Receipt; canWaive: boolean }) {
   const router = useRouter();
   const toast = useToast();
   const [pending, startTransition] = useTransition();
@@ -49,6 +50,8 @@ export function ReceiptView({ receipt }: { receipt: Receipt }) {
           </span>
         )}
       </div>
+
+      {receipt.noBill && <NoBillNote receiptRef={receipt.ref} noBill={receipt.noBill} canChange={canWaive} />}
 
       {receipt.status === "Posting" && (
         <Notice tone="warning">

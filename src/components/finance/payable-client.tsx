@@ -332,6 +332,7 @@ export function PayableClient({
       {choosingReceipt && (
         <ReceiptChooser
           receipts={receipts}
+          canWaive={isAdmin}
           onPick={(receipt) => {
             setChoosingReceipt(false);
             setFromReceipt(receipt);
