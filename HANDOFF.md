@@ -1712,6 +1712,49 @@ receipt (`/suppliers/receipts/[ref]`), with **Needs a bill after all** to undo.
   db.receipts.updateMany({ businessId: "BIZ-1001", "noBill.batch": "nobill-2026-12-08" }, { $unset: { noBill: "" } })
   ```
 
+## Import corrections and the 2026-only cut-over (8 Dec 2026)
+
+**Corrections.** An audit of the spreadsheet import against the workbooks
+found conversion errors. They were corrected on production the same day.
+Every new or changed record carries `fixBatch: "fix-2026-12-08"`, and so do
+its history entries in `financeEvents`. The corrections:
+
+- Costing lines entered twice on the sheet were removed. One 200 L line was
+  priced per drum instead of per litre.
+- Lines typed with last year on the January and February sheets were re-dated.
+- Receipts that merged two purchases under a reused invoice number were split.
+- Bills were linked to their receipts where matching had failed on "DR#"/"SI#"
+  prefixes or on a wrong year. Bills a year off were re-dated.
+- In receivables, payments written on their own line under an invoice had been
+  skipped. They were added, along with two invoices the import had missed.
+
+The owner still has to decide on one invoice with a blank balance cell, a
+supplier loan from the summary sheet, invoice due terms, and lines where
+qty × price differs from the sheet's TOTAL.
+
+**2026 only.** The owner then chose to keep the spreadsheets from 1 Jan 2026
+on, because the 2026 sheets are far cleaner.
+
+- **Kept as opening balances:** what was still owed on 1 Jan 2026 from earlier
+  invoices and bills. Each keeps its own date, is marked `opening: true`,
+  holds the amount owed then, and keeps its 2026 payments.
+- **Removed:**
+  - Receipts dated before 2026.
+  - Invoices and bills settled before 2026, and payments made before 2026.
+  - Price-book history before 2026.
+  - Suppliers with nothing in 2026.
+  - The history entries of all of these.
+- **Bills that lost their receipt:** 2026 bills made from 2025 receipts say so
+  in their remarks, and their receipt link is gone.
+- **Reports:** the month and year reports frozen from the full import were
+  deleted. The close writes them again from January 2026.
+- **Code:** opening balances never count as sales or costs (`incomeOver` in
+  `src/lib/finance.ts`) and never start the first reported month
+  (`firstMonthOf` in `src/lib/dal/finance-books.ts`). This matches what the
+  `opening` field always said.
+- **Undo:** the server keeps a database backup from before each step, in the
+  usual backup folder.
+
 ## Known issue
 
 The booking drawer's timeline (`bookingTimeline`, `src/lib/bookings.ts`) shows

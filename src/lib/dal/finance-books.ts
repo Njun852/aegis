@@ -88,8 +88,9 @@ export function accountNamesOf(books: Books): Record<string, string> {
 export function firstMonthOf(books: Books): MonthKey | null {
   const days = [
     ...books.accounts.map((account) => account.openingDate),
-    ...books.invoices.filter((doc) => doc.status !== "void").map((doc) => doc.invoiceDate),
-    ...books.bills.filter((doc) => doc.status !== "void").map((doc) => doc.billDate),
+    // Opening balances are dated before the books begin; they start no month.
+    ...books.invoices.filter((doc) => doc.status !== "void" && !doc.opening).map((doc) => doc.invoiceDate),
+    ...books.bills.filter((doc) => doc.status !== "void" && !doc.opening).map((doc) => doc.billDate),
     ...books.payments.map((doc) => doc.paidOn),
   ].sort();
   return days[0] ? days[0].slice(0, 7) : null;

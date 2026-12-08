@@ -99,8 +99,9 @@ export function netMarginPercent(netIncomeCents: number, salesCents: number): nu
 
 // ---- Income -------------------------------------------------------------------
 
-export type IncomeInvoice = Pick<InvoiceDocument, "ref" | "number" | "customerName" | "invoiceDate" | "amountCents" | "status">;
-export type IncomeBill = Pick<BillDocument, "ref" | "payee" | "reference" | "billDate" | "amountCents" | "category" | "status">;
+/** An opening balance is money owed at go-live, never a sale or a cost of any period. */
+export type IncomeInvoice = Pick<InvoiceDocument, "ref" | "number" | "customerName" | "invoiceDate" | "amountCents" | "status"> & { opening?: boolean };
+export type IncomeBill = Pick<BillDocument, "ref" | "payee" | "reference" | "billDate" | "amountCents" | "category" | "status"> & { opening?: boolean };
 
 /**
  * The Monthly Income Report's numbers. Only invoices and bills dated in the
@@ -149,7 +150,7 @@ function incomeOver(period: string, invoices: IncomeInvoice[], bills: IncomeBill
   const dated = (day: DateKey) => (period.length === 7 ? inMonth(day, period) : day.startsWith(`${period}-`));
   const sales = figureOf(
     invoices
-      .filter((invoice) => invoice.status !== "void" && dated(invoice.invoiceDate))
+      .filter((invoice) => invoice.status !== "void" && !invoice.opening && dated(invoice.invoiceDate))
       .map((invoice) => ({
         kind: "invoice" as const,
         ref: invoice.ref,
@@ -159,7 +160,7 @@ function incomeOver(period: string, invoices: IncomeInvoice[], bills: IncomeBill
       })),
   );
 
-  const counted = bills.filter((bill) => bill.status !== "void" && dated(bill.billDate));
+  const counted = bills.filter((bill) => bill.status !== "void" && !bill.opening && dated(bill.billDate));
   const billRow = (bill: IncomeBill): SourceRow => ({
     kind: "bill",
     ref: bill.ref,
