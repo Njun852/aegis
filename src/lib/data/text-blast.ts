@@ -4,7 +4,7 @@
  * set.
  */
 export interface TextBlastIndex {
-  collection: "smsMessages";
+  collection: "smsMessages" | "smsSends";
   keys: Record<string, 1 | -1>;
   options?: { unique?: boolean };
 }
@@ -19,4 +19,8 @@ export const TEXT_BLAST_INDEXES: TextBlastIndex[] = [
     options: { unique: true },
   },
   { collection: "smsMessages", keys: { businessId: 1, status: 1, createdAt: -1 } },
+  // History: the texts of one send, and the sends newest first.
+  { collection: "smsMessages", keys: { businessId: 1, sendRef: 1 } },
+  { collection: "smsSends", keys: { businessId: 1, ref: 1 }, options: { unique: true } },
+  { collection: "smsSends", keys: { businessId: 1, createdAt: -1 } },
 ];

@@ -5,13 +5,17 @@ import { requireModule } from "@/lib/dal/businesses";
 import { setCustomerSmsOptOut } from "@/lib/dal/customers";
 import { InputError } from "@/lib/dal/refs";
 import {
+  listSendRecipients,
   queueManualReminder,
   runReminderSweep,
   saveTextBlastSettings,
   sendCustomMessage,
   setVehicleSchedule,
 } from "@/lib/dal/text-blast";
+import { verifySession } from "@/lib/dal/session";
+import { findUserById } from "@/lib/dal/users";
 import type { IntervalUnit } from "@/lib/fleet";
+import type { SmsSendRecipient, SmsSender } from "@/types";
 
 /**
  * Text Blast's actions. Each asserts the module entitlement first, and takes
@@ -30,6 +34,16 @@ async function attempt(work: () => Promise<string | void>): Promise<Result> {
     if (error instanceof InputError) return { ok: false, error: error.message };
     throw error;
   }
+}
+
+/**
+ * The person signed in, for History's "sent by". Read here rather than in the
+ * DAL, which the sweep and the check script also run with no session at all.
+ */
+async function textBlastSender(): Promise<SmsSender> {
+  const { userId } = await verifySession();
+  const user = await findUserById(userId);
+  return { userId, name: user?.name || user?.username || "Unknown user" };
 }
 
 export async function saveTextBlastSettingsAction(input: {
@@ -69,7 +83,8 @@ export async function setSmsOptOutAction(customerRef: string, optedOut: boolean)
 /** One reminder a person asked for, for a car the sweep leaves alone. */
 export async function sendReminderAction(vehicleRef: string): Promise<Result> {
   const business = await requireModule("sms");
-  return attempt(() => queueManualReminder(business.id, String(vehicleRef)));
+  const by = await textBlastSender();
+  return attempt(() => queueManualReminder(business.id, String(vehicleRef), new Date(), by));
 }
 
 /** How often one car is serviced, which moves its due date and its reminder. */
@@ -95,11 +110,26 @@ export async function sendCustomMessageAction(input: {
   numbers: string;
 }): Promise<Result> {
   const business = await requireModule("sms");
+  const by = await textBlastSender();
   return attempt(() =>
-    sendCustomMessage(business.id, {
-      body: String(input.body ?? ""),
-      customerRefs: Array.isArray(input.customerRefs) ? input.customerRefs.map(String) : [],
-      numbers: String(input.numbers ?? ""),
-    }),
+    sendCustomMessage(
+      business.id,
+      {
+        body: String(input.body ?? ""),
+        customerRefs: Array.isArray(input.customerRefs) ? input.customerRefs.map(String) : [],
+        numbers: String(input.numbers ?? ""),
+      },
+      new Date(),
+      by,
+    ),
   );
+}
+
+/**
+ * Who one past send went to and what became of each text, read when History
+ * opens that send rather than shipped with the page for every send.
+ */
+export async function listSendRecipientsAction(key: string): Promise<SmsSendRecipient[]> {
+  const business = await requireModule("sms");
+  return listSendRecipients(business.id, String(key));
 }

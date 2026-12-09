@@ -107,6 +107,46 @@ export function countSegments(body: string): { segments: number; characters: num
   };
 }
 
+/**
+ * Plain GSM text on one line. The characters that SMS cannot carry cheaply
+ * (the peso sign, curly quotes, the middle dot, the dash) are swapped for
+ * plain ones, since a single one would cut each part to 70; anything else
+ * outside the GSM alphabet, such as an emoji, is dropped.
+ */
+export function plainSms(body: string): string {
+  const text = body
+    .replace(/₱\s?/g, "PHP ")
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[·•]/g, "-")
+    .replace(/[–—]/g, "-")
+    .replace(/…/g, "...");
+  // Dropped before spaces are tidied, so a removed emoji leaves no gap behind.
+  return [...text]
+    .filter((char) => !countSegments(char).unicode)
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** The most SMS parts an AI suggestion may take; longer ones are refused. */
+export const MAX_SUGGESTION_SEGMENTS = 2;
+
+/**
+ * An AI suggestion made fit to send: markdown a model may add anyway (bold,
+ * headings, bullets, code marks, a wrapping pair of quotes) is taken out, then
+ * it is made plain SMS text.
+ */
+export function cleanSmsSuggestion(text: string): string {
+  const stripped = text
+    .replace(/\*\*|__|`/g, "")
+    .replace(/^\s*(#{1,6}\s+|[-*]\s+|\d+[.)]\s+)/gm, "")
+    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, "$1 $2")
+    .trim()
+    .replace(/^"([\s\S]*)"$/, "$1");
+  return plainSms(stripped);
+}
+
 /** "0917 123 4567" → "+639171234567", the form a provider is given. */
 export function toE164(mobile: string): string | null {
   if (!isPhilippineMobile(mobile)) return null;

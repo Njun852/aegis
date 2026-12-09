@@ -1,8 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import type { CSSProperties } from "react";
-import { Badge, Button, SearchInput } from "@/components/ui";
+import { draftSmsAction } from "@/app/actions/ai";
+import { useToast } from "@/components/layout/toast-provider";
+import { Badge, Button, Icon, SearchInput } from "@/components/ui";
+import { useTypewriter } from "@/hooks/use-typewriter";
 import {
   CUSTOM_PLACEHOLDERS,
   MAX_CUSTOM_RECIPIENTS,
@@ -33,6 +36,15 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [numbers, setNumbers] = useState("");
   const [body, setBody] = useState("");
+  const toast = useToast();
+  const messageRef = useRef<HTMLTextAreaElement>(null);
+  /** What the person asked the suggestion to do, and the suggestion on offer. */
+  const [steer, setSteer] = useState("");
+  const [suggestion, setSuggestion] = useState<string | null>(null);
+  const [suggesting, startSuggesting] = useTransition();
+  const { shown: suggestionShown, done: suggestionDone } = useTypewriter(suggestion, { durationMs: 900 });
+  /** True while a suggestion that has arrived is still filling its box. */
+  const suggestionWriting = suggestion !== null && !suggestionDone;
 
   const shown = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -54,16 +66,64 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
   const count = destinations.size;
 
   const firstPicked = recipients.find((customer) => picked.has(customer.ref) && textable(customer));
-  const preview = renderTemplate(body, {
-    name: firstPicked?.name || (typed.valid.length > 0 ? "" : "Juan"),
-    business: businessName,
-    vehicle: "",
-    plate: "",
-    due: "",
-    link: "",
-  });
+  /** A text as the first person picked would get it. */
+  const fill = (text: string) =>
+    renderTemplate(text, {
+      name: firstPicked?.name || (typed.valid.length > 0 ? "" : "Juan"),
+      business: businessName,
+      vehicle: "",
+      plate: "",
+      due: "",
+      link: "",
+    });
+  const preview = fill(body);
   const size = countSegments(preview);
   const unknown = unknownPlaceholders(body, CUSTOM_PLACEHOLDERS);
+  /** "[date]" and the like, left by a suggestion for the person to fill in. */
+  const blanks = [...new Set(body.match(BLANK) ?? [])];
+  const suggestionSize = suggestion ? countSegments(fill(suggestion)) : null;
+
+  /**
+   * Asks for a suggestion, on request only, like Mail's suggested reply: from
+   * what is in the Message box, steered by whatever the person typed beside
+   * the button. It lands beside the message, never in it, until they use it.
+   */
+  const suggest = () => {
+    const wanted = steer.trim();
+    startSuggesting(async () => {
+      try {
+        const result = await draftSmsAction(body, wanted);
+        if (result.body) {
+          setSuggestion(result.body);
+          return;
+        }
+        toast({
+          tone: "error",
+          title: "No suggestion written",
+          description: result.note ?? "The suggestion could not be produced.",
+          key: "sms-suggestion",
+        });
+      } catch {
+        toast({ tone: "error", title: "No suggestion written", description: "Please try again.", key: "sms-suggestion" });
+      }
+    });
+  };
+
+  /** Puts the suggestion in the Message box; with `edit`, leaves the cursor there to change it. */
+  const acceptSuggestion = (edit: boolean) => {
+    if (!suggestion) return;
+    setBody(suggestion);
+    setSuggestion(null);
+    setSteer("");
+    if (edit) {
+      requestAnimationFrame(() => {
+        const box = messageRef.current;
+        if (!box) return;
+        box.focus();
+        box.setSelectionRange(box.value.length, box.value.length);
+      });
+    }
+  };
 
   const shownTextable = shown.filter(textable);
   const allShownPicked = shownTextable.length > 0 && shownTextable.every((customer) => picked.has(customer.ref));
@@ -75,6 +135,8 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
       else next.add(ref);
       return next;
     });
+
+  const selectAllLabel = `${allShownPicked ? "Clear All" : "Select All"} ${search.trim() ? "shown " : ""}customers who can be texted`;
 
   const toggleShown = () =>
     setPicked((current) => {
@@ -92,6 +154,7 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
     count > MAX_CUSTOM_RECIPIENTS ||
     !body.trim() ||
     unknown.length > 0 ||
+    blanks.length > 0 ||
     typed.invalid.length > 0;
 
   const send = () => {
@@ -121,16 +184,18 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
 
         <div style={{ border: "1px solid var(--border-default)", borderRadius: "var(--radius-md)", overflow: "hidden" }}>
           <label
+            title={selectAllLabel}
             style={{ ...ROW, background: "var(--surface-inset)", cursor: shownTextable.length ? "pointer" : "default" }}
           >
             <input
               type="checkbox"
+              aria-label={selectAllLabel}
               checked={allShownPicked}
               disabled={shownTextable.length === 0}
               onChange={toggleShown}
             />
             <span style={{ fontSize: "12px", fontWeight: 600 }}>
-              {allShownPicked ? "Clear" : "Pick"} all {search.trim() ? "shown" : ""} ({shownTextable.length})
+              {allShownPicked ? "Clear All" : "Select All"} {search.trim() ? "shown" : ""} ({shownTextable.length})
             </span>
           </label>
           <div style={{ maxHeight: 320, overflowY: "auto" }}>
@@ -189,6 +254,7 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
         <label style={FIELD}>
           <span style={FIELD_LABEL}>Message</span>
           <textarea
+            ref={messageRef}
             rows={6}
             value={body}
             maxLength={MAX_TEMPLATE_LENGTH}
@@ -219,6 +285,90 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
             {unknown.map((name) => `{${name}}`).join(", ")}.
           </span>
         )}
+        {blanks.length > 0 && (
+          <span role="alert" style={{ fontSize: "11.5px", color: "var(--status-warning)", textWrap: "pretty" }}>
+            Fill in {blanks.join(", ")} before sending: the message would go out with the brackets in it.
+          </span>
+        )}
+
+        {/* Suggest with AI, the way Mail suggests a reply: on request, beside the message, never sent by itself. */}
+        <div style={SUGGEST_PANEL}>
+          <div className="flex items-center gap-2">
+            <span style={{ color: "var(--accent-primary)", display: "inline-flex" }}>
+              <Icon name="sparkles" size={14} />
+            </span>
+            <span style={{ fontSize: "11.5px", fontWeight: 700, color: "var(--text-accent)" }}>AI suggestion</span>
+            {(suggesting || suggestionWriting) && (
+              <span role="status" style={{ fontSize: "11px", color: "var(--text-muted)", display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <span style={PULSE_DOT} />
+                {suggesting ? "AEGIS is writing…" : "writing…"}
+              </span>
+            )}
+          </div>
+
+          {suggestion !== null ? (
+            <>
+              <p
+                aria-live="polite"
+                style={{ margin: 0, fontSize: "12.5px", lineHeight: "19px", color: "var(--text-primary)", overflowWrap: "anywhere" }}
+              >
+                {suggestionWriting ? suggestionShown : suggestion}
+              </p>
+              {suggestionSize && (
+                <span style={{ fontSize: "11px", color: suggestionSize.segments > 1 ? "var(--status-warning)" : "var(--text-muted)" }}>
+                  {suggestionSize.characters} characters · {suggestionSize.segments} {suggestionSize.segments === 1 ? "text" : "texts"} per person
+                  {BLANK_ONE.test(suggestion) ? " · fill in the parts in square brackets" : ""}
+                </span>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="primary" icon="check" disabled={suggestionWriting} onClick={() => acceptSuggestion(false)}>
+                  Use this
+                </Button>
+                <Button size="sm" variant="secondary" disabled={suggestionWriting} onClick={() => acceptSuggestion(true)}>
+                  Edit
+                </Button>
+                <Button size="sm" variant="outline" icon="x" onClick={() => setSuggestion(null)}>
+                  Dismiss
+                </Button>
+                <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                  {body.trim() ? "Using it replaces the message above." : "Read it before sending."}
+                </span>
+              </div>
+            </>
+          ) : (
+            <span style={{ fontSize: "11px", lineHeight: "16px", color: "var(--text-muted)", textWrap: "pretty" }}>
+              {body.trim()
+                ? "AEGIS can tighten what you wrote into one short text, plain characters only."
+                : "Write a few words above, or say below what the text should do, and AEGIS will suggest one."}
+            </span>
+          )}
+
+          <div className="flex items-center gap-2">
+            <input
+              value={steer}
+              aria-label="What the suggested text should do"
+              placeholder="or say what the text should do…"
+              maxLength={300}
+              onChange={(event) => setSteer(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (steer.trim() || body.trim()) && !suggesting) {
+                  event.preventDefault();
+                  suggest();
+                }
+              }}
+              style={{ ...INPUT, flex: 1, minWidth: 0 }}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              icon="sparkles"
+              disabled={suggesting || (!steer.trim() && !body.trim())}
+              onClick={suggest}
+            >
+              {suggesting ? "Writing…" : suggestion ? "Suggest again" : "Suggest"}
+            </Button>
+          </div>
+        </div>
 
         <div style={{ padding: "10px 12px", borderRadius: "var(--radius-md)", background: "var(--surface-inset)", display: "flex", flexDirection: "column", gap: 6 }}>
           <span style={FIELD_LABEL}>Preview{firstPicked ? ` · ${firstPicked.name}` : ""}</span>
@@ -248,6 +398,26 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
   );
 }
 
+/** A blank left to fill in, "[date]". Not global, so `test` keeps no state between calls. */
+const BLANK_ONE = /\[[^\]\n]{1,40}\]/;
+const BLANK = new RegExp(BLANK_ONE.source, "g");
+
+const SUGGEST_PANEL: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 8,
+  padding: "10px 12px",
+  borderRadius: "var(--radius-md)",
+  border: "1px solid var(--blue-200)",
+  background: "var(--accent-soft)",
+};
+const PULSE_DOT: CSSProperties = {
+  width: 5,
+  height: 5,
+  borderRadius: "var(--radius-pill)",
+  background: "var(--accent-primary)",
+  animation: "aegis-pulse-dot 1.4s ease-in-out infinite",
+};
 const ROW: CSSProperties = {
   display: "flex",
   alignItems: "center",

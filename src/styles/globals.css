@@ -233,6 +233,21 @@ body {
 }
 
 /*
+ * The column every page sits in, inside the shell's scrolling main region:
+ * capped and centred so a form or a table does not stretch across a wide
+ * screen. A page built to fill the panel (the owner board) opts out by marking
+ * its root `data-page-width="full"`.
+ */
+.aegis-shell-content {
+  max-width: 1520px;
+  margin: 0 auto;
+  height: 100%;
+}
+.aegis-shell-content:has(> [data-page-width="full"]) {
+  max-width: none;
+}
+
+/*
  * Printing. On screen the app shell is a fixed-height box whose main region
  * scrolls; printed as-is, that clips every page to one screenful and prints the
  * sidebar beside it. These rules drop the chrome and let the page flow, so the

@@ -63,6 +63,71 @@ export interface SmsMessageDocument {
   providerMessageId: string | null;
   createdAt: Date;
   sentAt: Date | null;
+  /**
+   * The send this text went out in, "SB-1001": one press of Send, one
+   * reminder sent by hand, or one run of the sweep. Missing on texts written
+   * before sends were recorded; History groups those by when they were written.
+   */
+  sendRef?: string;
+}
+
+/** Who pressed Send. Null on a send the automatic sweep made. */
+export interface SmsSender {
+  userId: string;
+  name: string;
+}
+
+/**
+ * Stored shape. One document per send: what History lists. The texts
+ * themselves stay in `smsMessages`, each carrying this `ref` as `sendRef`, so
+ * a recipient's status is always the one the Outbox shows.
+ */
+export interface SmsSendDocument {
+  businessId: string;
+  ref: string;
+  kind: SmsKind;
+  /**
+   * The message as written, placeholders and all: the hand-written text, the
+   * reminder template a sweep used, or the one reminder sent by hand.
+   */
+  body: string;
+  sentBy: SmsSender | null;
+  /** Customers picked who could not be texted: opted out or no mobile. */
+  leftOut: number;
+  createdAt: Date;
+}
+
+/** One send as History lists it. */
+export interface SmsSend {
+  /** "SB-1001", or a key built from the time for a send made before sends were recorded. */
+  key: string;
+  /** "SB-1001", or null for an older send. */
+  ref: string | null;
+  kind: SmsKind;
+  body: string;
+  /** A person's name, "Automatic" for the sweep, or "Not recorded" for an older send. */
+  by: string;
+  /** "Oct 2 · 09:15" */
+  at: string;
+  recipients: number;
+  leftOut: number;
+  /** How many of its texts are in each state. */
+  statuses: Record<SmsStatus, number>;
+  /** SMS parts across every text, which is what a provider bills. */
+  segments: number;
+}
+
+/** One person a send went to, loaded when History opens that send. */
+export interface SmsSendRecipient {
+  ref: string;
+  to: string;
+  /** The customer's name, or "" for a number typed in by hand. */
+  name: string;
+  body: string;
+  status: SmsStatus;
+  statusNote: string;
+  /** "Oct 2 · 09:16", or null while not sent. */
+  sent: string | null;
 }
 
 export interface SmsMessage {

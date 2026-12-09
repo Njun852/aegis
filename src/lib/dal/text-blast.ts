@@ -34,6 +34,11 @@ import type {
   SmsKind,
   SmsMessage,
   SmsMessageDocument,
+  SmsSend,
+  SmsSendDocument,
+  SmsSendRecipient,
+  SmsSender,
+  SmsStatus,
   SweepResult,
   TextBlastRecipient,
   TextBlastSettings,
@@ -55,6 +60,11 @@ const NO_PROVIDER = "No SMS provider connected";
 async function messages() {
   const db = await getDb();
   return db.collection<SmsMessageDocument>("smsMessages");
+}
+
+async function sends() {
+  const db = await getDb();
+  return db.collection<SmsSendDocument>("smsSends");
 }
 
 async function findBusiness(businessId: string): Promise<BusinessDocument | null> {
@@ -383,6 +393,7 @@ async function writeMessage(
   dueKey: string,
   kind: SmsKind,
   now: Date,
+  sendRef: string,
 ): Promise<string | null> {
   const to = toE164(row.ownerPhone);
   if (!to) return null;
@@ -407,6 +418,7 @@ async function writeMessage(
         providerMessageId: null,
         createdAt: now,
         sentAt: null,
+        sendRef,
       });
       return ref;
     } catch (error) {
@@ -429,6 +441,7 @@ export async function queueManualReminder(
   businessId: string,
   vehicleRef: string,
   now = new Date(),
+  by: SmsSender | null = null,
 ): Promise<string> {
   const rows = await listReminderRows(businessId, now);
   const row = rows.find((entry) => entry.vehicleRef === vehicleRef);
@@ -447,8 +460,12 @@ export async function queueManualReminder(
   }
   if (!outcome.dueKey) throw new InputError("This car has no due date yet.");
 
-  const ref = await writeMessage(businessId, row, outcome.dueKey, "manual", now);
-  if (!ref) throw new InputError("A reminder for this due date already exists.");
+  const sendRef = await openSend(businessId, { kind: "manual", body: row.preview, sentBy: by, leftOut: 0 }, now);
+  const ref = await writeMessage(businessId, row, outcome.dueKey, "manual", now, sendRef);
+  if (!ref) {
+    await dropSend(businessId, sendRef);
+    throw new InputError("A reminder for this due date already exists.");
+  }
   return deliverNow(businessId, ref);
 }
 
@@ -485,6 +502,7 @@ export async function sendCustomMessage(
   businessId: string,
   input: { body: string; customerRefs: string[]; numbers: string },
   now = new Date(),
+  by: SmsSender | null = null,
 ): Promise<string> {
   const body = input.body.trim();
   if (!body) throw new InputError("Write a message first.");
@@ -540,6 +558,7 @@ export async function sendCustomMessage(
 
   const collection = await messages();
   const provider = await smsProviderFor(businessId);
+  const sendRef = await openSend(businessId, { kind: "custom", body, sentBy: by, leftOut: left }, now);
   const refs: string[] = [];
   let next = (await highestRef(businessId)) + 1;
   for (const [to, recipient] of recipients) {
@@ -571,6 +590,7 @@ export async function sendCustomMessage(
           providerMessageId: null,
           createdAt: now,
           sentAt: null,
+          sendRef,
         });
         refs.push(ref);
         next += 1;
@@ -595,6 +615,176 @@ export async function sendCustomMessage(
     else if (ok === false) failed += 1;
   }
   return `${sent} sent${failed ? `, ${failed} failed (the reason is in the Outbox)` : ""}.${skipped}`;
+}
+
+// ---- History ----------------------------------------------------------------
+
+/** The most sends History lists, newest first. */
+const HISTORY_LIMIT = 100;
+
+/**
+ * Records one send before its texts are written, so every text can carry its
+ * ref. Refs count per business, like the texts' own.
+ */
+async function openSend(
+  businessId: string,
+  input: Pick<SmsSendDocument, "kind" | "body" | "sentBy" | "leftOut">,
+  now: Date,
+): Promise<string> {
+  const collection = await sends();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const refs = await collection.find({ businessId }, { projection: { _id: 0, ref: 1 } }).toArray();
+    const highest = refs.reduce((max, doc) => {
+      const parsed = Number.parseInt(doc.ref.replace("SB-", ""), 10);
+      return Number.isFinite(parsed) && parsed > max ? parsed : max;
+    }, 1000);
+    const ref = `SB-${highest + 1}`;
+    try {
+      await collection.insertOne({ businessId, ref, ...input, createdAt: now });
+      return ref;
+    } catch (error) {
+      // A lost race for the ref: take the next number.
+      if (!isDuplicateKey(error, "ref")) throw error;
+    }
+  }
+  throw new Error("Could not allocate a send reference; please retry.");
+}
+
+/** Takes back a send that ended up writing no text, so History has no empty rows. */
+async function dropSend(businessId: string, ref: string): Promise<void> {
+  const collection = await sends();
+  await collection.deleteOne({ businessId, ref });
+}
+
+/** Texts written before sends were recorded are grouped by kind and the moment they were written. */
+const LEGACY_KEY = /^at:(\d+):(service-due|manual|custom)$/;
+const legacyKey = (createdAt: Date, kind: SmsKind) => `at:${createdAt.getTime()}:${kind}`;
+
+const NO_STATUSES = (): Record<SmsStatus, number> => ({ queued: 0, sent: 0, failed: 0, expired: 0 });
+
+function tally(statuses: SmsStatus[]): Record<SmsStatus, number> {
+  const counts = NO_STATUSES();
+  for (const status of statuses) if (status in counts) counts[status] += 1;
+  return counts;
+}
+
+/**
+ * Past sends, newest first: who sent what, when, to how many, and where their
+ * texts stand. Texts from before sends were recorded still appear, grouped by
+ * the moment they were written, with no name against them.
+ */
+export async function listSmsSends(businessId: string, limit = HISTORY_LIMIT): Promise<SmsSend[]> {
+  const [sendCollection, messageCollection] = await Promise.all([sends(), messages()]);
+  const recorded = await sendCollection.find({ businessId }).sort({ createdAt: -1 }).limit(limit).toArray();
+
+  type Group = { statuses: SmsStatus[]; segments: number; count: number };
+  const [byRef, legacy] = await Promise.all([
+    messageCollection
+      .aggregate<Group & { _id: string }>([
+        { $match: { businessId, sendRef: { $in: recorded.map((send) => send.ref) } } },
+        { $group: { _id: "$sendRef", statuses: { $push: "$status" }, segments: { $sum: "$segments" }, count: { $sum: 1 } } },
+      ])
+      .toArray(),
+    messageCollection
+      .aggregate<Group & { _id: { at: Date; kind: SmsKind }; body: string }>([
+        { $match: { businessId, sendRef: { $exists: false } } },
+        { $sort: { ref: 1 } },
+        {
+          $group: {
+            _id: { at: "$createdAt", kind: "$kind" },
+            body: { $first: "$body" },
+            statuses: { $push: "$status" },
+            segments: { $sum: "$segments" },
+            count: { $sum: 1 },
+          },
+        },
+        { $sort: { "_id.at": -1 } },
+        { $limit: limit },
+      ])
+      .toArray(),
+  ]);
+  const groups = new Map(byRef.map((group) => [group._id, group]));
+
+  const listed: { time: number; send: SmsSend }[] = [
+    ...recorded.map((send) => {
+      const group = groups.get(send.ref);
+      return {
+        time: send.createdAt.getTime(),
+        send: {
+          key: send.ref,
+          ref: send.ref,
+          kind: send.kind,
+          body: send.body,
+          by: send.sentBy?.name ?? "Automatic",
+          at: formatStamp(send.createdAt),
+          recipients: group?.count ?? 0,
+          leftOut: send.leftOut,
+          statuses: tally(group?.statuses ?? []),
+          segments: group?.segments ?? 0,
+        },
+      };
+    }),
+    ...legacy.map((group) => ({
+      time: group._id.at.getTime(),
+      send: {
+        key: legacyKey(group._id.at, group._id.kind),
+        ref: null,
+        kind: group._id.kind,
+        body: group.body,
+        // The sweep is the only thing that writes automatic reminders.
+        by: group._id.kind === "service-due" ? "Automatic" : "Not recorded",
+        at: formatStamp(group._id.at),
+        recipients: group.count,
+        leftOut: 0,
+        statuses: tally(group.statuses),
+        segments: group.segments,
+      },
+    })),
+  ];
+
+  return listed
+    .sort((a, b) => b.time - a.time)
+    .slice(0, limit)
+    .map((entry) => entry.send);
+}
+
+/** Who one send went to, and what became of each text. Empty for a key not on file. */
+export async function listSendRecipients(businessId: string, key: string): Promise<SmsSendRecipient[]> {
+  const legacy = LEGACY_KEY.exec(key);
+  if (!legacy && !/^SB-\d+$/.test(key)) return [];
+
+  const collection = await messages();
+  const docs = await collection
+    .find(
+      legacy
+        ? { businessId, sendRef: { $exists: false }, createdAt: new Date(Number(legacy[1])), kind: legacy[2] as SmsKind }
+        : { businessId, sendRef: key },
+    )
+    .limit(MAX_CUSTOM_RECIPIENTS)
+    .toArray();
+
+  const refs = [...new Set(docs.map((doc) => doc.customerRef).filter(Boolean))];
+  const db = await getDb();
+  const customers = refs.length
+    ? await db
+        .collection<CustomerDocument>("customers")
+        .find({ businessId, ref: { $in: refs } }, { projection: { _id: 0, ref: 1, name: 1 } })
+        .toArray()
+    : [];
+  const names = new Map(customers.map((customer) => [customer.ref, customer.name]));
+  const number = (ref: string) => Number.parseInt(ref.replace("SM-", ""), 10) || 0;
+
+  return docs
+    .sort((a, b) => number(a.ref) - number(b.ref))
+    .map((doc) => ({
+      ref: doc.ref,
+      to: doc.to,
+      name: names.get(doc.customerRef) ?? "",
+      body: doc.body,
+      status: doc.status,
+      statusNote: doc.statusNote,
+      sent: doc.sentAt ? formatStamp(doc.sentAt) : null,
+    }));
 }
 
 // ---- The sweep --------------------------------------------------------------
@@ -647,10 +837,24 @@ export async function runReminderSweep(businessId: string, now = new Date()): Pr
     note = "Outside sending hours (9:00 AM to 6:00 PM); nothing written.";
   } else {
     const rows = await listReminderRows(businessId, now);
+    // One run is one send in History, opened only once there is a car to text,
+    // and dropped again if another run had already written them all.
+    let sendRef: string | null = null;
     for (const row of rows) {
       if (row.outcome.kind !== "send") continue;
-      if (await writeMessage(businessId, row, row.outcome.dueKey, "service-due", now)) created += 1;
+      sendRef ??= await openSend(
+        businessId,
+        {
+          kind: "service-due",
+          body: effectiveTemplate(business.textBlast?.template, bookingLink(business) !== ""),
+          sentBy: null,
+          leftOut: 0,
+        },
+        now,
+      );
+      if (await writeMessage(businessId, row, row.outcome.dueKey, "service-due", now, sendRef)) created += 1;
     }
+    if (sendRef && created === 0) await dropSend(businessId, sendRef);
 
     const provider = await smsProviderFor(businessId);
     if (provider) {

@@ -11,8 +11,9 @@ import {
   setVehicleScheduleAction,
 } from "@/app/actions/text-blast";
 import { ComposeMessage } from "@/components/text-blast/compose-message";
+import { KIND_LABEL, STATUS_BADGE } from "@/components/text-blast/labels";
+import { SendHistory } from "@/components/text-blast/send-history";
 import { Badge, Button, Icon, SearchInput, Switch } from "@/components/ui";
-import type { BadgeTone } from "@/components/ui";
 import { useToast } from "@/components/layout/toast-provider";
 import { useAutoSync } from "@/hooks/use-auto-sync";
 import { RECHECK_EVERY_MS } from "@/lib/auto-sync";
@@ -30,33 +31,22 @@ import {
   renderTemplate,
   unknownPlaceholders,
 } from "@/lib/text-blast";
-import type { ReminderRow, SmsKind, SmsMessage, SmsStatus, TextBlastRecipient, TextBlastSettings } from "@/types";
+import type { ReminderRow, SmsMessage, SmsSend, TextBlastRecipient, TextBlastSettings } from "@/types";
 
 const GRID =
   "grid gap-3 items-center grid-cols-[minmax(140px,1.2fr)_minmax(0,1.2fr)_minmax(150px,1fr)] wide:grid-cols-[minmax(160px,1.2fr)_minmax(0,1.2fr)_130px_minmax(170px,1.1fr)_170px]";
 const OUTBOX_GRID =
   "grid gap-3 items-start grid-cols-[110px_minmax(0,1fr)_150px] wide:grid-cols-[80px_130px_minmax(0,1fr)_190px_120px]";
 
-const STATUS_BADGE: Record<SmsStatus, { tone: BadgeTone; icon: string; label: string }> = {
-  queued: { tone: "warning", icon: "clock", label: "Not sent yet" },
-  sent: { tone: "positive", icon: "check", label: "Sent" },
-  failed: { tone: "negative", icon: "circle-alert", label: "Failed to send" },
-  expired: { tone: "neutral", icon: "minus", label: "Never sent" },
-};
-
-const KIND_LABEL: Record<SmsKind, string> = {
-  "service-due": "Automatic",
-  manual: "Reminder sent by hand",
-  custom: "Written by hand",
-};
-
-type Tab = "Upcoming" | "New message" | "Outbox";
+type Tab = "Upcoming" | "New message" | "Outbox" | "History";
 
 export interface TextBlastWorkspaceProps {
   businessName: string;
   settings: TextBlastSettings & { hasLink: boolean; hasCars: boolean };
   rows: ReminderRow[];
   messages: SmsMessage[];
+  /** Past sends, newest first, for the History tab. */
+  sends: SmsSend[];
   /** Every customer, for the New message tab. */
   recipients: TextBlastRecipient[];
   /** Texts the provider accepted: since midnight, in the last 7 days and in the last 30. */
@@ -77,6 +67,7 @@ export function TextBlastWorkspace({
   settings,
   rows,
   messages,
+  sends,
   recipients,
   sent,
   providerName,
@@ -258,7 +249,7 @@ export function TextBlastWorkspace({
       <div className="grid items-start gap-3.5 wide:grid-cols-[minmax(0,1fr)_340px]">
         <section style={CARD}>
           <div className="flex flex-wrap items-center gap-2">
-            {(["Upcoming", "New message", "Outbox"] as const).map((option) => {
+            {(["Upcoming", "New message", "Outbox", "History"] as const).map((option) => {
               const active = tab === option;
               return (
                 <button
@@ -286,7 +277,7 @@ export function TextBlastWorkspace({
                   {option}
                   {option !== "New message" && (
                     <span style={{ color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
-                      {option === "Upcoming" ? rows.length : messages.length}
+                      {option === "Upcoming" ? rows.length : option === "Outbox" ? messages.length : sends.length}
                     </span>
                   )}
                 </button>
@@ -357,11 +348,13 @@ export function TextBlastWorkspace({
               onSend={(input, clear) =>
                 run(() => sendCustomMessageAction(input), "Message sent", "text-blast-compose", () => {
                   clear();
-                  setTab("Outbox");
+                  setTab("History");
                 })
               }
             />
           )}
+
+          {tab === "History" && <SendHistory sends={sends} />}
 
           {tab === "Outbox" && (
             <>

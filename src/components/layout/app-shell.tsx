@@ -158,9 +158,8 @@ function ShellFrame({ children, unreadCount }: AppShellProps) {
             padding: "var(--page-padding)",
           }}
         >
-          <div style={{ maxWidth: 1520, margin: "0 auto", height: "100%" }}>
-            {children}
-          </div>
+          {/* Capped and centred in globals.css, unless the page opts out. */}
+          <div className="aegis-shell-content">{children}</div>
         </main>
       </div>
     </div>

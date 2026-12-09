@@ -23,7 +23,9 @@ import { MongoClient } from "mongodb";
 import { TEXT_BLAST_INDEXES } from "@/lib/data/text-blast";
 import {
   listReminderRows,
+  listSendRecipients,
   listSmsMessages,
+  listSmsSends,
   queueManualReminder,
   runReminderSweep,
   saveTextBlastSettings,
@@ -38,6 +40,7 @@ import { getSmsProvider } from "@/lib/sms/provider";
 import {
   CUSTOM_PLACEHOLDERS,
   DEFAULT_TEMPLATE,
+  cleanSmsSuggestion,
   DEFAULT_TEMPLATE_WITH_LINK,
   countSegments,
   describeReminder,
@@ -168,6 +171,16 @@ console.log("✓ rules: due dates, lead days, 30-day catch-up, skips, daytime wi
 console.log("✓ status wording: one status and one reason per car");
 console.log("✓ template, placeholders, segment counts, phone format");
 
+// An AI suggestion is made plain SMS before anyone sees it.
+assert.equal(
+  cleanSmsSuggestion('"**Hi {name},** we’re open Sunday — see you! 🚗\n{business}"'),
+  "Hi {name}, we're open Sunday - see you! {business}",
+  "markdown, curly quotes, dashes, emoji and line breaks are taken out",
+);
+assert.equal(cleanSmsSuggestion("- Hi {name}, oil change is ₱1,500 on [date]."), "Hi {name}, oil change is PHP 1,500 on [date].");
+assert.equal(countSegments(cleanSmsSuggestion("Salamat po 🙏 {business}")).unicode, false, "never a 70-character part");
+console.log("✓ AI suggestions: plain GSM text, no markdown, blanks kept for a person to fill");
+
 // ---- Part two: the real sweep, on a throwaway business -----------------------
 
 assert.equal(getSmsProvider(), null, "this rehearsal expects no provider; with one connected it would send real texts");
@@ -243,6 +256,16 @@ try {
   assert.equal(second.created, 0, "a second run writes nothing");
   assert.equal(await count(), 1);
 
+  const sendCount = () => db.collection("smsSends").countDocuments(scoped);
+  const [sweepSend, ...noMore] = await listSmsSends(businessId);
+  assert.equal(noMore.length, 0, "a run that writes nothing leaves no send in History");
+  assert.equal(sweepSend.ref, "SB-1001");
+  assert.equal(sweepSend.kind, "service-due");
+  assert.equal(sweepSend.by, "Automatic");
+  assert.equal(sweepSend.body, DEFAULT_TEMPLATE, "an automatic send records the template it used");
+  assert.equal(sweepSend.recipients, 1);
+  assert.deepEqual(sweepSend.statuses, { queued: 1, sent: 0, failed: 0, expired: 0 });
+
   const [message] = await listSmsMessages(businessId);
   assert.equal(message.vehicleRef, "VH-1");
   assert.equal(message.to, "+639170000001");
@@ -261,12 +284,17 @@ try {
   assert.equal((rows.get("VH-5") as { reason: string }).reason, "too-old");
   assert.equal((rows.get("VH-6") as { reason: string }).reason, "no-history");
 
-  await queueManualReminder(businessId, "VH-5", morning);
+  const checker = { userId: "check", name: "Check Person" };
+  await queueManualReminder(businessId, "VH-5", morning, checker);
   assert.equal(await count({ kind: "manual" }), 1, "a person can still remind a long-overdue car");
-  await assert.rejects(queueManualReminder(businessId, "VH-5", morning), InputError, "…but only once per due date");
+  await assert.rejects(queueManualReminder(businessId, "VH-5", morning, checker), InputError, "…but only once per due date");
   await assert.rejects(queueManualReminder(businessId, "VH-2", morning), InputError, "never someone who opted out");
   await assert.rejects(queueManualReminder(businessId, "VH-3", morning), InputError, "never without a mobile");
   await assert.rejects(queueManualReminder(businessId, "VH-6", morning), InputError);
+  assert.equal(await sendCount(), 2, "a refused reminder leaves no send behind");
+  const manualSend = (await listSmsSends(businessId)).find((send) => send.kind === "manual");
+  assert.equal(manualSend?.by, "Check Person", "History records who sent it");
+  assert.equal(manualSend?.recipients, 1);
   console.log("✓ manual reminders obey the same limits");
 
   const before = await count();
@@ -275,6 +303,7 @@ try {
     // CU-1 is also typed in: one text, with the name. CU-2 opted out, CU-3 has a landline.
     { body: "Hi {name}, we are open this Sunday. {business}", customerRefs: ["CU-1", "CU-2", "CU-3"], numbers: "0917 000 0001\n0918 555 0000" },
     morning,
+    checker,
   );
   assert.match(note, /2 written, not sent/, note);
   assert.match(note, /2 left out/, "opted-out and landline customers are left out, and the note says so");
@@ -292,6 +321,21 @@ try {
   await assert.rejects(sendCustomMessage(businessId, { body: "Hi", customerRefs: ["CU-2"], numbers: "" }, morning), InputError, "nobody textable");
   await assert.rejects(sendCustomMessage(businessId, { body: "Hi", customerRefs: [], numbers: "(082) 221 0000" }, morning), InputError, "a landline is refused");
   await assert.rejects(sendCustomMessage(businessId, { body: "  ", customerRefs: ["CU-1"], numbers: "" }, morning), InputError);
+  assert.equal(await sendCount(), 4, "two custom sends recorded, none for the refused ones");
+
+  const customSend = (await listSmsSends(businessId)).find((send) => send.kind === "custom" && send.recipients === 2);
+  assert.ok(customSend, "the custom send is in History");
+  assert.equal(customSend.body, "Hi {name}, we are open this Sunday. {business}", "History shows the message as written");
+  assert.equal(customSend.by, "Check Person");
+  assert.equal(customSend.leftOut, 2);
+  assert.equal(customSend.statuses.queued, 2);
+  const went = await listSendRecipients(businessId, customSend.key);
+  assert.deepEqual(went.map((recipient) => [recipient.name, recipient.to, recipient.status]), [
+    ["Owner CU-1", "+639170000001", "queued"],
+    ["", "+639185550000", "queued"],
+  ], "each recipient with their own status, typed numbers without a name");
+  assert.deepEqual(await listSendRecipients(businessId, "SB-404"), []);
+  assert.deepEqual(await listSendRecipients(businessId, "not a key"), []);
   const rowsAfter = new Map((await listReminderRows(businessId, morning)).map((row) => [row.vehicleRef, row.outcome]));
   assert.equal(rowsAfter.get("VH-4")?.kind, "wait", "a custom text does not count as anyone's reminder");
   console.log("✓ messages written by hand: one per number, opt-outs respected, no clash with reminders");
@@ -332,8 +376,18 @@ try {
   assert.equal((await db.collection("smsMessages").findOne({ ...scoped, ref: "SM-9001" }))?.status, "expired", "a text for an old due date is retired");
   assert.equal((await db.collection("smsMessages").findOne({ ...scoped, ref: "SM-9002" }))?.status, "queued", "…one for the current due date stays");
   console.log("✓ a car serviced or rescheduled drops texts for its old due date");
+
+  // SM-9001 and SM-9002 carry no sendRef, like texts written before sends were
+  // recorded: History groups them by the moment they were written.
+  const older = (await listSmsSends(businessId)).find((send) => send.ref === null);
+  assert.ok(older, "texts from before sends were recorded still show in History");
+  assert.equal(older.by, "Not recorded");
+  assert.equal(older.recipients, 2);
+  assert.deepEqual(older.statuses, { queued: 1, sent: 0, failed: 0, expired: 1 });
+  assert.deepEqual((await listSendRecipients(businessId, older.key)).map((recipient) => recipient.ref), ["SM-9001", "SM-9002"]);
+  console.log("✓ History: each send with who, what, how many and every recipient's status");
 } finally {
-  for (const name of ["smsMessages", "serviceRecords", "vehicles", "customers", "businesses"]) {
+  for (const name of ["smsMessages", "smsSends", "serviceRecords", "vehicles", "customers", "businesses"]) {
     await db.collection(name).deleteMany(scoped);
   }
   await mongo.close();

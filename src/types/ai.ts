@@ -13,6 +13,7 @@ export type AiKind =
   | "mail-triage"
   | "compose-draft"
   | "mail-reply"
+  | "sms-draft"
   | "quote-photo"
   | "ask-plan"
   | "ask-answer"

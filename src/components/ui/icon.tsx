@@ -67,6 +67,17 @@ import {
   Wallet,
   Wrench,
   X,
+  Activity,
+  Brain,
+  CalendarCheck,
+  ClipboardList,
+  Cpu,
+  Database,
+  FilePenLine,
+  MessageCircleMore,
+  Network,
+  Receipt,
+  Server,
 } from "lucide-react";
 import type { CSSProperties } from "react";
 import type { LucideIcon } from "lucide-react";
@@ -145,6 +156,17 @@ const ICONS = {
   users: Users,
   wallet: Wallet,
   wrench: Wrench,
+  activity: Activity,
+  brain: Brain,
+  "calendar-check": CalendarCheck,
+  "clipboard-list": ClipboardList,
+  cpu: Cpu,
+  database: Database,
+  "file-pen-line": FilePenLine,
+  "message-circle-more": MessageCircleMore,
+  network: Network,
+  receipt: Receipt,
+  server: Server,
   x: X,
 } satisfies Record<string, LucideIcon>;
 

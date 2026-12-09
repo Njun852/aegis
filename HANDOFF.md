@@ -411,9 +411,27 @@ Not built: blasts to everyone on a fixed cycle, free-form campaigns, delivery
 receipts, and replies (a customer texting STOP is not read; staff switch that
 customer's Reminders off by hand).
 
+**History tab.** Each send is recorded in `smsSends` (`SB-1001`): one press of
+Send on New message, one reminder sent by hand, or one sweep run that wrote
+texts. It keeps the message as written, who sent it (`sentBy`, null for the
+sweep) and how many customers were left out; each text carries the send's ref
+as `sendRef`. History lists sends newest first with their status counts, and
+opening one loads its recipients on demand (`listSendRecipientsAction`). Texts
+written before this have no `sendRef`; they are grouped by kind and the moment
+they were written, shown as "Not recorded".
+
+**AI suggestion on New message.** "Suggest" drafts a text from what is in the
+Message box, steered by an optional line, the same way Mail suggests a reply:
+on request only, through `generate` (kind `sms-draft`, `src/lib/ai/sms-draft.ts`),
+shown beside the message with Use this, Edit and Dismiss. It is cleaned to
+plain GSM text (`cleanSmsSuggestion`), may use only `{name}` and `{business}`,
+and is refused past two SMS parts. Missing facts come back as `[date]`-style
+blanks, and Send stays blocked until they are filled in.
+
 Check: `npm run sms:check` (the rules, then the real sweep against a throwaway
 business: off, night, one per car, queued and never sent, manual limits,
-expiry).
+expiry, History, suggestion cleaning). With a Semaphore key in `.env.local` it
+refuses to run; run it as `SEMAPHORE_API_KEY= npm run sms:check`.
 
 ## Quotations
 

@@ -6,6 +6,7 @@ import {
   countSentSince,
   listReminderRows,
   listSmsMessages,
+  listSmsSends,
   listTextBlastRecipients,
   readTextBlastSettings,
 } from "@/lib/dal/text-blast";
@@ -24,10 +25,11 @@ export default async function TextBlastPage() {
 
   const now = new Date();
   const today = startOfManilaDay(now);
-  const [settings, rows, messages, sentToday, sent7, sent30, recipients, providerName] = await Promise.all([
+  const [settings, rows, messages, sends, sentToday, sent7, sent30, recipients, providerName] = await Promise.all([
     readTextBlastSettings(business.id),
     listReminderRows(business.id, now),
     listSmsMessages(business.id),
+    listSmsSends(business.id),
     countSentSince(business.id, today),
     // Today and the six days before it.
     countSentSince(business.id, new Date(today.getTime() - 6 * 86_400_000)),
@@ -42,6 +44,7 @@ export default async function TextBlastPage() {
       settings={settings}
       rows={rows}
       messages={messages}
+      sends={sends}
       recipients={recipients}
       sent={{ today: sentToday, last7: sent7, last30: sent30 }}
       providerName={providerName}

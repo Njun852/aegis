@@ -1,5 +1,5 @@
 import { formatAmount } from "@/lib/quotations";
-import { countSegments } from "@/lib/text-blast";
+import { countSegments, plainSms } from "@/lib/text-blast";
 import type { OwnerAlertConfig, OwnerAlertGroup } from "@/types";
 
 /**
@@ -42,20 +42,8 @@ export function ownerAlertConfigOf(stored: OwnerAlertConfig | undefined): OwnerA
  * are swapped for plain ones, since a single one would cut the limit to 70.
  */
 export function fitSms(body: string): string {
-  let text = body
-    .replace(/₱\s?/g, "PHP ")
-    .replace(/[‘’]/g, "'")
-    .replace(/[“”]/g, '"')
-    .replace(/[·•]/g, "-")
-    .replace(/[–—]/g, "-")
-    .replace(/…/g, "...");
-  // Anything still outside the GSM alphabet (an emoji in a customer's name)
-  // goes, before spaces are tidied so it leaves no gap behind.
-  text = [...text]
-    .filter((char) => !countSegments(char).unicode)
-    .join("")
-    .replace(/\s+/g, " ")
-    .trim();
+  // The same swaps Text Blast's AI suggestions get; an emoji in a customer's name goes.
+  const text = plainSms(body);
   if (countSegments(text).characters <= MAX_ALERT_CHARS) return text;
   let cut = text.slice(0, MAX_ALERT_CHARS - 3);
   while (countSegments(`${cut}...`).characters > MAX_ALERT_CHARS) cut = cut.slice(0, -1);

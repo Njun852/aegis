@@ -10,6 +10,7 @@ import {
   REPLY_PROMPT_VERSION,
 } from "@/lib/ai/reply";
 import { generateInsight } from "@/lib/ai/insight";
+import { draftSms } from "@/lib/ai/sms-draft";
 import { triageInbox } from "@/lib/ai/mail-triage";
 import { scanPurchaseOrders } from "@/lib/ai/po-approval";
 import { runAutoReplies } from "@/lib/mail/auto-reply-run";
@@ -271,6 +272,34 @@ export async function draftEmailAction(
   return result.ok
     ? { subject: result.data.subject, body: result.data.body, note: null }
     : { subject: null, body: null, note: explainFailure(result.reason) };
+}
+
+export interface SmsSuggestionState {
+  body: string | null;
+  note: string | null;
+}
+
+/**
+ * Text Blast's "Suggest with AI": a short SMS from what the person has written
+ * on the New message tab, or from what they say it should do. On request only,
+ * like Mail's suggested reply; it returns text for the box and sends nothing.
+ */
+export async function draftSmsAction(draft: string, steer?: string): Promise<SmsSuggestionState> {
+  const business = await requireModule("sms");
+
+  const written = String(draft ?? "").trim();
+  const wanted = String(steer ?? "").trim();
+  if (!written && !wanted) {
+    return { body: null, note: "Write a few words of the message, or say what it should do." };
+  }
+  if (!isAiConfigured()) {
+    return { body: null, note: explainFailure("not-configured") };
+  }
+
+  const result = await draftSms({ businessName: business.name, draft: written, steer: wanted });
+  return result.ok
+    ? { body: result.data.body, note: null }
+    : { body: null, note: explainFailure(result.reason) };
 }
 
 export interface DailyReportState {
