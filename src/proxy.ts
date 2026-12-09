@@ -36,9 +36,10 @@ export const config = {
    * which customers use without an account. That page reaches the database
    * only through `src/lib/dal/public-booking.ts`, by the business its link
    * names, and its actions are rate limited per visitor. The brand images and
-   * icons are public too: the sign-in page and its boot screen show them.
+   * icons are public too: the sign-in page and its boot screen show them. So is
+   * the privacy policy, which customers and Meta read without an account.
    */
   matcher: [
-    "/((?!api/auth|api/meta/webhook|book/|login|_next/static|_next/image|favicon.ico|apple-icon.png|brand/).*)",
+    "/((?!api/auth|api/meta/webhook|book/|login|_next/static|_next/image|favicon.ico|apple-icon.png|brand/|privacy).*)",
   ],
 };
