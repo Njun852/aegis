@@ -5,7 +5,7 @@ import { BookingForm } from "@/components/book/booking-form";
 import { Icon } from "@/components/ui";
 import { Unavailable } from "@/components/book/unavailable";
 import { TIMEZONE_LABEL, bookingWindow } from "@/lib/booking-slots";
-import { isAdId, isLinkToken } from "@/lib/dal/messenger";
+import { adIdFromRef, isLinkToken } from "@/lib/dal/messenger";
 import { bookableBusiness, readOpenDays } from "@/lib/dal/public-booking";
 
 export async function generateMetadata(props: PageProps<"/book/[slug]">): Promise<Metadata> {
@@ -27,9 +27,9 @@ export default async function BookPage(props: PageProps<"/book/[slug]">) {
   // points at is read on the server when the request is sent.
   const search = await props.searchParams;
   const chatToken = isLinkToken(search.m) ? search.m : null;
-  // ?ad= names the ad a chat started from, sent by the app answering the Page's
-  // chats. Credited on the server against this business's own ads.
-  const adId = !chatToken && isAdId(search.ad) ? search.ad : null;
+  // ?r= is a short code for the ad a chat started from, sent by the app
+  // answering the Page's chats. Credited on the server against this business's own ads.
+  const adId = chatToken ? null : adIdFromRef(search.r);
 
   const now = new Date();
   const openDays = await readOpenDays(business.businessId, now);

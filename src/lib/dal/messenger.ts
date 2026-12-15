@@ -283,9 +283,25 @@ export function isAdId(value: unknown): value is string {
   return typeof value === "string" && AD_ID.test(value);
 }
 
+/** The short code a booking link carries for an ad: its id in base 36. */
+const AD_REF = /^[0-9a-z]{3,16}$/;
+
+/**
+ * The ad id behind a booking link's `?r=` code, or null when it is not one.
+ * The app answering the Page's chats writes the ad id in base 36 so the link
+ * reads like an ordinary reference, not a long ad number.
+ */
+export function adIdFromRef(value: unknown): string | null {
+  if (typeof value !== "string" || !AD_REF.test(value)) return null;
+  let id = BigInt(0);
+  for (const char of value) id = id * BigInt(36) + BigInt(parseInt(char, 36));
+  const adId = id.toString();
+  return isAdId(adId) ? adId : null;
+}
+
 /**
  * The credit for a booking made through a link that names the ad the chat
- * started from (`/book/<slug>?ad=<ad id>`), as another app answering the
+ * started from (`/book/<slug>?r=<ad code>`), as another app answering the
  * Page's chats sends it. Read against this business's own synced ads only, so
  * an id from another account credits nothing. The id sits in the link, so it
  * is only as trustworthy as the link: good enough to count bookings per ad,
