@@ -43,7 +43,7 @@ const NewBookingModal = dynamic(() => import("./new-booking-modal").then((mod) =
 
 /** Columns collapse to the essentials below the 1240px `wide` breakpoint. */
 const GRID =
-  "grid gap-3 items-center grid-cols-[minmax(150px,1.7fr)_minmax(0,1.2fr)_112px_112px_20px] wide:grid-cols-[minmax(190px,1.6fr)_minmax(0,1.25fr)_130px_130px_96px_118px_22px]";
+  "grid gap-3 items-center grid-cols-[minmax(150px,1.7fr)_minmax(0,1.2fr)_112px_112px_20px] wide:grid-cols-[minmax(190px,1.6fr)_minmax(0,1.25fr)_130px_130px_118px_22px]";
 
 export interface BookingsWorkspaceProps {
   bookings: Booking[];
@@ -476,9 +476,6 @@ export function BookingsWorkspace({
             <ColumnLabel>Service</ColumnLabel>
             <ColumnLabel>When</ColumnLabel>
             <ColumnLabel className="hidden wide:block">Assigned to</ColumnLabel>
-            <ColumnLabel className="hidden text-right wide:block">
-              Value
-            </ColumnLabel>
             <ColumnLabel>Status</ColumnLabel>
             <span />
           </div>
@@ -573,10 +570,6 @@ export function BookingsWorkspace({
                       }}
                     >
                       {booking.duration}
-                      <span className="wide:hidden">
-                        {" "}
-                        · {formatMoney(booking.valueCents)}
-                      </span>
                     </span>
                   </span>
 
@@ -622,18 +615,6 @@ export function BookingsWorkspace({
                     >
                       {booking.staff}
                     </span>
-                  </span>
-
-                  <span
-                    className="hidden wide:block"
-                    style={{
-                      fontSize: "12.5px",
-                      fontWeight: 600,
-                      textAlign: "right",
-                      fontVariantNumeric: "tabular-nums",
-                    }}
-                  >
-                    {formatMoney(booking.valueCents)}
                   </span>
 
                   <span>
