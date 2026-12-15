@@ -19,7 +19,7 @@ import {
   readOpenDays,
   type RequestLookup,
 } from "@/lib/dal/public-booking";
-import { findChatByLinkToken } from "@/lib/dal/messenger";
+import { findChatByLinkToken, sourceForAd } from "@/lib/dal/messenger";
 import { notifyOwnerFor } from "@/lib/dal/owner-alerts";
 import { bookingText } from "@/lib/owner-alerts";
 import { allow } from "@/lib/rate-limit";
@@ -134,10 +134,14 @@ export async function submitBookingRequestAction(
   // page resolved, so the token alone can never reach another shop's chats; an
   // unknown token books without credit rather than turning the customer away.
   const fromChat = text("chat") ? await findChatByLinkToken(business.businessId, text("chat")) : null;
+  // A link naming the ad the chat started from, sent by the app answering the
+  // Page's chats. An ad outside this business's synced account books without credit.
+  const fromAd = !fromChat && text("ad") ? await sourceForAd(business.businessId, text("ad")) : null;
 
   const startsAt = slotStart(date, hour);
   const result = await createRequest(business.businessId, {
     fromChat,
+    fromAd,
     name,
     mobile,
     heardFrom,
@@ -168,7 +172,7 @@ export async function submitBookingRequestAction(
       result.ref,
       name,
       formatManila(startsAt),
-      fromChat ? "the booking link sent in Messenger" : "the booking page",
+      fromChat || text("ad") ? "the booking link sent in Messenger" : "the booking page",
     ),
   );
 

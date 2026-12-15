@@ -18,6 +18,8 @@ export interface BookingFormProps {
   dateRange: { min: string; max: string };
   /** From a Messenger chat's own link: sent back with the request, read on the server. */
   chatToken?: string | null;
+  /** From a link naming the ad a Messenger chat started from: sent back, credited on the server. */
+  adId?: string | null;
 }
 
 /**
@@ -26,7 +28,7 @@ export interface BookingFormProps {
  * server checks again on submit, because someone else may have taken the slot
  * while this page was open.
  */
-export function BookingForm({ slug, openDays: initialDays, dateRange, chatToken = null }: BookingFormProps) {
+export function BookingForm({ slug, openDays: initialDays, dateRange, chatToken = null, adId = null }: BookingFormProps) {
   const [state, formAction, pending] = useActionState(
     submitBookingRequestAction.bind(null, slug),
     INITIAL,
@@ -69,6 +71,7 @@ export function BookingForm({ slug, openDays: initialDays, dateRange, chatToken 
       {state.error && <ErrorNotice>{state.error}</ErrorNotice>}
 
       {chatToken && <input type="hidden" name="chat" value={chatToken} />}
+      {adId && <input type="hidden" name="ad" value={adId} />}
 
       {/* Hidden from people; a bot that fills every field fills this one. */}
       <div className={styles.honeypot} aria-hidden>
@@ -105,7 +108,7 @@ export function BookingForm({ slug, openDays: initialDays, dateRange, chatToken 
               name="heardFrom"
               className={`${styles.input} ${styles.select}`}
               // Someone who arrived from the Page's Messenger found us on Facebook.
-              defaultValue={chatToken ? "Facebook" : ""}
+              defaultValue={chatToken || adId ? "Facebook" : ""}
               required
             >
               <option value="" disabled>

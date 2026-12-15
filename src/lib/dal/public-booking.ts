@@ -90,6 +90,8 @@ export interface RequestInput {
    * and the campaign it is credited to, as read on the server from that link.
    */
   fromChat?: { psid: string; source: BookingSource | null } | null;
+  /** Set when the link named the ad the chat started from, and that ad is this business's own. */
+  fromAd?: BookingSource | null;
 }
 
 export type CreateRequestResult =
@@ -162,7 +164,9 @@ export async function createRequest(
         },
         ...(input.fromChat
           ? { messengerPsid: input.fromChat.psid, source: input.fromChat.source }
-          : {}),
+          : input.fromAd
+            ? { source: input.fromAd }
+            : {}),
         createdAt: now,
       });
     } catch (error) {

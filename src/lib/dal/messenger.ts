@@ -276,6 +276,27 @@ export async function countChatsByCampaign(from: Date | null, to: Date | null): 
 
 // ---- A chat's own booking link -----------------------------------------------------
 
+/** What a Meta ad id looks like: digits only. */
+const AD_ID = /^\d{5,25}$/;
+
+export function isAdId(value: unknown): value is string {
+  return typeof value === "string" && AD_ID.test(value);
+}
+
+/**
+ * The credit for a booking made through a link that names the ad the chat
+ * started from (`/book/<slug>?ad=<ad id>`), as another app answering the
+ * Page's chats sends it. Read against this business's own synced ads only, so
+ * an id from another account credits nothing. The id sits in the link, so it
+ * is only as trustworthy as the link: good enough to count bookings per ad,
+ * not proof. Null when the ad is not in the synced account.
+ */
+export async function sourceForAd(businessId: string, adId: string): Promise<BookingSource | null> {
+  if (!isAdId(adId)) return null;
+  const campaign = await campaignForAd(businessId, adId);
+  return campaign ? { ...campaign, adId, origin: "messenger" } : null;
+}
+
 /** What a link token looks like: 12 URL-safe characters, as `newLinkToken` makes. */
 const LINK_TOKEN = /^[A-Za-z0-9_-]{12}$/;
 
