@@ -1,5 +1,6 @@
 import "server-only";
 
+import { formatManila } from "@/lib/booking-slots";
 import { sendPageMessage, type MetaOutcome } from "@/lib/meta/client";
 import { MESSENGER_TEXT_LIMIT, fillAutoReply } from "@/lib/messenger-auto-reply";
 import { readPageTokenFor } from "./ad-account";
@@ -130,6 +131,46 @@ export async function sendStaffMessage(psid: string, text: string): Promise<Send
   const chat = await findConversation(psid);
   if (!chat) return { ok: false, error: "That Messenger chat is no longer on file. Reload the inbox." };
   return deliver(chat.businessId, chat, body);
+}
+
+/** "test", "Test", "TEST!" — a message that only asks whether the Page answers. */
+export function isTestMessage(text: string): boolean {
+  return /^test[.!?\s]*$/i.test(text.trim());
+}
+
+/**
+ * The answer to a customer typing "test": proof, in Messenger, that their
+ * message reached AEGIS and that AEGIS can answer from the Page. It says which
+ * ad the chat is credited to and carries the chat's own booking link, so one
+ * message checks the whole path. Sent every time, unlike the first reply.
+ * A failure is written to the server log, since there is no one to show it to.
+ */
+export async function sendTestReply(
+  businessId: string,
+  psid: string,
+  base: string | null,
+): Promise<void> {
+  try {
+    const conversations = await messengerConversationsCollection();
+    const chat = await conversations.findOne({ businessId, psid });
+    if (!chat) return;
+
+    const link = await bookingLinkFor(businessId, psid, base);
+    const text = [
+      `AEGIS test reply: your message reached AEGIS on ${formatManila(new Date())}, and this reply was sent from the Page.`,
+      chat.campaignId
+        ? `This chat is credited to the ad campaign "${chat.campaignName || chat.campaignId}".`
+        : chat.adId
+          ? `This chat started from ad ${chat.adId}, which is not in the synced ad account.`
+          : "This chat did not start from an ad.",
+      link.ok ? `Booking link for this chat: ${link.url}` : `No booking link: ${link.error}`,
+    ].join("\n\n");
+
+    const sent = await deliver(businessId, chat, text);
+    if (!sent.ok) console.error("[messenger] test reply not sent:", sent.error);
+  } catch (error) {
+    console.error("[messenger] test reply failed:", error instanceof Error ? error.message : error);
+  }
 }
 
 /**

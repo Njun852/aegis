@@ -5,7 +5,12 @@ import {
   recordWebhookEvent,
   storeMessage,
 } from "@/lib/dal/messenger";
-import { autoReplyToChat, publicBase } from "@/lib/dal/messenger-send";
+import {
+  autoReplyToChat,
+  isTestMessage,
+  publicBase,
+  sendTestReply,
+} from "@/lib/dal/messenger-send";
 import { readMessages, verifySignature, type MetaWebhookPayload } from "@/lib/meta/webhook";
 
 /**
@@ -105,7 +110,13 @@ export async function POST(request: Request) {
     if (outcome.stored && !message.fromPage) {
       const owner = businessId;
       const base = publicBase(requestOrigin(request));
-      after(() => autoReplyToChat(owner, message.psid, base));
+      // "test" is a check of the whole path, answered every time; it takes
+      // the place of the first reply rather than adding a second message.
+      after(() =>
+        isTestMessage(message.text)
+          ? sendTestReply(owner, message.psid, base)
+          : autoReplyToChat(owner, message.psid, base),
+      );
     }
   }
 
