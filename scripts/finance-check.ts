@@ -8,10 +8,18 @@
  * 850,000, margin 30.4%), with records from other months, void ones and
  * unpaid ones mixed in, and checks it against a total made by hand.
  *
- * Part two proves the Financial Standing Report: balances from opening plus
+ * Part two-b proves the Financial Standing Report on the owner's own July 2026
+ * cash flow statement: every section total, total expenses 1,500,689.06 and
+ * net income 316,208.61, the same as the Income Report, with receivables and
+ * payables left out.
+ *
+ * Part two proves what is held and owed on a day: balances from opening plus
  * payments, transfers that move money without changing the total, what is
  * still owed on a day, the position worked out independently, and that one
  * account cannot be counted twice.
+ *
+ * Part two-c is the cost of sales: the costing sheet counts every purchase
+ * once, whether or not it was billed, by any of the ways a bill can be for it.
  *
  * Part three covers AR aging and the 90+ day control, part four the AP status
  * groups, part five the Manila periods and report titles.
@@ -34,6 +42,23 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { MongoClient } from "mongodb";
 import { FINANCE_INDEXES } from "@/lib/data/finance";
+import {
+  EXPENSE_SECTIONS,
+  FEE_LINE,
+  STATEMENT_ORDER,
+  categoryFor,
+  defaultSection,
+  expenseParts,
+  grossCents,
+  placeExpense,
+  sectionFigure,
+  statementChanges,
+  statementFigures,
+  type StatementBill,
+} from "@/lib/expenses";
+import { costSheetRows, settleCosts } from "@/lib/cost-of-sales";
+import { allPurchases } from "@/lib/purchase-records";
+import { figureAt, holdRows } from "@/lib/figure-rows";
 import { inventedNumbers, parseFinanceSummary, summaryFacts } from "@/lib/finance-summary";
 import { INTAKE_SCHEMA, intakeDay, intakePostProblem, intakeReviewReasons, parseIntakeExtraction } from "@/lib/finance-intake";
 import {
@@ -104,7 +129,7 @@ import {
 import { PAYMENT_TYPES, paymentTypeProblem, pickPaymentType, suggestPaymentTypes, tidyPaymentType } from "@/lib/payment-types";
 import { dailySales, saleLabel, saleParticulars } from "@/lib/daily-sales";
 import { bareDocNumber, clientKey, docTypeOf, nextDocNumber, resolveDocTypes, storedDocNumber } from "@/lib/finance-clients";
-import type { ArFollowUp, DailySale, ExpenseCategory, MoneyAccount } from "@/types";
+import type { ArFollowUp, BillDocument, DailySale, ExpenseCategory, ExpenseSection, JobOrderDocument, MoneyAccount, ReceiptDocument } from "@/types";
 
 const peso = (amount: number) => Math.round(amount * 100);
 
@@ -583,6 +608,188 @@ const after = standingFigures("2026-09-30", accounts, [...payments, payment("PY-
 assert.deepEqual(standingChanges(frozenStanding, after), [], "a payment dated after the month-end does not touch its report");
 console.log("✓ corrections: changes since a report are found record by record, and only for that month");
 
+// ---- Part two-b: the Financial Standing Report, the cash flow statement ------
+
+// The owner's July 2026 sheet, line by line; people's names are left out.
+const JULY: [ExpenseSection, string, number][] = [
+  ["other", "Utility bills", 14_230.23],
+  ["costing", "Purchases / cost of sales (mechanical)", 608_808.27],
+  ["payroll", "Incentives", 27_750],
+  ["payroll", "Salaries & wages", 145_433.07],
+  ["payroll", "Cash advance", 30_000],
+  ["payroll", "Job order pay", 4_550],
+  ["check", "Rental fee", 164_800],
+  ["check", "Payment through bank account", 25_101.16],
+  ["check", "Deposit to PNB account", 100_000],
+  ["check", "Loan payment", 6_970.31],
+  ["check", "Purchases paid by check", 6_200],
+  ["check", "purchases  paid by CHECK", 6_850],
+  ["check", "Forms and booklets", 1_850],
+  ["owner", "Monthly payment", 36_528.84],
+  ["owner", "Bank", 95_072.13],
+  ["owner", "School", 58_157.49],
+  ["owner", "Refund of expenses", 5_911],
+  ["owner", "House allowance", 50_000],
+  ["owner", "Credit card", 38_018.56],
+  ["owner", "Online expenses", 11_732],
+  ["taxes", "0619-E", 500],
+  ["petty-cash", "Mechanical outsource expenses", 32_406.8],
+  ["petty-cash", "Office expenses", 17_668.25],
+  ["petty-cash", "Snacks / lunch (admin and mechanic)", 6_500],
+  ["petty-cash", "Referral fee", 5_150.95],
+  ["petty-cash", "Allowance", 500],
+];
+const julyBills: StatementBill[] = JULY.map(([section, line, pesos], index) => ({
+  ...bill(`BL-J${index}`, "2026-07-15", pesos, categoryFor(section, line)),
+  section,
+  line,
+}));
+const julySales = [invoice("INV-J1", "2026-07-10", 1_000_000), invoice("INV-J2", "2026-07-31", 816_897.67), invoice("INV-J3", "2026-08-01", 5_000)];
+// Nothing here is paid, and some of it would be payable: the statement does not care.
+const july = statementFigures("2026-07", julySales, [...julyBills, { ...bill("BL-VOID", "2026-07-02", 999, "other", "2026-07-02", "void") }]);
+const sectionOf = (key: ExpenseSection) => july.sections.find((section) => section.key === key)!;
+assert.equal(july.sales.cents, peso(1_816_897.67));
+assert.equal(sectionOf("costing").cents + sectionOf("payroll").cents + sectionOf("other").cents, peso(830_771.57), "the sheet's first block");
+assert.equal(sectionOf("check").cents, peso(311_771.47));
+assert.equal(sectionOf("owner").cents, peso(295_420.02));
+assert.equal(sectionOf("taxes").cents, peso(500));
+assert.equal(sectionOf("petty-cash").cents, peso(62_226));
+assert.equal(july.expensesCents, peso(1_500_689.06));
+assert.equal(july.netIncomeCents, peso(316_208.61));
+assert.equal(grossCents(july), peso(1_816_897.67 - 608_808.27));
+console.log("✓ the owner's July 2026 statement: each section, expenses 1,500,689.06, net income 316,208.61");
+
+assert.deepEqual(july.sections.map((section) => section.key), STATEMENT_ORDER, "printed in the sheet's order");
+assert.equal(sectionOf("check").lines.filter((line) => /purchases/i.test(line.label)).length, 1, "one line however it was typed");
+assert.equal(sectionOf("payroll").lines[0].label, "Salaries & wages", "the usual lines first");
+assert.equal(july.netIncomeCents, incomeFigures("2026-07", julySales, julyBills).netIncomeCents, "the Income Report's own net income");
+for (const section of july.sections) {
+  assert.equal(sectionFigure(section).cents, section.cents);
+  assert.ok(section.lines.every((line) => figureAddsUp(line.figure)));
+}
+assert.equal(expenseParts(july).reduce((sum, part) => sum + part.figure.cents, 0), july.expensesCents);
+assert.equal(new Set(expenseParts(july).map((part) => part.label)).size, expenseParts(july).length, "each drill-down part has its own name");
+
+// Where an expense nobody placed goes, and that paying it later never moves it.
+assert.equal(defaultSection({ category: "other", cash: true }), "petty-cash");
+assert.equal(defaultSection({ category: "parts", receiptRef: "GR-1", cash: true }), "costing", "a supplier receipt is a cost of sales however it was paid");
+assert.equal(defaultSection({ category: "payroll", cash: false }), "payroll");
+assert.equal(defaultSection({ category: "rent", cash: false }), "other");
+const unplaced = { ...bill("BL-U", "2026-07-03", 100, "utilities"), receiptRef: undefined };
+const voucher = (paidOn: string) => [{ paidOn, status: "recorded" as const, pcvNo: "PCV.N0.0000001" }];
+assert.equal(placeExpense(unplaced, voucher("2026-07-03")).section, "petty-cash");
+assert.equal(placeExpense(unplaced, voucher("2026-08-20")).section, "other", "a late payment leaves a reported month alone");
+assert.deepEqual(placeExpense({ ...unplaced, section: "check", line: "" }, []), { section: "check", line: "Payee BL-U" });
+assert.equal(new Set(EXPENSE_SECTIONS.map((section) => section.key)).size, STATEMENT_ORDER.length, "every section is on the statement");
+
+// A fee is an expense of its own line, and the two reports still agree.
+const feePaid = [{ ref: "PY-F", accountRef: "MA-1", fee: { cents: peso(25), kind: "bank" as const }, paidOn: "2026-07-20", note: "", status: "recorded" as const }];
+const withFee = statementFigures("2026-07", julySales, julyBills, feePaid);
+assert.equal(withFee.netIncomeCents, july.netIncomeCents - peso(25));
+assert.equal(withFee.sections.find((section) => section.key === "other")!.lines.find((line) => line.label === FEE_LINE)!.figure.cents, peso(25));
+
+// Changes since a report froze it, and the year.
+assert.deepEqual(statementChanges(july, statementFigures("2026-07", julySales, julyBills)), []);
+const movedBill = julyBills.map((entry) => (entry.ref === "BL-J0" ? { ...entry, section: "check" as const } : entry));
+assert.deepEqual(
+  statementChanges(july, statementFigures("2026-07", julySales, movedBill)).map((change) => change.label),
+  ["Bills and other expenses", "Expenses through check"],
+  "an expense moved to another section is flagged on both",
+);
+assert.equal(statementFigures("2026", julySales, julyBills).netIncomeCents, july.netIncomeCents + peso(5_000));
+
+// A long line is sent without its rows and found again by its path.
+const many = statementFigures("2026-07", [], Array.from({ length: 200 }, (_, index) => ({ ...bill(`BL-M${index}`, "2026-07-01", 1, "payroll"), section: "payroll" as const })));
+const held = holdRows(many, { from: "statement", period: "2026-07" }, "statement");
+const heldLater = held.sections[0].lines[0].figure.later!;
+assert.equal(heldLater.count, 200);
+assert.equal(figureAt({ statement: many }, heldLater.path)!.rows.length, 200);
+console.log("✓ statement: same net income as the Income Report, lines merged, unplaced expenses sorted, changes flagged, long lines fetched");
+
+// ---- Part two-c: cost of sales, from the costing sheet ------------------------
+
+const receiptOf = (ref: string, receivedDate: string, supplierRef: string, receiptNo: string, pesos: number[], over: object = {}) =>
+  ({
+    ref,
+    supplierRef,
+    receiptNo,
+    receivedDate,
+    lines: pesos.map((price, index) => ({ id: `${ref}-${index}`, description: `Part ${index}`, qty: 2, unit: "PC", unitCostCents: peso(price), moveRef: "MV-1", purpose: { use: "stock", jobOrderRef: null, jobLineId: null } })),
+    ...over,
+  }) as unknown as ReceiptDocument;
+const supplierNames = new Map([["SP-1", "Sanden"], ["SP-2", "Athren"]]);
+const boughtDocs = [
+  receiptOf("GR-1", "2026-07-05", "SP-1", "4842", [500, 250]), // 1,500, billed from its receipt
+  receiptOf("GR-2", "2026-07-06", "SP-2", "DR 77", [100]), // 200, a bill typed by hand has its number
+  receiptOf("GR-3", "2026-07-07", "SP-1", "", [50]), // 100, never billed
+  receiptOf("GR-4", "2026-07-08", "SP-1", "900", [1_000], { noBill: { reason: "Billed on BL-904" } }), // 2,000
+  receiptOf("GR-5", "2026-07-09", "SP-2", "55", [400]), // 800, owed since before the books
+  receiptOf("GR-6", "2026-08-01", "SP-2", "56", [10]), // August
+];
+// A job's parts: one with its invoice (GR-7), one with a PO No. on the quotation, one from stock, one only quoted.
+const jobLineOf = (id: string, over: object) => ({ id, section: "parts", description: id, qty: 1, unit: "PC", unitPriceCents: peso(900), quotedCostCents: peso(300), po: "", quotedSupplier: "", sku: null, stock: null, ...over });
+const jobDoc = {
+  ref: "JO-1",
+  status: "Open",
+  createdAt: new Date("2026-07-10T02:00:00Z"),
+  billTo: { name: "Customer", company: "" },
+  vehicle: { plate: "ABC 123", makeModel: "Hilux" },
+  drNos: [],
+  discountCents: 0,
+  lines: [
+    jobLineOf("ticked", { po: "37345" }),
+    jobLineOf("po", { po: "37346" }),
+    jobLineOf("shelf", { stock: { quantity: 1, costCents: peso(60), batches: [] } }),
+    jobLineOf("quoted", {}),
+  ],
+} as unknown as JobOrderDocument;
+const forTheJob = receiptOf("GR-7", "2026-07-11", "SP-1", "4850", [], {
+  lines: [{ id: "x", description: "ticked", qty: 1, unit: "PC", unitCostCents: peso(320), moveRef: "MV-2", purpose: { use: "job", jobOrderRef: "JO-1", jobLineId: "ticked" } }],
+});
+const purchases = allPurchases([...boughtDocs, forTheJob], [jobDoc], supplierNames);
+const costBill = (ref: string, day: string, pesos: number, over: Partial<BillDocument>) => ({ ...bill(ref, day, pesos, "parts"), ...over }) as StatementBill & BillDocument;
+const costBills = [
+  costBill("BL-C1", "2026-07-20", 1_650, { receiptRef: "GR-1", payee: "Sanden", supplierRef: "SP-1" }), // 150 of freight on top
+  costBill("BL-C2", "2026-07-06", 200, { payee: "athren ", reference: "CSI 77" }),
+  costBill("BL-904", "2026-07-08", 2_000, { payee: "Sanden", reference: "901" }),
+  costBill("BL-C5", "2026-06-30", 800, { receiptRef: "GR-5", opening: true }),
+  costBill("BL-C6", "2026-07-12", 75, { payee: "Machine shop", reference: "4850", category: "contractors" }), // another supplier's 4850
+  costBill("BL-C7", "2026-07-15", 100, { payee: "Sanden", reference: "" }), // no number to go by
+  costBill("BL-C8", "2026-12-20", 200, { payee: "Athren", reference: "77" }), // a number used again months later
+  costBill("BL-C9", "2026-07-05", 999, { payee: "Sanden", reference: "4842", status: "void" }),
+];
+const settled = settleCosts(purchases, boughtDocs, costBills);
+assert.deepEqual(
+  settled.purchases.map((entry) => [entry.ref, entry.amountCents]),
+  [["GR-1", peso(1_500)], ["GR-2", peso(200)], ["GR-3", peso(100)], ["GR-4", peso(2_000)], ["GR-6", peso(20)], ["GR-7", peso(320)], ["JO-1", peso(300)]],
+  "each purchase once: the PO on the quotation counts, stock and quoted parts do not, nor does what was owed before the books",
+);
+assert.deepEqual(
+  settled.bills.filter((entry) => entry.status !== "void").map((entry) => [entry.ref, entry.amountCents]),
+  [["BL-C1", peso(150)], ["BL-C5", peso(800)], ["BL-C6", peso(75)], ["BL-C7", peso(100)], ["BL-C8", peso(200)]],
+  "a bill for a purchase counts only what is beyond it",
+);
+assert.equal(costBills[0].amountCents, peso(1_650), "what is owed is untouched");
+
+const cost = statementFigures("2026-07", julySales, settled.bills, [], settled.purchases);
+const costing = cost.sections.find((section) => section.key === "costing")!;
+assert.equal(costing.cents, peso(1_500 + 200 + 100 + 2_000 + 320 + 300 + 150 + 75 + 100));
+assert.equal(grossCents(cost), cost.sales.cents - costing.cents, "less: cost of sales");
+assert.equal(cost.netIncomeCents, incomeFigures("2026-07", julySales, settled.bills, [], settled.purchases).netIncomeCents);
+assert.ok(figureAddsUp(sectionFigure(costing)));
+// The sheet Finance shows adds up to that line.
+const entered = settled.bills.filter((entry) => entry.status !== "void" && !entry.opening && entry.billDate.startsWith("2026-07")).map((entry) => ({
+  kind: "bill" as const, ref: entry.ref, dateKey: entry.billDate, payee: entry.payee, reference: entry.reference, remarks: "", section: "costing" as const, line: "Purchases", amountCents: entry.amountCents, state: "Unpaid" as const, paidFrom: "", voucher: "",
+}));
+const sheetRows = costSheetRows(settled.purchases, entered, "2026-07");
+assert.equal(sheetRows.reduce((sum, row) => sum + (row.totalCents ?? 0), 0), costing.cents, "the sheet's total is the statement's cost of sales");
+assert.ok(sheetRows.every((row, index) => index === 0 || sheetRows[index - 1].date >= row.date), "newest first");
+// Entering the quotation part's invoice moves it to its receipt; it is never in twice.
+const poBought = receiptOf("GR-8", "2026-07-12", "SP-1", "4851", [], { lines: [{ ...forTheJob.lines[0], id: "y", description: "po", purpose: { use: "job", jobOrderRef: "JO-1", jobLineId: "po" } }] });
+assert.ok(!settleCosts(allPurchases([...boughtDocs, forTheJob, poBought], [jobDoc], supplierNames), [], []).purchases.some((entry) => entry.ref === "JO-1"));
+assert.equal(allPurchases([], [{ ...jobDoc, status: "Cancelled" }], supplierNames).length, 0, "a cancelled job buys nothing");
+console.log("✓ cost of sales: the costing sheet, each purchase once, a bill for one only what is beyond it");
+
 // The AI summary may only repeat figures the frozen report contains.
 const frozenIncome = {
   kind: "income" as const, period: "2026-09", revision: 1, income: september, accountNames: {}, businessName: "TEST", reason: "",
@@ -607,6 +814,9 @@ const standingFacts = summaryFacts({
 });
 assert.ok(JSON.stringify(standingFacts).includes("₱ 2,327,000.00"), "the standing summary sees the position");
 assert.equal("sales" in standingFacts, false, "a standing summary is not given income figures");
+const statementFacts = summaryFacts({ ...frozenIncome, kind: "standing" as const, period: "2026-07", income: undefined, statement: july });
+assert.ok(JSON.stringify(statementFacts).includes("₱ 316,208.61"), "the summary sees the net income");
+assert.equal(/Payee|House allowance|receivable|payable/i.test(JSON.stringify(statementFacts)), false, "sections only: no lines, names or amounts owed");
 console.log("✓ AI summary: totals only, no names or records; any figure not in the report rejects the answer");
 
 assert.equal(reportTitle("income", "2026-09", 1), "September 2026 Income Report - Revision 1");
@@ -745,7 +955,6 @@ const entry = {
   party: "",
   reference: "",
   description: "",
-  category: null,
 };
 assert.equal(moneyEntryProblem(entry, "2026-10-24"), null, "owner's money needs no name or description");
 assert.notEqual(moneyEntryProblem({ ...entry, direction: "out" }, "2026-10-24"), null, "owner's money in is not money out");
@@ -753,16 +962,16 @@ assert.notEqual(moneyEntryProblem({ ...entry, paidOn: "2026-10-25" }, "2026-10-2
 assert.notEqual(moneyEntryProblem({ ...entry, nature: "sale", party: "Walk-in" }, "2026-10-24"), null, "a sale needs its receipt number");
 assert.equal(moneyEntryProblem({ ...entry, nature: "sale", party: "Walk-in", reference: "OR 1001" }, "2026-10-24"), null);
 assert.notEqual(
-  moneyEntryProblem({ ...entry, direction: "out", nature: "expense", party: "Petron" }, "2026-10-24"),
+  moneyEntryProblem({ ...entry, direction: "out", nature: "expense" as never, party: "Petron" }, "2026-10-24"),
   null,
-  "an expense needs its category",
+  "a cost is entered on Expenses, not as money out",
 );
 assert.notEqual(moneyEntryProblem({ ...entry, nature: "other-in" }, "2026-10-24"), null, "other money says what it is");
 assert.notEqual(moneyEntryProblem({ ...entry, nature: "loan-received" }, "2026-10-24"), null, "a loan names its lender");
 assert.deepEqual(
   MONEY_NATURES.filter((item) => item.effect !== "none").map((item) => item.key),
-  ["sale", "expense"],
-  "only a sale and an expense touch Income",
+  ["sale"],
+  "only a sale touches Income",
 );
 
 const capital = payment("PY-M1", "MA-BDO", "in", 20_000, "2026-10-10", { nature: "owner-capital", party: "Owner" });
@@ -778,7 +987,7 @@ assert.equal(
   "owner's money is neither income nor expense",
 );
 assert.ok(moneyAfter.bank.rows.some((row) => row.ref === "PY-M1" && row.label.startsWith("Owner's money in · Owner")));
-console.log("✓ money in and out: owner's money and loans move a balance only; a sale or expense is an invoice or bill");
+console.log("✓ money in and out: owner's money and loans move a balance only; a sale is an invoice, a cost goes on Expenses");
 
 // Invoice and receipt intake.
 const schema = INTAKE_SCHEMA as { required: string[]; properties: Record<string, unknown> };

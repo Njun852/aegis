@@ -19,7 +19,7 @@ import {
   updateAccount,
   voidPayment,
 } from "@/lib/dal/finance-accounts";
-import { createBill, listBills, recordBillPayment, setReceiptNoBill, updateBill, voidBill, voidBillPayment } from "@/lib/dal/finance-bills";
+import { createBill, listBills, listExpenseLines, recordBillPayment, setReceiptNoBill, updateBill, voidBill, voidBillPayment } from "@/lib/dal/finance-bills";
 import { issueRevision } from "@/lib/dal/finance-close";
 import { loadFigureRows, loadReport } from "@/lib/dal/finance-reports";
 import { generateFinanceSummary } from "@/lib/ai/finance-summary";
@@ -42,6 +42,7 @@ import { billMatches, customerOf, invoiceMatches, matchingClients, supplierOf } 
 import { setClientDocType } from "@/lib/dal/finance-clients";
 import { isDocType } from "@/lib/finance-clients";
 import { EXPENSE_CATEGORIES, FEE_KINDS, MONEY_NATURES } from "@/lib/finance";
+import { EXPENSE_LINE_MAX, isExpenseSection } from "@/lib/expenses";
 import { PAYMENT_TYPE_MAX_LENGTH } from "@/lib/payment-types";
 import { PCV_MAX_LENGTH } from "@/lib/pcv";
 import { readFee } from "@/lib/read-fee";
@@ -54,6 +55,7 @@ import type {
   CollectionInput,
   DuplicateMatch,
   ExpenseCategory,
+  ExpenseSection,
   FeeKind,
   FeeRuleInput,
   FigureSource,
@@ -251,6 +253,8 @@ function readBill(raw: BillInput): Omit<BillInput, "supplierRef" | "receiptRef" 
     dueDate: text(raw.dueDate, 10),
     amountCents: cents(raw.amountCents),
     category: CATEGORIES.includes(raw.category) ? raw.category : ("" as ExpenseCategory),
+    section: isExpenseSection(raw.section) ? raw.section : null,
+    line: text(raw.line, EXPENSE_LINE_MAX),
     responsiblePerson: text(raw.responsiblePerson, 80),
     remarks: text(raw.remarks, 600),
   };
@@ -267,6 +271,7 @@ export async function createBillAction(raw: BillInput): Promise<Result<{ ref: st
             paidOn: text(raw.paidFrom.paidOn, 10),
             fee: readFee(raw.paidFrom.fee),
             pcvNo: text(raw.paidFrom.pcvNo, PCV_MAX_LENGTH),
+            papers: readPapers(raw.paidFrom.papers),
           }
         : null;
     const ref = await createBill(
@@ -321,6 +326,12 @@ export async function payBillAction(ref: string, raw: BillPaymentInput): Promise
 export async function nextPcvAction(): Promise<Result<{ pcvNo: string | null }>> {
   await requireModule("finance");
   return guard(async () => ({ ok: true, pcvNo: await nextPcvNumber() }));
+}
+
+/** The statement lines already used in each section, for an expense form to offer again. */
+export async function expenseLinesAction(): Promise<Result<{ lines: Partial<Record<ExpenseSection, string[]>> }>> {
+  await requireModule("finance");
+  return guard(async () => ({ ok: true, lines: await listExpenseLines() }));
 }
 
 /** Administrators only: a void bill leaves the month's costs. */
@@ -538,8 +549,7 @@ const NATURES: MoneyNature[] = MONEY_NATURES.map((entry) => entry.key);
 
 /**
  * Money In or Money Out entered on its own. A sale becomes an invoice
- * collected the same day and an expense a bill paid the same day; the rest
- * move a balance only. Anyone with Finance can enter one, as with a transfer.
+ * collected the same day; the rest move a balance only. Anyone with Finance can enter one, as with a transfer.
  */
 export async function recordMoneyAction(raw: MoneyEntryInput): Promise<Result<MoneyEntryResult>> {
   await requireModule("finance");
@@ -556,7 +566,6 @@ export async function recordMoneyAction(raw: MoneyEntryInput): Promise<Result<Mo
         party: text(raw.party, 120),
         reference: text(raw.reference, 80),
         description: text(raw.description, 600),
-        category: CATEGORIES.includes(raw.category as ExpenseCategory) ? raw.category : null,
         pcvNo: text(raw.pcvNo, PCV_MAX_LENGTH),
         paymentType: text(raw.paymentType, PAYMENT_TYPE_MAX_LENGTH),
         confirmedDuplicates: refs(raw.confirmedDuplicates),
@@ -742,6 +751,7 @@ export async function figureRowsAction(source: FigureSource, path: string): Prom
       source !== null &&
       ((source.from === "standing" && typeof source.asOf === "string" && isDateKey(source.asOf)) ||
         (source.from === "income" && typeof source.month === "string" && isMonthKey(source.month)) ||
+        (source.from === "statement" && typeof source.period === "string" && isMonthKey(source.period)) ||
         (source.from === "report" &&
           Number.isInteger(source.revision) &&
           typeof source.period === "string" &&

@@ -302,10 +302,10 @@ export function OwnerBoardView({ board }: { board: OwnerBoard }) {
       rows: [
         { label: "Sales today", value: formatMoney(salesToday, false), tone: "plain", pick: (business) => business.salesByDay[business.salesByDay.length - 1] ?? 0, href: "/finance" },
         {
-          label: "Position",
-          value: formatMoney(totals.positionCents, false),
-          tone: totals.positionCents < 0 ? "bad" : "plain",
-          pick: (business) => business.figures.positionCents,
+          label: "Net income, month",
+          value: formatMoney(totals.netIncomeCents, false),
+          tone: totals.netIncomeCents < 0 ? "bad" : "plain",
+          pick: (business) => business.figures.netIncomeCents,
           href: "/finance?tab=standing",
         },
         { label: "Receivable", value: formatMoney(totals.receivableCents, false), tone: "plain", pick: (business) => business.figures.receivableCents, href: "/finance?tab=receivables" },

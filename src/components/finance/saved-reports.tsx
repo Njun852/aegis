@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { issueRevisionAction } from "@/app/actions/finance";
+import { CARD } from "@/components/costing/records-panel";
 import { INPUT, Modal, Notice } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button } from "@/components/ui";
@@ -13,16 +14,7 @@ import { formatQuoteDay } from "@/lib/quotations";
 import { rowHref } from "./drill-down";
 import { FrozenReport, pdfHref } from "./frozen-report";
 import type { FinanceSummary } from "@/lib/finance-summary";
-import type { ArchiveMonth, FigureChange, FinanceReportKind, FinanceReportView, ReportRevision } from "@/types";
-
-const CARD = {
-  background: "var(--surface-card)",
-  border: "1px solid var(--border-default)",
-  borderRadius: "var(--radius-lg)",
-  boxShadow: "var(--shadow-card)",
-  padding: "14px 16px",
-  minWidth: 0,
-};
+import type { ArchiveMonth, FigureChange, FinanceReportKind, FinanceReportView, MonthKey, ReportRevision } from "@/types";
 
 const KIND_NAME: Record<FinanceReportKind, string> = {
   income: "Monthly Income Report",
@@ -39,17 +31,21 @@ function stamp(iso: string): string {
 }
 
 /**
- * The archive of month-end reports, by month: both reports, every revision,
- * each viewable and downloadable as it was frozen. A month whose records
- * changed after its report is flagged with exactly what changed; an
- * administrator reviews it and issues the next revision with a reason.
+ * The reports kept for the month open on Standing, and for December its year's:
+ * every revision, each viewable and downloadable as it was frozen. Folded away
+ * until the records change after a report was made; then it opens, and an
+ * administrator reviews exactly what changed and issues the next revision
+ * with a reason.
  */
-export function ReportsPanel({
+export function SavedReports({
+  month: shownMonth,
   archive,
   openReport,
   openSummary,
   aiReady,
 }: {
+  month: MonthKey;
+  /** The month's own entry, after its year's when there is one. */
   archive: ArchiveMonth[];
   openReport: FinanceReportView | null;
   openSummary: FinanceSummary | null;
@@ -61,39 +57,30 @@ export function ReportsPanel({
   const [pending, startTransition] = useTransition();
   const [, startNavigation] = useTransition();
 
+  const needsReview = archive.some((month) => month.incomeChanges.length > 0 || month.standingChanges.length > 0);
   const view = (revision: ReportRevision | null) =>
     startNavigation(() =>
       router.replace(
-        revision ? `/finance?tab=reports&report=${revision.kind}:${revision.period}:${revision.revision}` : "/finance?tab=reports",
+        `/finance?tab=standing&month=${shownMonth}${revision ? `&report=${revision.kind}:${revision.period}:${revision.revision}` : ""}`,
         { scroll: false },
       ),
     );
 
   return (
     <>
-      <div className="flex flex-col gap-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span style={{ fontSize: "12.5px", color: "var(--text-secondary)", maxWidth: 640, textWrap: "pretty" }}>
-            Each month&apos;s two reports are made automatically after it ends (Manila time), and the two year-end reports after December
-            closes, all kept with their PDFs. A correction makes a new revision; earlier revisions stay as they were.
+      <details id="saved-reports" style={CARD} open={needsReview || undefined}>
+        <summary style={{ cursor: "pointer", fontSize: "13px", fontWeight: 700 }}>
+          Saved reports{" "}
+          <span style={{ fontWeight: 400, fontSize: "12px", color: "var(--text-muted)" }}>
+            {needsReview ? "records changed since they were made" : "as they were when the month closed, with their PDFs"}
           </span>
-          {/* No button: the server checks for reports due every 30 minutes, and on starting up. */}
-          <Badge tone="neutral" icon="clock">
-            Checked every 30 minutes
-          </Badge>
-        </div>
-
-        {archive.length === 0 && (
-          <div style={{ ...CARD, textAlign: "center", fontSize: "12.5px", color: "var(--text-muted)", padding: "30px 16px" }}>
-            No month has closed yet. Reports are made on the 1st for the month just ended, starting from the first month with finance records.
-          </div>
-        )}
-
+        </summary>
+        <div className="flex flex-col gap-3.5" style={{ marginTop: 12 }}>
         {archive.map((month) => {
           const changes = { income: month.incomeChanges, standing: month.standingChanges };
           return (
-            <section key={month.period} style={CARD} className="flex flex-col gap-3">
-              <h3 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "15px", fontWeight: 700 }}>{periodLabel(month.period)}</h3>
+            <section key={month.period} className="flex flex-col gap-2">
+              {archive.length > 1 && <h4 style={{ margin: 0, fontSize: "12.5px", fontWeight: 700 }}>{periodLabel(month.period)}</h4>}
               <div className="grid grid-cols-1 gap-3 wide:grid-cols-2">
                 {(["income", "standing"] as const).map((kind) => {
                   const revisions = month[kind];
@@ -108,7 +95,7 @@ export function ReportsPanel({
                         {changed && <Badge tone="negative">Records changed</Badge>}
                       </div>
                       <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
-                        {kind === "income" ? "Net income" : "Financial position"}{" "}
+                        {current.headline === "net-income" ? "Net income" : "Financial position"}{" "}
                         <strong style={{ color: "var(--text-primary)", fontVariantNumeric: "tabular-nums" }}>{formatMoney(current.headlineCents)}</strong>
                       </div>
                       <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
@@ -123,9 +110,9 @@ export function ReportsPanel({
                             PDF
                           </Button>
                         </a>
-                        {changed && (
-                          <Button size="sm" onClick={() => setReviewing({ slot: kind, month })}>
-                            Review changes
+                        {(changed || current.headline === "position") && (
+                          <Button size="sm" variant={changed ? "primary" : "secondary"} onClick={() => setReviewing({ slot: kind, month })}>
+                            {changed ? "Review changes" : "Reissue as sales less expenses"}
                           </Button>
                         )}
                       </div>
@@ -172,7 +159,11 @@ export function ReportsPanel({
             </section>
           );
         })}
-      </div>
+          <span style={{ fontSize: "11.5px", color: "var(--text-muted)", textWrap: "pretty" }}>
+            Made automatically after the month ends. A correction makes a new revision; earlier ones stay as they were.
+          </span>
+        </div>
+      </details>
 
       {openReport && <FrozenReport report={openReport} summary={openSummary} aiReady={aiReady} onClose={() => view(null)} />}
       {reviewing && (
@@ -237,7 +228,7 @@ function ReviewChanges({
 
   return (
     <Modal
-      title={`${periodLabel(month.period)} ${KIND_NAME[kind]}: changes since Revision ${current.revision}`}
+      title={`${periodLabel(month.period)} ${KIND_NAME[kind]}: ${changes.length > 0 ? `changes since Revision ${current.revision}` : `Revision ${current.revision + 1}`}`}
       icon="alert-triangle"
       width={720}
       onClose={onClose}
@@ -253,8 +244,10 @@ function ReviewChanges({
       }
     >
       <span style={{ fontSize: "12px", color: "var(--text-secondary)", textWrap: "pretty" }}>
-        Records dated in {month.annual ? month.period : periodLabel(month.period)} were entered, changed or voided after Revision {current.revision} was made. Check each line.
-        If it is a genuine correction, issue the next revision; Revision {current.revision} stays on record unchanged.
+        {changes.length > 0 &&
+          `Records dated in ${month.annual ? month.period : periodLabel(month.period)} were entered, changed or voided after Revision ${current.revision} was made. Check each line. If it is a genuine correction, issue the next revision; Revision ${current.revision} stays on record unchanged. `}
+        {current.headline === "position" &&
+          `Revision ${current.revision} shows the financial position, with receivables and payables. The next revision is the cash flow statement: sales less expenses.${changes.length > 0 ? "" : ` Revision ${current.revision} stays on record unchanged.`}`}
       </span>
       {changes.map((change) => (
         <section key={change.label} className="flex flex-col gap-1.5">

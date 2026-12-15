@@ -9,10 +9,10 @@ import dynamic from "next/dynamic";
  */
 
 export const OverviewPanel = dynamic(() => import("./overview-panel").then((mod) => mod.OverviewPanel));
-export const IncomePanel = dynamic(() => import("./income-panel").then((mod) => mod.IncomePanel));
 export const StandingPanel = dynamic(() => import("./standing-panel").then((mod) => mod.StandingPanel));
-export const ReportsPanel = dynamic(() => import("./reports-panel").then((mod) => mod.ReportsPanel));
+export const SavedReports = dynamic(() => import("./saved-reports").then((mod) => mod.SavedReports));
 export const DailySalesPanel = dynamic(() => import("./daily-sales-panel").then((mod) => mod.DailySalesPanel));
+export const ExpensesPanel = dynamic(() => import("./expenses-panel").then((mod) => mod.ExpensesPanel));
 export const PettyCashPanel = dynamic(() => import("./petty-cash-panel").then((mod) => mod.PettyCashPanel));
 export const AccountsPanel = dynamic(() => import("./accounts-panel").then((mod) => mod.AccountsPanel));
 export const IntakePanel = dynamic(() => import("./intake-panel").then((mod) => mod.IntakePanel));

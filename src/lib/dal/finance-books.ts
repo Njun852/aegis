@@ -1,21 +1,28 @@
 import "server-only";
 
 import { annualIncomeFigures, incomeFigures, standingAttention, standingFigures } from "@/lib/finance";
-import { monthDays } from "@/lib/finance-periods";
+import { settleCosts, type PurchaseNote } from "@/lib/cost-of-sales";
+import { statementFigures } from "@/lib/expenses";
+import { allPurchases } from "@/lib/purchase-records";
 import { getDb } from "./db";
 import type {
   AnnualIncomeFigures,
   BillDocument,
+  CostingRecord,
   DateKey,
   IncomeFigures,
   InvoiceDocument,
+  JobOrderDocument,
   MoneyAccount,
   MoneyAccountDocument,
   MonthKey,
   PaymentDocument,
+  ReceiptDocument,
   ReconciliationDocument,
   StandingAttention,
   StandingFigures,
+  StatementFigures,
+  SupplierDocument,
 } from "@/types";
 
 /**
@@ -38,6 +45,34 @@ export function toAccount(doc: MoneyAccountDocument): MoneyAccount {
 }
 
 /**
+ * Everything on the business's costing sheet, for the cost of sales, read by
+ * its id for the same reason `readBooksFor` is.
+ */
+export async function readPurchasesFor(businessId: string): Promise<{ records: CostingRecord[]; notes: PurchaseNote[] }> {
+  const db = await getDb();
+  const [receipts, jobs, suppliers] = await Promise.all([
+    db
+      .collection<ReceiptDocument>("receipts")
+      .find({ businessId })
+      .project<Pick<ReceiptDocument, "ref" | "supplierRef" | "poNumber" | "receiptNo" | "receivedDate" | "lines" | "noBill">>({
+        _id: 0,
+        ref: 1,
+        supplierRef: 1,
+        poNumber: 1,
+        receiptNo: 1,
+        receivedDate: 1,
+        lines: 1,
+        noBill: 1,
+      })
+      .sort({ receivedDate: 1, createdAt: 1 })
+      .toArray(),
+    db.collection<JobOrderDocument>("jobOrders").find({ businessId }).toArray(),
+    db.collection<SupplierDocument>("suppliers").find({ businessId }).project<{ ref: string; name: string }>({ _id: 0, ref: 1, name: 1 }).toArray(),
+  ]);
+  return { records: allPurchases(receipts, jobs, new Map(suppliers.map((doc) => [doc.ref, doc.name]))), notes: receipts };
+}
+
+/**
  * Every finance record of one business, read by its id. The month-end close
  * runs from a timer with no session, so it cannot use `tenantScope`; it names
  * the business explicitly, the way the Text Blast sweep does. Screens call
@@ -45,22 +80,37 @@ export function toAccount(doc: MoneyAccountDocument): MoneyAccount {
  */
 export async function readBooksFor(businessId: string) {
   const db = await getDb();
-  const [accountDocs, paymentDocs, invoiceDocs, billDocs, countDocs] = await Promise.all([
+  const [accountDocs, paymentDocs, invoiceDocs, billDocs, countDocs, bought] = await Promise.all([
     db.collection<MoneyAccountDocument>("moneyAccounts").find({ businessId }).toArray(),
     db.collection<PaymentDocument>("payments").find({ businessId, status: "recorded" }).toArray(),
     db.collection<InvoiceDocument>("invoices").find({ businessId }).toArray(),
     db.collection<BillDocument>("bills").find({ businessId }).toArray(),
     db.collection<ReconciliationDocument>("reconciliations").find({ businessId }).toArray(),
+    readPurchasesFor(businessId),
   ]);
-  return { accounts: accountDocs.map(toAccount), payments: paymentDocs, invoices: invoiceDocs, bills: billDocs, counts: countDocs };
+  return {
+    accounts: accountDocs.map(toAccount),
+    payments: paymentDocs,
+    invoices: invoiceDocs,
+    bills: billDocs,
+    counts: countDocs,
+    /** What counts as a cost: the purchases, and the bills less what they already count. `bills` is what is owed. */
+    costs: settleCosts(bought.records, bought.notes, billDocs),
+  };
 }
 
 export type Books = Awaited<ReturnType<typeof readBooksFor>>;
 
 export function incomeOf(books: Books, month: MonthKey): IncomeFigures {
-  return incomeFigures(month, books.invoices, books.bills, books.payments);
+  return incomeFigures(month, books.invoices, books.costs.bills, books.payments, books.costs.purchases);
 }
 
+/** Sales less expenses for a month or a year: what the Financial Standing Report shows and freezes. */
+export function statementOf(books: Books, period: string): StatementFigures {
+  return statementFigures(period, books.invoices, books.costs.bills, books.payments, books.costs.purchases);
+}
+
+/** What is held and owed on a day, for the Overview's lower tiles and its alerts. Not part of any report's net income. */
 export function standingOf(books: Books, asOf: DateKey): { standing: StandingFigures; attention: StandingAttention } {
   const standing = standingFigures(asOf, books.accounts, books.payments, books.invoices, books.bills);
   return { standing, attention: standingAttention(asOf, standing, books.invoices, books.bills, books.counts) };
@@ -68,12 +118,7 @@ export function standingOf(books: Books, asOf: DateKey): { standing: StandingFig
 
 /** The year's income with its twelve months: what the Annual Income Report freezes. */
 export function annualIncomeOf(books: Books, year: string): AnnualIncomeFigures {
-  return annualIncomeFigures(year, books.invoices, books.bills, books.payments);
-}
-
-/** Standing at the end of a month's last day: what the month-end report freezes. */
-export function monthEndStandingOf(books: Books, month: MonthKey) {
-  return standingOf(books, monthDays(month).last);
+  return annualIncomeFigures(year, books.invoices, books.costs.bills, books.payments, books.costs.purchases);
 }
 
 export function accountNamesOf(books: Books): Record<string, string> {
@@ -82,7 +127,8 @@ export function accountNamesOf(books: Books): Record<string, string> {
 
 /**
  * The first month anything is dated in: an account's opening, an invoice, a
- * bill or a payment. Null when the business has no finance records, so a
+ * bill or a payment. A purchase alone starts none: the costing records can go
+ * back further than the books. Null when the business has no finance records, so a
  * business that switched Finance on and entered nothing gets no empty reports.
  */
 export function firstMonthOf(books: Books): MonthKey | null {

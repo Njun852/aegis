@@ -152,6 +152,8 @@ export interface CashSheetRow {
   outCents: number;
   /** Money in; 0 for money out. */
   inCents: number;
+  /** The invoice or bill behind it, to open. */
+  linkedRef: string | null;
 }
 
 export interface CashSheetDay {
@@ -198,7 +200,7 @@ export function cashSheet(lines: AccountHistoryLine[], from: DateKey, to: DateKe
     }
     const outCents = line.amountCents < 0 ? -line.amountCents : 0;
     const inCents = line.amountCents > 0 ? line.amountCents : 0;
-    day.rows.push({ voucher: line.pcvNo ?? line.ref, particulars: line.particulars, paymentType: line.paymentType, outCents, inCents });
+    day.rows.push({ voucher: line.pcvNo ?? line.ref, particulars: line.particulars, paymentType: line.paymentType, outCents, inCents, linkedRef: line.linkedRef });
     day.outCents += outCents;
     day.inCents += inCents;
     day.endCents = line.balanceCents;

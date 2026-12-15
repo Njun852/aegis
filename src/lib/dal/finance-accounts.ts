@@ -154,7 +154,7 @@ export async function listAccountSummaries(asOf: DateKey = todayKey()): Promise<
 /**
  * One account's history, newest first, for its drawer: every line of its
  * balance, described in full, with the balance after it, who recorded it and
- * the documents behind it. A sale or expense entered as Money In or Out keeps
+ * the documents behind it. A sale or expense paid on the spot keeps
  * its documents on the invoice or bill it made, so those are shown here too.
  */
 export async function loadAccountHistory(accountRef: string, asOf: DateKey = todayKey()): Promise<AccountHistoryLine[]> {

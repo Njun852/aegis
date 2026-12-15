@@ -5,6 +5,7 @@ import { BookingForm } from "@/components/book/booking-form";
 import { Icon } from "@/components/ui";
 import { Unavailable } from "@/components/book/unavailable";
 import { TIMEZONE_LABEL, bookingWindow } from "@/lib/booking-slots";
+import { isLinkToken } from "@/lib/dal/messenger";
 import { bookableBusiness, readOpenDays } from "@/lib/dal/public-booking";
 
 export async function generateMetadata(props: PageProps<"/book/[slug]">): Promise<Metadata> {
@@ -21,6 +22,11 @@ export default async function BookPage(props: PageProps<"/book/[slug]">) {
   const { slug } = await props.params;
   const business = await bookableBusiness(slug);
   if (!business) return <Unavailable />;
+
+  // ?m= is a Messenger chat's own link. Only its shape is checked here; what it
+  // points at is read on the server when the request is sent.
+  const m = (await props.searchParams).m;
+  const chatToken = isLinkToken(m) ? m : null;
 
   const now = new Date();
   const openDays = await readOpenDays(business.businessId, now);
@@ -42,7 +48,7 @@ export default async function BookPage(props: PageProps<"/book/[slug]">) {
         retrieve your booking later.
       </p>
 
-      <BookingForm slug={slug} openDays={openDays} dateRange={bookingWindow(now)} />
+      <BookingForm slug={slug} openDays={openDays} dateRange={bookingWindow(now)} chatToken={chatToken} />
 
       <p className={styles.after}>
         Already sent a request?{" "}

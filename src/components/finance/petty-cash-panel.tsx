@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Fragment, useState, useTransition, type CSSProperties } from "react";
 import { CARD, Chip } from "@/components/costing/records-panel";
@@ -8,7 +9,8 @@ import { Button } from "@/components/ui";
 import { quickRanges, sheetDay, type CashSheet } from "@/lib/account-periods";
 import { rangeProblem } from "@/lib/costing-sheets";
 import { formatAmount, formatPeso } from "@/lib/quotations";
-import type { DateKey, MoneyAccountType } from "@/types";
+import { SHEET_AMOUNT, SHEET_CELL, SHEET_HEAD, SHEET_LINK, SHEET_RED, SHEET_RULED, SHEET_TABLE, SHEET_TEXT } from "./sheet-style";
+import type { DateKey, MoneyAccountType, MonthKey } from "@/types";
 
 /**
  * The shop's petty cash sheet, on screen, in the columns of its spreadsheet:
@@ -26,6 +28,7 @@ export function PettyCashPanel({
   sheet,
   from,
   to,
+  month,
   today,
 }: {
   accounts: { ref: string; name: string; type: MoneyAccountType }[];
@@ -33,6 +36,8 @@ export function PettyCashPanel({
   sheet: CashSheet | null;
   from: DateKey;
   to: DateKey;
+  /** The month the Expenses tab is on, kept as the days change. */
+  month: MonthKey;
   today: DateKey;
 }) {
   const router = useRouter();
@@ -47,7 +52,7 @@ export function PettyCashPanel({
   const problem = rangeProblem(typed.from, typed.to);
 
   const go = (next: { from: string; to: string; account: string | null }) => {
-    const query = new URLSearchParams({ tab: "petty", from: next.from, to: next.to });
+    const query = new URLSearchParams({ tab: "expenses", section: "petty-cash", month, from: next.from, to: next.to });
     if (next.account) query.set("account", next.account);
     startLoading(() => router.replace(`/finance?${query}`, { scroll: false }));
   };
@@ -73,6 +78,7 @@ export function PettyCashPanel({
 
   return (
     <section style={CARD}>
+      <h3 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "14px", fontWeight: 700 }}>Petty cash sheet</h3>
       <div className="flex flex-wrap items-end gap-x-4 gap-y-2.5">
         <label className="flex flex-col gap-1" style={LABEL}>
           Account
@@ -117,7 +123,7 @@ export function PettyCashPanel({
       </div>
 
       <div className="overflow-x-auto" style={{ opacity: loading ? 0.6 : 1 }}>
-        <table style={TABLE}>
+        <table style={SHEET_TABLE}>
           <colgroup>
             <col style={{ width: 96 }} />
             <col style={{ width: 150 }} />
@@ -129,7 +135,7 @@ export function PettyCashPanel({
           <thead>
             <tr>
               {COLUMNS.map((column) => (
-                <th key={column} scope="col" style={HEAD}>
+                <th key={column} scope="col" style={SHEET_HEAD}>
                   {column}
                 </th>
               ))}
@@ -142,45 +148,50 @@ export function PettyCashPanel({
               return (
                 <Fragment key={day.dateKey}>
                   <tr>
-                    <td style={{ ...CELL, color: RED, fontWeight: 700 }}>{sheetDay(day.dateKey)}</td>
-                    <td style={CELL} />
-                    <td style={{ ...CELL, textAlign: "right", fontWeight: 700 }}>BALANCE</td>
-                    <td style={CELL} />
-                    <td style={{ ...AMOUNT, fontWeight: 700, fontSize: "13.5px" }}>{formatAmount(beginningCents)}</td>
-                    <td style={CELL} />
+                    <td style={{ ...SHEET_CELL, color: SHEET_RED, fontWeight: 700 }}>{sheetDay(day.dateKey)}</td>
+                    <td style={SHEET_CELL} />
+                    <td style={{ ...SHEET_CELL, textAlign: "right", fontWeight: 700 }}>BALANCE</td>
+                    <td style={SHEET_CELL} />
+                    <td style={{ ...SHEET_AMOUNT, fontWeight: 700, fontSize: "13.5px" }}>{formatAmount(beginningCents)}</td>
+                    <td style={SHEET_CELL} />
                   </tr>
                   {day.rows.map((row, index) => {
                     // Money in (a refund, a replenishment) reads in red and adds to the beginning balance.
                     const received = row.inCents > 0;
                     return (
                       <tr key={`${row.voucher}-${index}`}>
-                        <td style={CELL} />
-                        <td style={{ ...CELL, fontWeight: 700 }}>{row.voucher}</td>
-                        <td style={{ ...CELL, textAlign: "left", whiteSpace: "normal", ...(received ? { color: RED } : {}) }}>
-                          {row.particulars.toUpperCase()}
+                        <td style={SHEET_CELL} />
+                        <td style={{ ...SHEET_CELL, fontWeight: 700 }}>{row.voucher}</td>
+                        <td style={{ ...SHEET_TEXT, ...(received ? { color: SHEET_RED } : {}) }}>
+                          {row.linkedRef ? (
+                            <Link href={linkedHref(row.linkedRef)} style={SHEET_LINK} title={`Open ${row.linkedRef}`}>
+                              {row.particulars.toUpperCase()}
+                            </Link>
+                          ) : (
+                            row.particulars.toUpperCase()
+                          )}
                         </td>
-                        <td style={AMOUNT}>{row.outCents ? formatAmount(row.outCents) : ""}</td>
-                        <td style={{ ...AMOUNT, color: RED }}>{received ? formatAmount(row.inCents) : ""}</td>
-                        <td style={CELL} />
+                        <td style={SHEET_AMOUNT}>{row.outCents ? formatAmount(row.outCents) : ""}</td>
+                        <td style={{ ...SHEET_AMOUNT, color: SHEET_RED }}>{received ? formatAmount(row.inCents) : ""}</td>
+                        <td style={SHEET_CELL} />
                       </tr>
                     );
                   })}
                   {/* The day's expenses, what there was to spend, and what is left. */}
                   <tr>
-                    <td style={CELL} />
-                    <td style={CELL} />
-                    <td style={CELL} />
-                    <td style={RULED}>{formatAmount(day.outCents)}</td>
-                    <td style={RULED}>{formatAmount(beginningCents + day.inCents)}</td>
-                    <td style={{ ...RULED, fontWeight: 700 }}>{formatAmount(day.endCents)}</td>
+                    <td style={SHEET_CELL} />
+                    <td style={SHEET_CELL} />
+                    <td style={SHEET_CELL} />
+                    <td style={SHEET_RULED}>{formatAmount(day.outCents)}</td>
+                    <td style={SHEET_RULED}>{formatAmount(beginningCents + day.inCents)}</td>
+                    <td style={{ ...SHEET_RULED, fontWeight: 700 }}>{formatAmount(day.endCents)}</td>
                   </tr>
-                  <Spacer columns={COLUMNS.length} />
                 </Fragment>
               );
             })}
             {sheet.days.length === 0 && (
               <tr>
-                <td colSpan={COLUMNS.length} style={{ ...CELL, padding: "30px 10px", color: "#666" }}>
+                <td colSpan={COLUMNS.length} style={{ ...SHEET_CELL, padding: "30px 10px", color: "#666" }}>
                   Nothing in or out of this account in these days.
                 </td>
               </tr>
@@ -198,45 +209,12 @@ export function PettyCashPanel({
   );
 }
 
-function Spacer({ columns }: { columns: number }) {
-  return (
-    <tr aria-hidden>
-      {Array.from({ length: columns }, (_, index) => (
-        <td key={index} style={{ ...CELL, height: 18, padding: 0 }} />
-      ))}
-    </tr>
-  );
+/** The expense or invoice behind a row, to open or correct. */
+function linkedHref(ref: string): string {
+  return ref.startsWith("INV-") ? `/finance?tab=receivables&invoice=${encodeURIComponent(ref)}` : `/finance?tab=payables&bill=${encodeURIComponent(ref)}`;
 }
-
-const RED = "#C00000";
 
 /** As the shop's sheet names them. */
 const COLUMNS = ["DATE", "PCV NO.", "REQST.", "AMOUNT EXPENSE", "BEGINNING BALANCE", "RUNNING BALANCE"];
 
 const LABEL: CSSProperties = { fontSize: "11px", color: "var(--text-muted)" };
-
-/** A sheet of paper, the same in either theme. */
-const TABLE: CSSProperties = {
-  width: "100%",
-  minWidth: 820,
-  borderCollapse: "collapse",
-  background: "#fff",
-  color: "#111",
-  fontSize: "12.5px",
-  fontVariantNumeric: "tabular-nums",
-};
-
-const CELL: CSSProperties = { border: "1px solid #d9d9d9", padding: "4px 8px", textAlign: "center", whiteSpace: "nowrap" };
-const HEAD: CSSProperties = {
-  ...CELL,
-  background: "#f3f3f3",
-  fontSize: "12px",
-  fontWeight: 700,
-  color: "#111",
-  whiteSpace: "normal",
-  lineHeight: "15px",
-  padding: "6px 8px",
-};
-/** Amounts sit in the middle of their column, as on the sheet. */
-const AMOUNT: CSSProperties = { ...CELL, fontSize: "13px" };
-const RULED: CSSProperties = { ...AMOUNT, borderTop: "2px solid #111" };

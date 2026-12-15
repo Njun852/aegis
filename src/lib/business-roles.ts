@@ -15,7 +15,7 @@ import type { BusinessRole, ModuleKey, UserRole } from "@/types";
 
 /** Powers beyond opening a module's screen. */
 export type Capability =
-  /** Finance's Overview, Income, Standing and Reports, and the report PDF. */
+  /** Finance's Overview and Standing, its saved reports and their PDFs. */
   | "financeReports"
   /** Money accounts, voiding entries and resolving count differences. */
   | "financeBooks"

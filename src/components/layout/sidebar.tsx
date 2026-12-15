@@ -38,7 +38,9 @@ export function Sidebar({
     const key = item.href.slice(1) as ModuleKey;
     return !activeBusiness.roleHidden.includes(key);
   });
-  const optionalModules = OPTIONAL_MODULES.filter((module) => !activeBusiness.roleHidden.includes(module.key));
+  // Costing is opened from Finance, where its sheet is.
+  const optionalModules = OPTIONAL_MODULES.filter((module) => module.key !== "costing" && !activeBusiness.roleHidden.includes(module.key));
+  const inNav = (href: string) => pathname.startsWith(href) || (href === "/finance" && pathname.startsWith("/costing"));
   // Owners see the Owner Board; the rest of the internal screens are AEGIS staff only.
   const internalNav = INTERNAL_NAV.filter((item) => (item.href === "/owner" ? can("ownerBoard") : isAdmin));
 
@@ -95,7 +97,7 @@ export function Sidebar({
                 key={item.href}
                 icon={item.icon}
                 label={item.label}
-                active={pathname.startsWith(item.href)}
+                active={inNav(item.href)}
                 badge={item.href === "/mail" && unreadCount > 0}
                 onClick={() => go(item.href)}
               />
@@ -109,7 +111,7 @@ export function Sidebar({
                 href={item.href}
                 icon={item.icon}
                 label={item.label}
-                active={pathname.startsWith(item.href)}
+                active={inNav(item.href)}
                 badge={item.href === "/mail" ? unreadCount : undefined}
                 onClick={onNavigate}
               />
@@ -203,7 +205,7 @@ export function Sidebar({
                     key={item.href}
                     icon={item.icon}
                     label={item.label}
-                    active={pathname.startsWith(item.href)}
+                    active={inNav(item.href)}
                     onClick={() => go(item.href)}
                   />
                 ) : (
@@ -213,7 +215,7 @@ export function Sidebar({
                       icon={item.icon}
                       label={item.label}
                       badge={isAdmin ? "Admin" : "Owner"}
-                      active={pathname.startsWith(item.href)}
+                      active={inNav(item.href)}
                       onClick={onNavigate}
                     />
                   </span>

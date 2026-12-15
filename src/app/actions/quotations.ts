@@ -96,6 +96,7 @@ function refresh(ref?: string) {
   revalidatePath("/quotations");
   // Making or changing a job order is what fills Costing.
   revalidatePath("/costing");
+  revalidatePath("/finance");
   if (ref) revalidatePath(`/quotations/${ref}`);
 }
 

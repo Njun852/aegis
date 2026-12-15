@@ -28,6 +28,8 @@ function refresh() {
   revalidatePath("/inventory");
   revalidatePath("/quotations");
   revalidatePath("/costing");
+  // What is bought is Finance's cost of sales.
+  revalidatePath("/finance");
 }
 
 function text(value: unknown, max: number): string {

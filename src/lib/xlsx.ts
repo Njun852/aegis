@@ -26,6 +26,8 @@ export interface XlsxLook {
   titles?: string[];
   /** Empty ruled rows after the last one, for writing in by hand once printed. */
   blankRows?: number;
+  /** A total under the last row, outside the filter so sorting leaves it there. */
+  foot?: XlsxCell[];
 }
 
 const xml = (text: string) =>
@@ -135,7 +137,8 @@ export function buildXlsx(sheetName: string, columns: XlsxColumn[], rows: XlsxCe
     rowXml(columns.map((column) => column.header), headRow, heading, ruled ? ' ht="48" customHeight="1"' : ""),
     ...all.map((cells, i) => rowXml(cells, headRow + 1 + i, body, height(cells))),
   ];
-  const last = `${lastColumn}${lastRow}`;
+  if (look?.foot) sheetRows.push(rowXml(look.foot, lastRow + 1, styles.of({ font: 1, align: "center" })));
+  const last = `${lastColumn}${lastRow + (look?.foot ? 1 : 0)}`;
   const cols = columns.map((column, i) => `<col min="${i + 1}" max="${i + 1}" width="${column.width}" customWidth="1"/>`);
   // Excel allows 31 characters and none of these in a sheet name.
   const name = xml(sheetName.replace(/[[\]:*?/\\]/g, " ").slice(0, 31));
@@ -157,7 +160,7 @@ export function buildXlsx(sheetName: string, columns: XlsxColumn[], rows: XlsxCe
     "xl/workbook.xml": `${head}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${name}" sheetId="1" r:id="rId1"/></sheets>${definedNames}</workbook>`,
     "xl/_rels/workbook.xml.rels": `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
     "xl/styles.xml": styles.toXml(),
-    "xl/worksheets/sheet1.xml": `${head}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${look ? '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' : ""}<dimension ref="A1:${last}"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="${headRow}" topLeftCell="A${headRow + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols.join("")}</cols><sheetData>${sheetRows.join("")}</sheetData>${ruled ? "" : `<autoFilter ref="A${headRow}:${last}"/>`}${merges}${printing}</worksheet>`,
+    "xl/worksheets/sheet1.xml": `${head}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${look ? '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' : ""}<dimension ref="A1:${last}"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="${headRow}" topLeftCell="A${headRow + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols.join("")}</cols><sheetData>${sheetRows.join("")}</sheetData>${ruled ? "" : `<autoFilter ref="A${headRow}:${lastColumn}${lastRow}"/>`}${merges}${printing}</worksheet>`,
   });
 }
 

@@ -12,7 +12,9 @@ import { formatMoney } from "@/lib/format";
 import { amountInput, formatQuoteDay, parseAmount } from "@/lib/quotations";
 import { bareDocNumber, clientKey, DOC_TYPE_LABEL, docTypeOf, sameName, type ClientDocType } from "@/lib/finance-clients";
 import { useDocType } from "./doc-type-field";
+import { defaultSection } from "@/lib/expenses";
 import { DuplicateNotice } from "./duplicate-notice";
+import { useExpensePlace } from "./expense-place";
 import { useFee } from "./fee-fields";
 import { usePcv } from "./pcv-field";
 import { ScanBox, scanAmount, useAttachScan, type Scan } from "./scan-fill";
@@ -85,6 +87,13 @@ export function BillModal({
   const fee = useFee(feeRules, parseAmount(amount) || 0, "out");
   const pcv = usePcv(accounts.find((account) => account.ref === paidFrom), !bill && paidNow);
 
+  const place = useExpensePlace({
+    auto: defaultSection({ category, receiptRef: receipt?.ref ?? bill?.receiptRef, cash: pcv.isCash }),
+    initial: bill,
+    category,
+    payee,
+  });
+
   const supplier = payees.find((entry) => sameName(entry.name, payee)) ?? null;
   const supplierRef =
     receipt?.supplierRef ?? bill?.supplierRef ?? supplier?.ref ?? (company && sameName(company.name, payee) ? company.ref : null);
@@ -154,6 +163,8 @@ export function BillModal({
       dueDate,
       amountCents,
       category,
+      section: place.section,
+      line: place.line,
       responsiblePerson: person,
       remarks,
       paidFrom: !bill && paidNow ? { accountRef: paidFrom, paidOn, fee: fee.fee, pcvNo: pcv.pcvNo } : null,
@@ -226,7 +237,8 @@ export function BillModal({
           Goods received on {formatQuoteDay(receipt.receivedDate)}, {formatMoney(receipt.totalCents)}.{" "}
           {receipt.suggestedDueDate
             ? `Due date set from ${receipt.supplierName}'s terms (${receipt.terms}).`
-            : `${receipt.supplierName} has no payment terms AEGIS can read; set the due date from their invoice.`}
+            : `${receipt.supplierName} has no payment terms AEGIS can read; set the due date from their invoice.`}{" "}
+          The costing sheet already counts their cost; this bill is what is owed for them.
         </Notice>
       )}
       {moneyLocked && (
@@ -272,6 +284,7 @@ export function BillModal({
             ))}
           </select>
         </Field>
+        {place.fields}
         <Field label="Amount" required>
           <input style={locked(INPUT, moneyLocked)} inputMode="decimal" value={amount} disabled={moneyLocked} placeholder="0.00" onChange={(event) => setAmount(event.target.value)} />
         </Field>

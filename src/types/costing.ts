@@ -26,7 +26,9 @@ export type CostSourceKind =
   /** Not bought yet: the cost on the quotation. */
   | "quoted"
   /** Not bought yet, and quoted without a cost. */
-  | "none";
+  | "none"
+  /** A cost of sales entered in Finance as an expense, such as work sent out. Only on Finance's sheet. */
+  | "expense";
 
 /** One part: a row of the Records tab, with the columns of the old costing sheet. */
 export interface CostingRecord {
@@ -186,13 +188,11 @@ export interface StockSheetRow {
   documentRef: string;
 }
 
-/** One of the shop's two sheets over a range of days: only the layout asked for is filled. */
-export interface CostingSheet {
-  layout: "inventory" | "purchases";
+/** The shop's Inventory form over a range of days. */
+export interface InventorySheet {
   from: string;
   to: string;
   stock: StockSheetRow[];
-  purchases: CostingRecord[];
 }
 
 /** Everything the Costing screen shows for one month. */

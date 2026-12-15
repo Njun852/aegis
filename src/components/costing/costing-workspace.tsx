@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { CELL, SELECT } from "@/components/forms/form-kit";
@@ -9,7 +10,7 @@ import { formatPeso } from "@/lib/quotations";
 import { JobsPanel } from "./jobs-panel";
 import { RecordsPanel } from "./records-panel";
 import { SheetsPanel, type SheetQuery } from "./sheets-panel";
-import type { CostingData, CostingSheet, DateKey } from "@/types";
+import type { CostingData, DateKey, InventorySheet } from "@/types";
 
 export type CostingTab = "records" | "jobs" | "sheets";
 
@@ -17,7 +18,9 @@ export type CostingTab = "records" | "jobs" | "sheets";
  * Costing, filled by itself and only read: a job order's parts appear when it
  * is made, at their quoted cost, and take the real supplier, PO, invoice and
  * cost as those are entered on the job order. Parts for stock and the shop
- * come from purchase orders.
+ * come from purchase orders. It is opened from Finance, whose Expenses hold
+ * the costing sheet itself: this is the same purchases job by job, and the
+ * Inventory form.
  */
 export function CostingWorkspace({
   data,
@@ -29,8 +32,8 @@ export function CostingWorkspace({
   quotesEnabled,
 }: {
   data: CostingData;
-  /** Loaded only for the Sheets tab. */
-  sheet: CostingSheet | null;
+  /** Loaded only for the Inventory sheet. */
+  sheet: InventorySheet | null;
   today: DateKey;
   tab: CostingTab;
   search: string;
@@ -77,12 +80,16 @@ export function CostingWorkspace({
   const tabs: { id: CostingTab; label: string; icon: string; count?: number }[] = [
     { id: "jobs", label: "Jobs", icon: "car" },
     { id: "records", label: "Records", icon: "list" },
-    { id: "sheets", label: "Sheets", icon: "file-text" },
+    { id: "sheets", label: "Inventory sheet", icon: "file-text" },
   ];
 
   return (
     <>
       <div className="flex flex-col gap-3.5">
+        <Link href={`/finance?tab=expenses&section=costing&month=${data.month}`} style={{ fontSize: "12.5px", color: "var(--text-secondary)", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 5 }}>
+          <Icon name="arrow-left" size={13} />
+          Finance · Costing sheet
+        </Link>
         <div className="flex flex-wrap items-end justify-between gap-4">
           <h2 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "22px", lineHeight: "28px", fontWeight: 700, letterSpacing: "-.02em" }}>
             Costing
@@ -192,7 +199,7 @@ export function CostingWorkspace({
 
         {tab === "sheets" ? (
           sheet && (
-            <SheetsPanel sheet={sheet} today={today} search={search} use={use} onUse={setUse} loading={loading} onQuery={showSheet} />
+            <SheetsPanel sheet={sheet} today={today} search={search} loading={loading} onQuery={showSheet} />
           )
         ) : tab === "records" ? (
           <RecordsPanel

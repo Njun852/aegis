@@ -38,15 +38,15 @@ import type {
  * The Finance rules, kept pure so the screens, the month-end close, the PDFs
  * and `scripts/finance-check.ts` all apply exactly the same ones.
  *
- * Two calculations, never mixed:
+ * Net Income = Sales - Costs & Expenses, for a month or a year. It reads
+ * invoices and bills by the day they are dated, and payment fees by the day
+ * they were paid, and never looks at a balance or at what is owed. The Income
+ * Report and the Financial Standing Report (`src/lib/expenses.ts`) both end on
+ * it. Every figure carries the rows that make it up.
  *
- *   Income   (a month)  Net Income = Sales - Costs & Expenses
- *   Standing (a day)    Position   = Cash + Bank/Passbook + E-wallet + AR - AP
- *
- * Income reads invoices and bills by the day they are dated, and payment
- * fees by the day they were paid, and never looks at a balance. Standing
- * reads balances and what is still owed and never looks at a month's sales.
- * Every figure carries the rows that make it up.
+ * `standingFigures` is what is held and owed on a day: the account balances,
+ * receivables and payables behind the Overview's lower tiles and its alerts,
+ * and the position on standing reports frozen before 14 Dec 2026.
  */
 
 // ---- Expense categories -------------------------------------------------------
@@ -104,8 +104,20 @@ export type IncomeInvoice = Pick<InvoiceDocument, "ref" | "number" | "customerNa
 export type IncomeBill = Pick<BillDocument, "ref" | "payee" | "reference" | "billDate" | "amountCents" | "category" | "status"> & { opening?: boolean };
 
 /**
- * The Monthly Income Report's numbers. Only invoices and bills dated in the
- * month count; a void one never does. Whether they have been paid does not
+ * A purchase on the costing sheet, the cost of sales. `settleCosts` makes
+ * them, with the bills less whatever they already count.
+ */
+export interface IncomePurchase {
+  ref: string;
+  dateKey: DateKey;
+  label: string;
+  amountCents: number;
+  category: ExpenseCategory;
+}
+
+/**
+ * The Monthly Income Report's numbers. Only invoices, bills and purchases
+ * dated in the month count; a void one never does. Whether they have been paid does not
  * matter here, and no receivable, payable or account balance is read. The
  * one cost that is not a bill is a payment's fee (card MDR, a bank charge, an
  * e-wallet fee), counted in the month it was paid under Other Expenses.
@@ -115,8 +127,9 @@ export function incomeFigures(
   invoices: IncomeInvoice[],
   bills: IncomeBill[],
   payments: IncomePayment[] = [],
+  purchases: IncomePurchase[] = [],
 ): IncomeFigures {
-  return incomeOver(month, invoices, bills, payments);
+  return incomeOver(month, invoices, bills, payments, purchases);
 }
 
 /** A payment as Income reads it: only its fee, which is a cost of the day it was paid. */
@@ -146,7 +159,13 @@ function feeRows(payments: IncomePayment[], dated: (day: DateKey) => boolean): S
  * Income for a period, a month ("2026-09") or a year ("2026"): every record
  * dated in it. One calculation for both, so the year is exactly its months.
  */
-function incomeOver(period: string, invoices: IncomeInvoice[], bills: IncomeBill[], payments: IncomePayment[]): IncomeFigures {
+export function incomeOver(
+  period: string,
+  invoices: IncomeInvoice[],
+  bills: IncomeBill[],
+  payments: IncomePayment[],
+  purchases: IncomePurchase[] = [],
+): IncomeFigures {
   const dated = (day: DateKey) => (period.length === 7 ? inMonth(day, period) : day.startsWith(`${period}-`));
   const sales = figureOf(
     invoices
@@ -168,13 +187,19 @@ function incomeOver(period: string, invoices: IncomeInvoice[], bills: IncomeBill
     label: bill.reference ? `${bill.payee} · ${bill.reference}` : bill.payee,
     amountCents: bill.amountCents,
   });
+  const bought = purchases.filter((purchase) => dated(purchase.dateKey));
+  const purchaseRow = ({ ref, dateKey, label, amountCents }: IncomePurchase): SourceRow => ({ kind: "purchase", ref, dateKey, label, amountCents });
   const fees = feeRows(payments, dated);
-  const costs = figureOf([...counted.map(billRow), ...fees]);
+  const costs = figureOf([...bought.map(purchaseRow), ...counted.map(billRow), ...fees]);
 
   const byCategory = Object.fromEntries(
     EXPENSE_CATEGORIES.map(({ key }) => [
       key,
-      figureOf([...counted.filter((bill) => bill.category === key).map(billRow), ...(key === FEE_CATEGORY ? fees : [])]),
+      figureOf([
+        ...bought.filter((purchase) => purchase.category === key).map(purchaseRow),
+        ...counted.filter((bill) => bill.category === key).map(billRow),
+        ...(key === FEE_CATEGORY ? fees : []),
+      ]),
     ]),
   ) as Record<ExpenseCategory, Figure>;
 
@@ -199,8 +224,9 @@ export function annualIncomeFigures(
   invoices: IncomeInvoice[],
   bills: IncomeBill[],
   payments: IncomePayment[] = [],
+  purchases: IncomePurchase[] = [],
 ): AnnualIncomeFigures {
-  const income = incomeOver(year, invoices, bills, payments);
+  const income = incomeOver(year, invoices, bills, payments, purchases);
   const inThe = (month: MonthKey, figure: Figure) =>
     figure.rows.filter((row) => inMonth(row.dateKey, month)).reduce((sum, row) => sum + row.amountCents, 0);
   return {
@@ -683,26 +709,26 @@ export interface MoneyNatureEntry {
   direction: "in" | "out";
   label: string;
   /** What it does to the Income Report. */
-  effect: "income" | "expense" | "none";
+  effect: "income" | "none";
   hint: string;
   /** What the person or company on the other side is called on the form. */
   partyLabel: string;
 }
 
 /**
- * The kinds of Money In and Money Out. A sale is posted as an invoice and an
- * expense as a bill, each settled the same day, so Income counts them exactly
- * as it counts any invoice or bill. The rest move a balance and are never
- * income or expense: owner's money in or out, a loan and its repayment.
+ * The kinds of Money In and Money Out. A sale is posted as an invoice
+ * collected the same day, so Income counts it exactly as it counts any
+ * invoice. The rest move a balance and are never income or expense: owner's
+ * money in or out, a loan and its repayment. A cost is entered on the
+ * Expenses tab, the one place for it, so it cannot be entered twice.
  */
 export const MONEY_NATURES: MoneyNatureEntry[] = [
   { key: "sale", direction: "in", label: "Sale", effect: "income", hint: "A walk-in or cash sale, paid on the spot. Counts as a sale this month.", partyLabel: "Customer" },
   { key: "owner-capital", direction: "in", label: "Owner's money in", effect: "none", hint: "The owner putting money into the business. Not income.", partyLabel: "From" },
   { key: "loan-received", direction: "in", label: "Loan received", effect: "none", hint: "Money borrowed. Not income; repaying it is not an expense.", partyLabel: "Lender" },
   { key: "other-in", direction: "in", label: "Other money in", effect: "none", hint: "A refund or deposit back that is not a sale. Not income; say what it is.", partyLabel: "From" },
-  { key: "expense", direction: "out", label: "Expense", effect: "expense", hint: "A cost paid on the spot: fuel, a repair, supplies. Counts as a cost this month.", partyLabel: "Supplier / payee" },
-  { key: "owner-drawing", direction: "out", label: "Owner's drawing", effect: "none", hint: "The owner taking money out of the business. Not an expense.", partyLabel: "To" },
-  { key: "loan-repayment", direction: "out", label: "Loan repayment", effect: "none", hint: "Paying back money borrowed. Not an expense; enter interest as an expense.", partyLabel: "Lender" },
+  { key: "owner-drawing", direction: "out", label: "Owner's drawing", effect: "none", hint: "The owner taking money out of the business. Not an expense. An owner's cost that belongs on the statement (a card, school, house allowance) goes on the Expenses tab under Owner.", partyLabel: "To" },
+  { key: "loan-repayment", direction: "out", label: "Loan repayment", effect: "none", hint: "Paying back money borrowed. Not an expense; enter interest, or a loan payment the statement lists, on the Expenses tab.", partyLabel: "Lender" },
   { key: "other-out", direction: "out", label: "Other money out", effect: "none", hint: "A deposit or advance that is not a cost. Not an expense; say what it is.", partyLabel: "To" },
 ];
 
@@ -712,7 +738,7 @@ export function moneyNatureLabel(nature: MoneyNature): string {
 
 /** Why a Money In or Money Out entry cannot be recorded as typed, or null when it can. */
 export function moneyEntryProblem(
-  input: Pick<MoneyEntryInput, "direction" | "nature" | "accountRef" | "amountCents" | "paidOn" | "party" | "reference" | "description" | "category">,
+  input: Pick<MoneyEntryInput, "direction" | "nature" | "accountRef" | "amountCents" | "paidOn" | "party" | "reference" | "description">,
   today: DateKey,
 ): string | null {
   const nature = MONEY_NATURES.find((entry) => entry.key === input.nature);
@@ -723,7 +749,6 @@ export function moneyEntryProblem(
   if (input.paidOn > today) return "Money in or out cannot be dated in the future.";
   if ((nature.effect !== "none" || nature.key.startsWith("loan")) && !input.party.trim()) return `Name the ${nature.partyLabel.toLowerCase()}.`;
   if (nature.key === "sale" && !input.reference.trim()) return "Give the official receipt or sales invoice number.";
-  if (nature.key === "expense" && !EXPENSE_CATEGORIES.some((entry) => entry.key === input.category)) return "Choose the expense category.";
   if ((nature.key === "other-in" || nature.key === "other-out") && input.description.trim().length < 5) {
     return "Say what this money is, so it is not mistaken for income or an expense.";
   }

@@ -1182,12 +1182,12 @@ audit lines; it and the TEST records were removed afterwards.
 
 Phase 6 (built, checked on AUTOBLITZ on 18 Oct 2026): the **month-end close**,
 frozen reports with revisions, their PDFs, and the **Reports** tab
-(administrators). Close in `src/lib/dal/finance-close.ts`; records read by
+(administrators; since Dec 2026 a part of Standing, see "Saved reports" below). Close in `src/lib/dal/finance-close.ts`; records read by
 business id in `src/lib/dal/finance-books.ts` (no session, so the timer and
 the command line can use it; screens pass their verified session's id);
 PDFs in `src/lib/finance-pdf.ts`; timer `src/lib/finance-timer.ts`, started
 from `src/instrumentation.ts`; route `/api/finance/reports/pdf`; screens
-`reports-panel.tsx`, `frozen-report.tsx`, `official-notice.tsx`.
+`saved-reports.tsx`, `frozen-report.tsx`, `official-notice.tsx`.
 
 - **The close:** every 30 minutes the server's timer (and `npm run
   finance:close`, for a host that does not keep the server running) writes
@@ -1772,6 +1772,72 @@ on, because the 2026 sheets are far cleaner.
   `opening` field always said.
 - **Undo:** the server keeps a database backup from before each step, in the
   usual backup folder.
+
+## Expenses, and Standing as a cash flow statement (14 Dec 2026)
+
+Replaces what the sections above say about the Petty Cash tab and the live
+Standing report. The owner's July 2026 spreadsheet is the model.
+
+- **Expenses tab** (was Petty Cash; `?tab=petty` still lands there). Sub-tabs:
+  Petty Cash, Payroll, Costing, Through Check, Owner, Taxes (eFPS), Bills &
+  Others. Petty Cash is the cash box's sheet with its PDF; every other kind has
+  the same Excel-style sheet (`expense-sheet.tsx`, shared look in
+  `sheet-style.ts`), and "All" is the month by section and line.
+- **Parts ticked on a job order are not payables.** Ticking one still saves a
+  supplier receipt, for the job's cost and the price book, but Payables no
+  longer asks for a bill for it (`enteredOnJobOrder` in `src/lib/costing.ts`).
+  Goods received on Suppliers are still billed.
+- **Cost of sales is the costing sheet.** The owner asked for Costing to fill
+  it by itself, so every purchase counts on the day bought, billed or not:
+  supplier receipts' lines, and a job order's parts with a PO No. or a typed
+  cost but no invoice yet (`allPurchases`, `src/lib/purchase-records.ts`).
+  Parts from stock were counted when stocked; quoted ones are not bought.
+  A bill for one of those purchases is what is owed, not a second cost:
+  `settleCosts` (`src/lib/cost-of-sales.ts`) counts only what it says beyond
+  the sheet. A bill is for a purchase when made from its receipt, when the
+  receipt's "no bill needed" reason names it, or when supplier and invoice
+  number match within 45 days. Payables and balances still use the full bill.
+  A bill typed by hand with no invoice number cannot be matched and counts
+  twice if its parts are also on a job order.
+- **Costing is inside Finance.** Its sheet moved to Expenses > Costing
+  (`cost-sheet.tsx`, export `/api/finance/costing`), and the sidebar no longer
+  lists it. Jobs, Records and the Inventory form stay at `/costing`, linked
+  under the sheet and from each job order. The `costing` module still decides
+  who sees those and how job orders ask for purchases.
+- **On production** this raises past months' costs: receipts marked "no bill"
+  by the import (paid when bought) were never expenses before. Reports already
+  closed keep their figures and will show changes to review.
+- **An expense is still a bill**, now with an optional `section` and `line`
+  (`src/lib/expenses.ts`, pure). Bills saved before have neither:
+  `placeExpense` works out where they go, so nothing was migrated. Correct on
+  a bill moves it. The category stays, for the Income Report.
+- **Financial Standing** is Sales - Expenses = Net Income, for a month, in the
+  spreadsheet's layout. No receivables, payables or balances. It counts the
+  Income Report's own rows (`incomeOver`), so both end on the same net income:
+  by date, paid or not.
+- **Sales are listed** one by one under SALES on the statement, the first 10
+  in a busy month with "show all"; a year keeps its total, which opens them.
+- **No Income tab.** Standing shows the same month and ends on the same net
+  income, so `?tab=income` goes there. The Monthly Income Report is still made
+  at each close and kept with the month's saved reports, with the nine
+  categories and the margin.
+- **No Reports tab.** A closed month's reports are under its statement on
+  Standing ("Saved reports", `saved-reports.tsx`), and a year's under its
+  December: view, PDF, earlier revisions, and the review of records changed
+  since. It opens by itself when there is something to review. The close, the
+  revisions and the PDFs work as before; `?tab=reports` goes to Standing.
+- **Frozen reports** made before keep the position they froze
+  (`FinanceReportDocument.standing`); new ones freeze `statement`. Saved reports
+  offers to reissue an old one as sales less expenses, as a new revision.
+- **Overview and Owner Board** lead with net income. What is held, owed to and
+  owed by the shop stays on Overview, marked as not part of it.
+- **Not expenses:** transfers, owner's drawing, loan repayment and other money
+  out only move a balance. If the statement should list one, add it on the
+  Expenses tab, the one place a cost is entered: Money out on Accounts has no
+  Expense choice and links there. The Expenses tab points out other money out in the month.
+
+Check: `npm run finance:check` rebuilds the July 2026 sheet line by line:
+expenses 1,500,689.06, net income 316,208.61.
 
 ## Known issue
 

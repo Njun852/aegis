@@ -5,10 +5,12 @@ import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Card, Icon } from "@/components/ui";
 import {
   disconnectMetaPageAction,
+  saveMessengerAutoReplyAction,
   saveMetaPageAction,
 } from "@/app/actions/ad-account";
 import { relativeAge } from "@/lib/freshness";
-import type { MetaAdsStatus } from "@/types";
+import { AUTO_REPLY_TEXT_LIMIT } from "@/lib/messenger-auto-reply";
+import type { MessengerAutoReplyScope, MetaAdsStatus } from "@/types";
 
 export interface MessengerPanelProps {
   businessId: string;
@@ -110,7 +112,7 @@ export function MessengerPanel({
           <dd style={valueStyle}>
             {status.pageTokenStored
               ? "Stored, encrypted"
-              : "None — customer names will be blank"}
+              : "None — AEGIS can receive chats but cannot reply"}
           </dd>
           <dt style={termStyle}>Last chat received</dt>
           <dd style={valueStyle}>{relativeAge(status.lastEventAt)}</dd>
@@ -191,8 +193,10 @@ export function MessengerPanel({
           <code style={{ fontFamily: "var(--font-mono)" }}>
             https://your-address/api/meta/webhook
           </code>{" "}
-          and subscribe to messages and messaging_referrals. AEGIS reads chats and
-          never sends a message; staff reply in Meta Business Suite.
+          and subscribe the Page to messages, messaging_postbacks,
+          messaging_referrals and message_echoes. With a Page token stored, staff
+          can reply from the Messenger inbox and AEGIS can send the automatic
+          reply below.
         </p>
 
         {error && <Notice tone="negative">{error}</Notice>}
@@ -212,7 +216,113 @@ export function MessengerPanel({
           )}
         </div>
       </div>
+
+      {status.pageId && (
+        <AutoReplySection
+          businessId={businessId}
+          status={status}
+          onSaved={setStatus}
+        />
+      )}
     </Card>
+  );
+}
+
+/**
+ * The automatic first reply: sent once per chat, to the customer's first
+ * message, with that chat's own booking link, so a booking from it is credited
+ * to the ad the chat came from.
+ */
+function AutoReplySection({
+  businessId,
+  status,
+  onSaved,
+}: {
+  businessId: string;
+  status: MetaAdsStatus;
+  onSaved: (status: MetaAdsStatus) => void;
+}) {
+  const toast = useToast();
+  const [enabled, setEnabled] = useState(status.autoReply.enabled);
+  const [scope, setScope] = useState<MessengerAutoReplyScope>(status.autoReply.scope);
+  const [text, setText] = useState(status.autoReply.text);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, startWork] = useTransition();
+
+  const save = () => {
+    setError(null);
+    startWork(async () => {
+      const result = await saveMessengerAutoReplyAction(businessId, { enabled, scope, text });
+      if (result.status) onSaved(result.status);
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+      toast({
+        tone: "success",
+        title: enabled ? "Auto-reply on" : "Auto-reply saved, off",
+        description: enabled
+          ? scope === "ads"
+            ? "New chats from ads get the booking link automatically."
+            : "Every new chat gets the booking link automatically."
+          : "No automatic replies will be sent.",
+        key: "messenger-auto-reply",
+      });
+    });
+  };
+
+  return (
+    <div
+      className="flex flex-col gap-2.5"
+      style={{ borderTop: "1px solid var(--border-default)", paddingTop: 14, marginTop: 4 }}
+    >
+      <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-muted)" }}>
+        Automatic reply with booking link
+      </span>
+
+      <label className="flex items-center gap-2" style={{ fontSize: "12.5px" }}>
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(event) => setEnabled(event.target.checked)}
+        />
+        Answer a customer&apos;s first message automatically
+      </label>
+
+      <select
+        value={scope}
+        onChange={(event) => setScope(event.target.value as MessengerAutoReplyScope)}
+        style={fieldStyle}
+        aria-label="Which chats get the automatic reply"
+      >
+        <option value="ads">Only chats that start from an ad</option>
+        <option value="all">Every new chat</option>
+      </select>
+
+      <textarea
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        rows={4}
+        maxLength={AUTO_REPLY_TEXT_LIMIT}
+        aria-label="Automatic reply text"
+        style={{ ...fieldStyle, height: "auto", padding: "8px 10px", resize: "vertical", lineHeight: "18px" }}
+      />
+
+      <p style={{ margin: 0, fontSize: "11.5px", lineHeight: "17px", color: "var(--text-muted)" }}>
+        <code style={{ fontFamily: "var(--font-mono)" }}>{"{link}"}</code> becomes that chat&apos;s own
+        booking link, so the booking is credited to the ad the chat came from. Sent once per chat,
+        never after staff have replied. While the Meta app is in development, Meta only lets it
+        reach people with a role on the app.
+      </p>
+
+      {error && <Notice tone="negative">{error}</Notice>}
+
+      <div>
+        <Button icon="check" disabled={busy} onClick={save}>
+          {busy ? "Saving…" : "Save auto-reply"}
+        </Button>
+      </div>
+    </div>
   );
 }
 

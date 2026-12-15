@@ -15,7 +15,7 @@ import { logCustomerRequest } from "./booking-history";
 import { businessesCollection, getDb } from "./db";
 import { postEntryFor } from "./ledger";
 import { isDuplicateKey } from "./refs";
-import type { BookingDocument, BookingStatus } from "@/types";
+import type { BookingDocument, BookingSource, BookingStatus } from "@/types";
 
 /**
  * The public booking page's only way into the database.
@@ -85,6 +85,11 @@ export interface RequestInput {
   service: string;
   notes: string;
   startsAt: Date;
+  /**
+   * Set when the customer came through a Messenger chat's own link: the chat,
+   * and the campaign it is credited to, as read on the server from that link.
+   */
+  fromChat?: { psid: string; source: BookingSource | null } | null;
 }
 
 export type CreateRequestResult =
@@ -155,6 +160,9 @@ export async function createRequest(
           },
           submittedAt: now,
         },
+        ...(input.fromChat
+          ? { messengerPsid: input.fromChat.psid, source: input.fromChat.source }
+          : {}),
         createdAt: now,
       });
     } catch (error) {

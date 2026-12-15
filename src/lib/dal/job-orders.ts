@@ -6,7 +6,8 @@ import { finishedRefusal, jobOrderCosting, lineCost, linesToTake, purchasesCost,
 import { discountLabel, lineTotal, netCost, readDiscount } from "@/lib/purchasing";
 import { formatManilaStamp, formatPeso, priceItemKey } from "@/lib/quotations";
 import { recordStockMove, returnJobStock } from "./inventory";
-import { listJobPurchases, withPurchases } from "./job-purchases";
+import { chargeTo, withPurchases } from "@/lib/purchase-records";
+import { listJobPurchases } from "./job-purchases";
 import { currentQuoteActor } from "./quotations";
 import { InputError } from "./refs";
 import { tenantScope } from "./tenant";
@@ -147,11 +148,6 @@ export async function findJobOrder(ref: string): Promise<JobOrder | null> {
   const collection = await jobOrders();
   const doc = await collection.findOne({ ref });
   return doc ? toJobOrder(doc, (await listJobPurchases([ref])).get(ref) ?? []) : null;
-}
-
-/** Who a job is charged to, as the costing records name them: the company, else the person. */
-export function chargeTo(billTo: Pick<QuoteBillTo, "name" | "company">): string {
-  return billTo.company.trim() || billTo.name.trim();
 }
 
 export function toJobChoice(doc: JobOrderDocument): JobChoice {

@@ -56,10 +56,16 @@ export function purchasesXlsx(records: CostingRecord[]): Uint8Array {
       row.drNo,
     ];
   });
+  const total = records.reduce((sum, record) => sum + (record.totalCents ?? 0), 0);
   return buildXlsx(
-    "Purchases",
+    "Costing",
     PURCHASE_COLUMNS.map((header, i) => ({ header, width: PURCHASE_WIDTHS[i] })),
     body,
-    { kind: "black", dateFormat: "m/d/yyyy", landscape: true },
+    {
+      kind: "black",
+      dateFormat: "m/d/yyyy",
+      landscape: true,
+      foot: records.length > 0 ? [null, null, null, null, null, null, null, "TOTAL", money(total), null, null, null] : undefined,
+    },
   );
 }

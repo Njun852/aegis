@@ -6,7 +6,6 @@ import { Icon } from "@/components/ui";
 import { monthLabel } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
 import { rowCount } from "@/lib/figure-rows";
-import { formatQuoteDay } from "@/lib/quotations";
 import { DrillModal, FigureButton, type DrillRequest } from "./drill-down";
 import type { FinanceOverview } from "@/types";
 
@@ -20,8 +19,8 @@ const CARD = {
 };
 
 /**
- * The owner's Finance screen. Exception-first: five figures and the items
- * that need someone, nothing else. Every figure opens into its records.
+ * The owner's Finance screen. The month's sales, expenses and net income,
+ * what is held and owed beside them, and the items that need someone. Every figure opens into its records.
  */
 export function OverviewPanel({ overview, accountNames }: { overview: FinanceOverview; accountNames: Record<string, string> }) {
   const [drill, setDrill] = useState<DrillRequest | null>(null);
@@ -29,41 +28,37 @@ export function OverviewPanel({ overview, accountNames }: { overview: FinanceOve
   const held = standing.cash.cents + standing.bank.cents + standing.ewallet.cents;
   const heldLabel = rowCount(standing.ewallet) > 0 ? "Cash + Bank/Passbook + E-wallets" : "Cash + Bank/Passbook";
   const month = monthLabel(overview.month);
+  const soFar = `${month} so far`;
 
   const tiles: { label: string; sub: string; cents: number; drill: DrillRequest; headline?: boolean; negative?: boolean }[] = [
     {
+      label: "Sales",
+      sub: soFar,
+      cents: income.sales.cents,
+      headline: true,
+      drill: { title: `Sales, ${soFar}`, sections: [{ label: "Sales", figure: income.sales, sign: 1 }], shownCents: income.sales.cents },
+    },
+    {
+      label: "Expenses",
+      sub: soFar,
+      cents: income.costs.cents,
+      headline: true,
+      drill: { title: `Expenses, ${soFar}`, sections: [{ label: "Expenses", figure: income.costs, sign: 1 }], shownCents: income.costs.cents },
+    },
+    {
       label: "Net income",
-      sub: `${month} so far · sales ${formatMoney(income.sales.cents)}, costs ${formatMoney(income.costs.cents)}`,
+      sub: "Sales less expenses",
       cents: income.netIncomeCents,
       headline: true,
       negative: income.netIncomeCents < 0,
       drill: {
-        title: `Net income, ${month} so far`,
-        subtitle: "Sales less costs and expenses dated this month. Receivables, payables and balances are not part of it.",
+        title: `Net income, ${soFar}`,
+        subtitle: "Sales less expenses dated this month. Receivables, payables and balances are not part of it.",
         sections: [
           { label: "Sales / revenue", figure: income.sales, sign: 1 },
           { label: "Costs & expenses", figure: income.costs, sign: -1 },
         ],
         shownCents: income.netIncomeCents,
-      },
-    },
-    {
-      label: "Current financial position",
-      sub: `As of ${formatQuoteDay(overview.today)} · cash, bank and receivables less payables`,
-      cents: standing.positionCents,
-      headline: true,
-      negative: standing.positionCents < 0,
-      drill: {
-        title: "Current financial position",
-        subtitle: "Cash + Bank/Passbook + E-wallets + Accounts receivable - Accounts payable, today.",
-        sections: [
-          { label: "Cash on hand", figure: standing.cash, sign: 1 },
-          { label: "Bank / Passbook", figure: standing.bank, sign: 1 },
-          { label: "E-wallets", figure: standing.ewallet, sign: 1 },
-          { label: "Accounts receivable", figure: standing.receivable, sign: 1 },
-          { label: "Accounts payable", figure: standing.payable, sign: -1 },
-        ],
-        shownCents: standing.positionCents,
       },
     },
     {
@@ -97,7 +92,7 @@ export function OverviewPanel({ overview, accountNames }: { overview: FinanceOve
   return (
     <>
       <div className="flex flex-col gap-3.5">
-        <div className="grid grid-cols-1 gap-3 wide:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 wide:grid-cols-3">
           {tiles.filter((tile) => tile.headline).map((tile) => (
             <div key={tile.label} style={CARD}>
               <div style={{ fontSize: "12px", color: "var(--text-secondary)", fontWeight: 600 }}>{tile.label}</div>
@@ -118,6 +113,7 @@ export function OverviewPanel({ overview, accountNames }: { overview: FinanceOve
             </div>
           ))}
         </div>
+        <span style={{ fontSize: "12px", color: "var(--text-muted)", marginTop: 4 }}>Held and owed today, not part of the net income</span>
         <div className="grid grid-cols-1 gap-3 wide:grid-cols-3">
           {tiles.filter((tile) => !tile.headline).map((tile) => (
             <div key={tile.label} style={CARD}>
@@ -173,11 +169,11 @@ export function OverviewPanel({ overview, accountNames }: { overview: FinanceOve
         </section>
 
         <div className="flex flex-wrap gap-4" style={{ fontSize: "12.5px" }}>
-          <Link href="/finance?tab=income" style={{ color: "var(--text-accent)" }}>
-            Monthly Income Report
-          </Link>
           <Link href="/finance?tab=standing" style={{ color: "var(--text-accent)" }}>
             Financial Standing Report
+          </Link>
+          <Link href="/finance?tab=expenses" style={{ color: "var(--text-accent)" }}>
+            Expenses
           </Link>
         </div>
       </div>

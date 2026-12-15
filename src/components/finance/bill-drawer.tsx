@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { voidBillAction, voidBillPaymentAction } from "@/app/actions/finance";
 import { Badge, Button, Icon, IconButton } from "@/components/ui";
+import { expenseSection } from "@/lib/expenses";
 import { dueLabel, expenseCategoryLabel } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
@@ -33,6 +34,7 @@ export function BillDrawer({ bill, trail, isAdmin, today, canPay, onPay, onEdit,
     { label: "CSI / DR / SI", value: bill.reference || "None given" },
     ...(bill.poNumber ? [{ label: "PO no.", value: bill.poNumber }] : []),
     { label: "Category", value: expenseCategoryLabel(bill.category) },
+    { label: "Expense", value: `${expenseSection(bill.section).label} · ${bill.line}` },
     { label: "Invoice date", value: formatQuoteDay(bill.billDate) },
     {
       label: "Due date",

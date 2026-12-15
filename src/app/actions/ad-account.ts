@@ -13,11 +13,13 @@ import {
   readMetaCredentialsFor,
   recordAdSyncFailure,
   saveMetaAds,
+  saveMessengerAutoReply,
   updateMetaAccountInfo,
 } from "@/lib/dal/ad-account";
 import { getBusinessForUser } from "@/lib/dal/businesses";
 import { requireAdmin } from "@/lib/dal/session";
-import type { MetaAdsStatus } from "@/types";
+import { AUTO_REPLY_TEXT_LIMIT } from "@/lib/messenger-auto-reply";
+import type { MessengerAutoReplySettings, MetaAdsStatus } from "@/types";
 
 /**
  * Connecting and disconnecting a business's Meta ad account.
@@ -206,6 +208,39 @@ export async function saveMetaPageAction(
   }
 
   await saveMetaPage(businessId, id, pageName, token || null);
+  revalidate(businessId);
+  return { error: null, status: await readMetaAdsStatus(businessId) };
+}
+
+/**
+ * Saves the automatic first Messenger reply. Turning it on needs a Page with a
+ * token, since that is what the reply is sent with; the text is checked so it
+ * still fits Messenger's limit once the link is added.
+ */
+export async function saveMessengerAutoReplyAction(
+  businessId: string,
+  settings: MessengerAutoReplySettings,
+): Promise<MetaAdsActionState> {
+  await requireAdmin();
+
+  if (!(await getBusinessForUser(businessId))) {
+    return { error: "That business could not be found.", status: null };
+  }
+
+  const status = await readMetaAdsStatus(businessId);
+  const text = String(settings.text ?? "").trim();
+  const scope = settings.scope === "all" ? "all" : "ads";
+  const enabled = settings.enabled === true;
+
+  if (enabled && (!status.pageId || !status.pageTokenStored)) {
+    return { error: "Connect the Page with a Page access token first: the reply is sent with it.", status };
+  }
+  if (!text) return { error: "Write the reply customers will get.", status };
+  if (text.length > AUTO_REPLY_TEXT_LIMIT) {
+    return { error: `Keep the reply under ${AUTO_REPLY_TEXT_LIMIT} characters, so it fits once the link is added.`, status };
+  }
+
+  await saveMessengerAutoReply(businessId, { enabled, scope, text });
   revalidate(businessId);
   return { error: null, status: await readMetaAdsStatus(businessId) };
 }

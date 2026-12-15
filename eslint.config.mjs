@@ -17,12 +17,12 @@ const eslintConfig = defineConfig([
         {
           selector: "Literal[value=/graph\.facebook\.com/]",
           message:
-            "Only src/lib/meta/client.ts may call the Meta Graph API. Use graphGet/graphGetAll from there.",
+            "Only src/lib/meta/client.ts may call the Meta Graph API. Use graphGet, graphGetAll or sendPageMessage from there.",
         },
         {
           selector: "TemplateElement[value.raw=/graph\.facebook\.com/]",
           message:
-            "Only src/lib/meta/client.ts may call the Meta Graph API. Use graphGet/graphGetAll from there.",
+            "Only src/lib/meta/client.ts may call the Meta Graph API. Use graphGet, graphGetAll or sendPageMessage from there.",
         },
       ],
     },

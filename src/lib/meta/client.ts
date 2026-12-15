@@ -6,10 +6,12 @@ import { classifyMetaError, type GraphError, type MetaFailure } from "./failures
  * The only door between AEGIS and Meta — and it opens one way.
  *
  * AEGIS reads ad accounts; it never changes them. That is enforced here rather
- * than promised elsewhere: the request method is fixed to GET, and this module
- * exports nothing that could create, edit, pause or delete a campaign. An ESLint
- * rule (`eslint.config.mjs`) forbids the Graph API hostname in every other file,
- * so a second, writable path to Meta cannot be added without the lint failing.
+ * than promised elsewhere: reads are fixed to GET, and this module exports
+ * nothing that could create, edit, pause or delete a campaign. The one write is
+ * `sendPageMessage`, whose path is fixed to a Page's own `/messages` edge: it
+ * can answer a customer in Messenger and nothing else. An ESLint rule
+ * (`eslint.config.mjs`) forbids the Graph API hostname in every other file, so
+ * a second, wider path to Meta cannot be added without the lint failing.
  *
  * The token travels in the Authorization header, never in the URL, so it cannot
  * end up in a request log. Every call resolves to a result; none throw.
@@ -31,9 +33,17 @@ export const PAGE_CAP = 500;
 
 export type MetaOutcome<T> =
   | { ok: true; data: T }
-  | { ok: false; reason: MetaFailure; detail: string };
+  | {
+      ok: false;
+      reason: MetaFailure;
+      detail: string;
+      /** Meta's own error code and subcode, when it sent them. */
+      code?: number;
+      subcode?: number;
+    };
 
-async function request<T>(url: URL, token: string): Promise<MetaOutcome<T>> {
+/** Only `sendPageMessage` passes a body; every other request is a GET. */
+async function request<T>(url: URL, token: string, post?: unknown): Promise<MetaOutcome<T>> {
   // A paging cursor comes back from Meta as a full URL. Following it is only
   // safe while it still points at Meta — the token must never be sent anywhere
   // else, whatever a response claims.
@@ -44,8 +54,12 @@ async function request<T>(url: URL, token: string): Promise<MetaOutcome<T>> {
   let response: Response;
   try {
     response = await fetch(url, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${token}` },
+      method: post === undefined ? "GET" : "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(post === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(post === undefined ? {} : { body: JSON.stringify(post) }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
       cache: "no-store",
     });
@@ -73,10 +87,15 @@ async function request<T>(url: URL, token: string): Promise<MetaOutcome<T>> {
 
   const error = (body as { error?: GraphError })?.error;
   if (!response.ok || error) {
+    const code = error?.code
+      ? ` (code ${error.code}${error.error_subcode ? `/${error.error_subcode}` : ""})`
+      : "";
     return {
       ok: false,
       reason: classifyMetaError(error ?? null, response.status),
-      detail: error?.message ?? `Meta answered ${response.status}.`,
+      detail: `${error?.message ?? `Meta answered ${response.status}.`}${code}`,
+      code: error?.code,
+      subcode: error?.error_subcode,
     };
   }
 
@@ -101,6 +120,31 @@ export function graphGet<T>(
   params: Record<string, string> = {},
 ): Promise<MetaOutcome<T>> {
   return request<T>(buildUrl(path, params), token);
+}
+
+/**
+ * Sends one text message from a Page to one customer in Messenger — the only
+ * write AEGIS makes to Meta. The path is built here from a numeric Page id, so
+ * no caller can aim it at any other edge.
+ *
+ * Meta itself enforces who may be messaged: inside 24 hours of the customer's
+ * last message (7 days after a click-to-Messenger ad), and, while the app is in
+ * development, only people with a role on the app.
+ */
+export function sendPageMessage(
+  token: string,
+  pageId: string,
+  psid: string,
+  text: string,
+): Promise<MetaOutcome<{ recipient_id?: string; message_id?: string }>> {
+  if (!/^\d+$/.test(pageId)) {
+    return Promise.resolve({ ok: false, reason: "error", detail: "The Page id is not a Meta id." });
+  }
+  return request(buildUrl(`/${pageId}/messages`, {}), token, {
+    recipient: { id: psid },
+    messaging_type: "RESPONSE",
+    message: { text },
+  });
 }
 
 interface Page<T> {

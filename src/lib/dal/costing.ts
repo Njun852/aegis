@@ -1,11 +1,11 @@
 import "server-only";
 
-import { isMonthKey, jobCostingRows, jobCostingTotals, matchJobLine, purposeOf, recordsOfJob, tidyPurpose } from "@/lib/costing";
-import { isPurchase, type SheetLayout } from "@/lib/costing-sheets";
-import { lineTotal, netCost, readDiscount } from "@/lib/purchasing";
-import { formatQuoteDay, manilaDateKey, newLineId } from "@/lib/quotations";
-import { chargeTo, logJobEvent, setJobLinesChecked, toJobChoice } from "./job-orders";
-import { assertPurposes, listJobPurchases, purchaseWording, withPurchases } from "./job-purchases";
+import { isMonthKey, jobCostingRows, matchJobLine, purposeOf, recordsOfJob, tidyPurpose } from "@/lib/costing";
+import { chargeTo, jobCostingOf, receiptRecords, withPurchases } from "@/lib/purchase-records";
+import { netCost, readDiscount } from "@/lib/purchasing";
+import { manilaDateKey, newLineId } from "@/lib/quotations";
+import { logJobEvent, setJobLinesChecked, toJobChoice } from "./job-orders";
+import { assertPurposes, listJobPurchases, purchaseWording } from "./job-purchases";
 import { receiveGoods } from "./purchasing";
 import { InputError } from "./refs";
 import { ensureSupplier } from "./suppliers";
@@ -14,9 +14,9 @@ import type {
   BookingDocument,
   CostingData,
   CostingRecord,
-  CostingSheet,
   DateKey,
   InventoryItemDocument,
+  InventorySheet,
   JobCosting,
   JobOrderDocument,
   JobPurchaseInput,
@@ -42,49 +42,6 @@ const batches = () => tenantScope<StockBatchDocument>("stockBatches");
 const moves = () => tenantScope<StockMoveDocument>("stockMoves");
 const items = () => tenantScope<InventoryItemDocument>("inventoryItems");
 
-function toRecords(
-  docs: ReceiptDocument[],
-  names: Map<string, string>,
-  jobs: Map<string, JobOrderDocument>,
-): CostingRecord[] {
-  return docs.flatMap((doc) =>
-    doc.lines
-      // A line not posted yet is not bought yet.
-      .filter((line) => line.moveRef)
-      .map((line): CostingRecord => {
-        const purpose = purposeOf(line);
-        const job = purpose.jobOrderRef ? (jobs.get(purpose.jobOrderRef) ?? null) : null;
-        // A line imported from the old sheet has no job order: the sheet's own columns stand in.
-        const sheet = job ? null : (line.sheet ?? null);
-        return {
-          key: `${doc.ref}:${line.id}`,
-          receiptRef: doc.ref,
-          source: "invoice",
-          date: doc.receivedDate,
-          day: formatQuoteDay(doc.receivedDate),
-          poNumber: doc.poNumber ?? "",
-          supplierRef: doc.supplierRef,
-          supplierName: names.get(doc.supplierRef) ?? doc.supplierRef,
-          receiptNo: doc.receiptNo,
-          description: line.description,
-          qty: line.qty,
-          unit: line.unit,
-          unitCostCents: line.unitCostCents,
-          discount: line.discount ?? null,
-          totalCents: lineTotal(line),
-          use: purpose.use,
-          jobOrderRef: purpose.jobOrderRef,
-          jobLineId: job?.lines.some((entry) => entry.id === purpose.jobLineId) ? purpose.jobLineId : null,
-          jobCancelled: job?.status === "Cancelled",
-          plate: job?.vehicle.plate ?? "",
-          makeModel: job?.vehicle.makeModel ?? sheet?.vehicle ?? "",
-          chargeTo: job ? chargeTo(job.billTo) : (sheet?.chargeTo ?? ""),
-          drNos: job?.drNos ?? sheet?.drNos ?? [],
-        };
-      }),
-  );
-}
-
 /** Purchases over a range of days in the old sheet's order: newest day first, each receipt's lines together. */
 async function loadRecords(from: DateKey, to: DateKey): Promise<{ records: CostingRecord[]; jobs: Map<string, JobOrderDocument> }> {
   const [receiptCollection, supplierCollection, jobCollection] = await Promise.all([receipts(), suppliers(), jobOrders()]);
@@ -98,7 +55,7 @@ async function loadRecords(from: DateKey, to: DateKey): Promise<{ records: Costi
   const refs = new Set(docs.flatMap((doc) => doc.lines.map((line) => purposeOf(line).jobOrderRef)).filter((ref) => ref !== null));
   const jobDocs = refs.size ? await jobCollection.find({ ref: { $in: [...refs] } }).toArray() : [];
   const jobs = new Map(jobDocs.map((doc) => [doc.ref, doc]));
-  return { records: toRecords(docs, new Map(supplierDocs.map((doc) => [doc.ref, doc.name])), jobs), jobs };
+  return { records: receiptRecords(docs, new Map(supplierDocs.map((doc) => [doc.ref, doc.name])), jobs), jobs };
 }
 
 /** One month's records, for the Excel export. */
@@ -162,14 +119,9 @@ async function loadParts(from: DateKey, to: DateKey): Promise<{ records: Costing
   return { records: [...open, ...bought].sort((a, b) => b.date.localeCompare(a.date)), jobs };
 }
 
-/**
- * One of the shop's two sheets over a range of days, for the screen and the
- * exports alike. Only the sheet asked for is read.
- */
-export async function loadCostingSheet(layout: SheetLayout, from: DateKey, to: DateKey): Promise<CostingSheet> {
-  if (layout === "inventory") return { layout, from, to, stock: await loadStockRows(from, to), purchases: [] };
-  const { records } = await loadParts(from, to);
-  return { layout, from, to, stock: [], purchases: records.filter(isPurchase) };
+/** The Inventory form over a range of days, for the screen and the exports alike. */
+export async function loadInventorySheet(from: DateKey, to: DateKey): Promise<InventorySheet> {
+  return { from, to, stock: await loadStockRows(from, to) };
 }
 
 /**
@@ -228,29 +180,7 @@ async function platesOfBookings(refs: string[]): Promise<Map<string, string>> {
 /** Job orders as Costing shows them: every part with what was bought or taken from stock for it. */
 async function costJobs(docs: JobOrderDocument[]): Promise<JobCosting[]> {
   const [purchases, batchByRef] = await Promise.all([listJobPurchases(docs.map((doc) => doc.ref)), batchesOf(docs)]);
-  return docs.map((doc) => {
-    const bought = withPurchases(doc, purchases.get(doc.ref));
-    const all = jobCostingRows(bought.lines, bought.unmatched, (ref) => batchByRef.get(ref));
-    const cancelled = doc.status === "Cancelled";
-    // A cancelled job charges nothing and waits for nothing: only what was bought for it is left to settle.
-    const rows = cancelled
-      ? all.filter((row) => row.purchases.length > 0).map((row) => ({ ...row, chargedCents: null, outstandingQty: 0 }))
-      : all;
-    const madeOn = manilaDateKey(doc.createdAt);
-    return {
-      jobOrderRef: doc.ref,
-      cancelled,
-      drNos: doc.drNos ?? [],
-      customer: chargeTo(doc.billTo),
-      plate: doc.vehicle.plate,
-      makeModel: doc.vehicle.makeModel,
-      madeOn,
-      day: formatQuoteDay(madeOn),
-      rows,
-      ...jobCostingTotals(rows),
-      discountCents: doc.discountCents,
-    };
-  });
+  return docs.map((doc) => jobCostingOf(doc, purchases.get(doc.ref), (ref) => batchByRef.get(ref)));
 }
 
 /** One job order's costing, for entering its purchases on the job order. */
@@ -269,9 +199,9 @@ export async function monthOfJob(ref: string): Promise<string | null> {
 
 /**
  * Enters, on a job order, what was bought for it from one supplier on one invoice. It
- * becomes a supplier receipt, so the price book, Finance's unbilled receipts
- * and the job's cost all follow from the one entry. A supplier not on file
- * yet is added by name.
+ * becomes a supplier receipt, so the price book and the job's cost both follow
+ * from the one entry. It is not a payable: Finance does not ask for a bill for
+ * it (`enteredOnJobOrder`). A supplier not on file yet is added by name.
  *
  * A part already entered is refused, so a stale screen never enters it twice.
  * The parts entered are ticked on the job order's checklist.

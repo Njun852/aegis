@@ -33,7 +33,8 @@ export function holdRows<T>(value: T, source: FigureSource, prefix: string): T {
     if (value.rows.length <= INLINE_ROWS) return value;
     return { ...value, rows: [], later: { count: value.rows.length, source, path: prefix } };
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  if (typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value)) return value.map((inner, index) => holdRows(inner, source, `${prefix}.${index}`)) as T;
   const out: Record<string, unknown> = {};
   for (const [key, inner] of Object.entries(value)) out[key] = holdRows(inner, source, `${prefix}.${key}`);
   return out as T;

@@ -206,6 +206,8 @@ export interface MessengerConversation {
   messages: { mid: string; text: string; at: string; fromPage: boolean }[];
   /** Bookings already made from this chat, newest first. */
   bookings: { ref: string; status: string; day: string }[];
+  /** The automatic first reply, when AEGIS tried one. */
+  autoReply: { at: string; state: "sending" | "sent" | "failed"; note: string } | null;
 }
 
 /**
@@ -295,6 +297,36 @@ export interface MetaAdsStatus {
   /** Last delivery rejected because its signature did not match. */
   lastSignatureFailureAt: string | null;
   conversationCount: number;
+  /** The automatic first reply, as saved; the defaults when never saved. */
+  autoReply: MessengerAutoReplySettings;
+}
+
+/** Who gets the automatic first reply. */
+export type MessengerAutoReplyScope = "ads" | "all";
+
+/**
+ * The one automatic Messenger reply AEGIS sends: once per chat, to the
+ * customer's first message, carrying that chat's own booking link.
+ */
+export interface MessengerAutoReplySettings {
+  enabled: boolean;
+  /** "ads": only chats that started from an ad. "all": every new chat. */
+  scope: MessengerAutoReplyScope;
+  /** The reply. `{link}` becomes the chat's booking link; without it the link is added at the end. */
+  text: string;
+}
+
+export interface MessengerAutoReplyConfig extends MessengerAutoReplySettings {
+  updatedAt: Date;
+}
+
+/** What happened when AEGIS tried to answer one chat on its own. */
+export interface MessengerAutoReplyRecord {
+  at: Date;
+  /** "sending" while the claim is held, then "sent" or "failed". */
+  state: "sending" | "sent" | "failed";
+  /** Why it failed or was skipped, worded for staff. */
+  note: string;
 }
 
 /** One Messenger chat with the Page, as stored. */
@@ -319,6 +351,14 @@ export interface MessengerConversationDocument {
   campaignId: string | null;
   campaignName: string | null;
   referralSource: string | null;
+  /**
+   * The random part of this chat's own booking-page link (`/book/<slug>?m=…`).
+   * A request sent through that link is tied to this chat, and so to its ad,
+   * on the server. Made the first time staff ask for the link.
+   */
+  bookingLinkToken?: string | null;
+  /** Set once AEGIS has tried its automatic first reply; never tried twice. */
+  autoReply?: MessengerAutoReplyRecord | null;
   firstSeenAt: Date;
   lastMessageAt: Date;
 }

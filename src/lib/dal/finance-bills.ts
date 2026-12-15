@@ -1,6 +1,7 @@
 import "server-only";
 
 import { manilaDateKey } from "@/lib/booking-slots";
+import { enteredOnJobOrder } from "@/lib/costing";
 import {
   MIN_CORRECTION_REASON,
   NO_BILL_REASON_MAX,
@@ -21,6 +22,7 @@ import {
   termsDays,
   type DuplicateCandidate,
 } from "@/lib/finance";
+import { defaultSection, expenseSection, placeExpense, tidyLine } from "@/lib/expenses";
 import { lineTotal } from "@/lib/purchasing";
 import { addDaysToKey } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
@@ -36,6 +38,7 @@ import type {
   BillPaymentInput,
   BillSummary,
   DateKey,
+  ExpenseSection,
   FinanceActor,
   PayeeOption,
   PaymentDocument,
@@ -111,6 +114,7 @@ function toSummary(
     paidCents,
     outstandingCents,
     category: doc.category,
+    ...placeExpense(doc, billPayments),
     state: billPayState(doc.amountCents, paidCents, doc.status),
     group: outstandingCents > 0 ? apStatusGroup(doc.dueDate, today) : null,
     daysUntilDue: daysUntilDue(doc.dueDate, today),
@@ -153,18 +157,21 @@ export async function listPayees(): Promise<PayeeOption[]> {
 /**
  * Posted supplier receipts with no live bill, newest first, so goods received
  * on credit are not left out of Accounts Payable. Every receipt is checked, so
- * the count is the true one; a receipt someone marked as needing no bill
- * (`setReceiptNoBill`) is left out.
+ * the count is the true one. Left out are a receipt someone marked as needing
+ * no bill (`setReceiptNoBill`), and parts ticked on a job order, which are
+ * kept for the job's cost and are never a payable.
  */
 export async function listUnbilledReceipts(): Promise<UnbilledReceipt[]> {
   const [receiptCollection, billCollection, supplierCollection] = await Promise.all([receipts(), bills(), suppliers()]);
   const [docs, billed, supplierDocs] = await Promise.all([
     receiptCollection
       .find({ status: "Posted", noBill: { $exists: false } })
-      .project<Pick<ReceiptDocument, "ref" | "supplierRef" | "receiptNo" | "poNumber" | "receivedDate" | "lines">>({
+      .project<Pick<ReceiptDocument, "ref" | "supplierRef" | "purchaseOrderRef" | "stocked" | "receiptNo" | "poNumber" | "receivedDate" | "lines">>({
         _id: 0,
         ref: 1,
         supplierRef: 1,
+        purchaseOrderRef: 1,
+        stocked: 1,
         receiptNo: 1,
         poNumber: 1,
         receivedDate: 1,
@@ -178,7 +185,7 @@ export async function listUnbilledReceipts(): Promise<UnbilledReceipt[]> {
   const taken = new Set(billed.map((doc) => doc.receiptRef as string));
   const byRef = new Map(supplierDocs.map((doc) => [doc.ref, doc]));
   return docs
-    .filter((doc) => !taken.has(doc.ref))
+    .filter((doc) => !taken.has(doc.ref) && !enteredOnJobOrder(doc))
     .map((doc) => {
       const supplier = byRef.get(doc.supplierRef);
       const terms = supplier?.terms ?? "";
@@ -262,10 +269,16 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
       today,
     );
     if (paid) throw new InputError(paid);
+    const papersWrong = input.paidFrom.papers ? papersProblem(input.paidFrom.papers, today) : null;
+    if (papersWrong) throw new InputError(papersWrong);
     const fee = await checkFee(input.paidFrom.fee, input.amountCents, "out");
     const account = await assertCanPayOut(input.paidFrom.accountRef, input.amountCents + (fee?.cents ?? 0), input.paidFrom.paidOn);
     pcvNo = await pettyCashVoucher(account, input.paidFrom.pcvNo);
   }
+
+  // Placed once, when it is entered, so it stays in its section however it is paid later.
+  const section = input.section ?? defaultSection({ category: input.category, receiptRef: input.receiptRef, cash: Boolean(pcvNo) });
+  const line = tidyLine(input.line ?? "", section);
 
   const now = new Date();
   const doc = {
@@ -279,6 +292,8 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
     dueDate: input.dueDate,
     amountCents: input.amountCents,
     category: input.category,
+    section,
+    ...(line ? { line } : {}),
     status: "open" as const,
     opening: false,
     responsiblePerson: input.responsiblePerson.trim() || actor.name,
@@ -307,7 +322,7 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
   if (input.paidFrom) {
     await recordBillPayment(
       ref,
-      { accountRef: input.paidFrom.accountRef, amountCents: input.amountCents, fee: input.paidFrom.fee, paidOn: input.paidFrom.paidOn, note: "", pcvNo },
+      { accountRef: input.paidFrom.accountRef, amountCents: input.amountCents, fee: input.paidFrom.fee, paidOn: input.paidFrom.paidOn, note: "", pcvNo, papers: input.paidFrom.papers },
       actor,
     );
   }
@@ -362,6 +377,18 @@ export async function recordBillPayment(ref: string, input: BillPaymentInput, ac
   return paymentRef;
 }
 
+/** The lines already used in each section, for the forms to offer again. */
+export async function listExpenseLines(): Promise<Partial<Record<ExpenseSection, string[]>>> {
+  const collection = await bills();
+  const docs = await collection.find({ status: "open", line: { $type: "string" } }).project<Pick<BillDocument, "section" | "line">>({ _id: 0, section: 1, line: 1 }).toArray();
+  const used: Partial<Record<ExpenseSection, string[]>> = {};
+  for (const doc of docs) {
+    if (!doc.section || !doc.line || used[doc.section]?.includes(doc.line)) continue;
+    used[doc.section] = [...(used[doc.section] ?? []), doc.line].sort();
+  }
+  return used;
+}
+
 /**
  * Who, what and when can always be corrected. The amount, the date and the
  * category decide which month's costs the bill is in and how much is owed, so
@@ -371,7 +398,7 @@ export async function recordBillPayment(ref: string, input: BillPaymentInput, ac
  */
 export async function updateBill(
   ref: string,
-  changes: Pick<BillInput, "payee" | "reference" | "poNumber" | "billDate" | "dueDate" | "amountCents" | "category" | "responsiblePerson" | "remarks">,
+  changes: Pick<BillInput, "payee" | "reference" | "poNumber" | "billDate" | "dueDate" | "amountCents" | "category" | "section" | "line" | "responsiblePerson" | "remarks">,
   reason: string,
   actor: FinanceActor,
 ): Promise<void> {
@@ -383,6 +410,10 @@ export async function updateBill(
   const why = reason.trim();
   if (why.length < MIN_CORRECTION_REASON) throw new InputError("Say why this bill is being corrected.");
 
+  // Where it is on the statement can always be corrected: it moves no money and changes no total.
+  const section = changes.section ?? bill.section;
+  const place = placeExpense({ ...bill, category: changes.category, payee: changes.payee, section, line: changes.line }, []);
+
   const changed = fieldChanges([
     { field: "Supplier / payee", from: bill.payee, to: changes.payee.trim() },
     { field: "Invoice / reference", from: bill.reference, to: changes.reference.trim() },
@@ -391,6 +422,8 @@ export async function updateBill(
     { field: "Due date", from: formatQuoteDay(bill.dueDate), to: formatQuoteDay(changes.dueDate) },
     { field: "Amount", from: formatMoney(bill.amountCents), to: formatMoney(changes.amountCents) },
     { field: "Category", from: expenseCategoryLabel(bill.category), to: expenseCategoryLabel(changes.category) },
+    { field: "Expense section", from: expenseSection(bill.section).label, to: expenseSection(place.section).label },
+    { field: "Statement line", from: bill.line, to: place.line },
     { field: "Responsible", from: bill.responsiblePerson, to: changes.responsiblePerson.trim() },
     { field: "Remarks", from: bill.remarks, to: changes.remarks.trim() },
   ]);
@@ -414,6 +447,9 @@ export async function updateBill(
         dueDate: changes.dueDate,
         amountCents: changes.amountCents,
         category: changes.category,
+        section: place.section,
+        // Empty when not typed, so its line follows the payee or category.
+        line: tidyLine(changes.line ?? "", place.section),
         responsiblePerson: changes.responsiblePerson.trim(),
         remarks: changes.remarks.trim(),
         updatedBy: actor.name,

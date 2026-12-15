@@ -52,7 +52,7 @@ const INSTRUCTIONS = [
   "Never calculate a new figure: no sums, differences, ratios, percentages, averages, roundings or estimates that are not in the input. Any number not in the input makes your answer unusable.",
   "Do not mention anything the input does not contain, and do not guess at causes.",
   "The summary gives the headline figures; the points add what the summary leaves out, such as which expense categories were largest or what needs attention, and never restate the summary.",
-  "An income report is about how much the business made in the period; a standing report is about where it stood at the end of the day given. Do not mix the two.",
+  "An income report is about how much the business made in the period; a standing report with sales and expense sections is the period's cash flow statement, sales less expenses; a standing report with balances is about where the business stood at the end of the day given. Do not mix them.",
   "Suggest, never promise. No headings, no markdown.",
 ].join(" ");
 

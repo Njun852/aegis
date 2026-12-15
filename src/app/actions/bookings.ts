@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { requireModule } from "@/lib/dal/businesses";
 import {
   assertPlateFree,
@@ -26,7 +27,8 @@ import { notifyOwner } from "@/lib/dal/owner-alerts";
 import { bookingText } from "@/lib/owner-alerts";
 import { bookingMoveRefusal } from "@/lib/job-orders";
 import { findMetaCampaign } from "@/lib/dal/ads";
-import { findConversation } from "@/lib/dal/messenger";
+import { ensureBookingLinkTokenFor, findConversation, openBookingPageSlug } from "@/lib/dal/messenger";
+import { isLocalAddress, publicBase, sendStaffMessage } from "@/lib/dal/messenger-send";
 import { phoneKey, sameName } from "@/lib/crm";
 import { DEFAULT_INTERVAL_KM, DEFAULT_INTERVAL_MONTHS } from "@/lib/fleet";
 import { BOOKING_CHANNELS, DEFAULT_STAFF_CHANNEL } from "@/lib/data/bookings";
@@ -259,6 +261,60 @@ export async function setBookingSourceAction(
   revalidatePath("/bookings");
   revalidatePath("/ads");
   return { ok: true };
+}
+
+export type ChatBookingLinkResult =
+  | {
+      ok: true;
+      /** "/book/shop?m=Ab3dE…": the chat's own booking link. */
+      path: string;
+      /** The app's public address when known; otherwise the browser uses its own. */
+      base: string | null;
+      /** True when the link points at this computer, so a customer could not open it. */
+      local: boolean;
+    }
+  | { ok: false; error: string };
+
+/**
+ * A booking-page link made for one Messenger chat, for staff to send in their
+ * reply. A request the customer sends through it is tied to this chat on the
+ * server, so it carries the ad the chat started from, as a request staff make
+ * from the chat does.
+ */
+export async function chatBookingLinkAction(psid: string): Promise<ChatBookingLinkResult> {
+  const business = await requireModule("bookings");
+  const slug = await openBookingPageSlug(business.id);
+  if (!slug) {
+    return { ok: false, error: "The online booking page is switched off. An admin can open it in Admin → Businesses." };
+  }
+  const token = await ensureBookingLinkTokenFor(business.id, psid);
+  if (!token) return { ok: false, error: "That Messenger chat is no longer on file. Reload the inbox." };
+
+  const list = await headers();
+  const host = list.get("x-forwarded-host") ?? list.get("host");
+  const seen = host ? `${list.get("x-forwarded-proto") ?? "http"}://${host}` : null;
+  const base = publicBase(seen);
+  return {
+    ok: true,
+    path: `/book/${slug}?m=${token}`,
+    base,
+    local: !base || isLocalAddress(base),
+  };
+}
+
+/**
+ * Staff replying to a Messenger chat from the inbox, sent from the business's
+ * Page. Meta decides whether the person can be messaged; its refusal comes
+ * back as a sentence for the screen.
+ */
+export async function sendChatMessageAction(
+  psid: string,
+  text: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  await requireModule("bookings");
+  const result = await sendStaffMessage(psid, text);
+  if (result.ok) revalidatePath("/bookings/messenger");
+  return result;
 }
 
 const BOOKING_STATUSES: BookingStatus[] = ["Pending", "Confirmed", "In progress", "Completed", "Cancelled"];

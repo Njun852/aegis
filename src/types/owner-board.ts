@@ -70,7 +70,8 @@ export interface BusinessFigures {
   quotesAwaiting: number;
   /** Finished job orders with no invoice yet. */
   uninvoicedJobs: number;
-  positionCents: number;
+  /** This month so far, sales less expenses. */
+  netIncomeCents: number;
   receivableCents: number;
   payableCents: number;
   lowStock: number;
@@ -105,7 +106,7 @@ export interface BoardTotals {
   openJobs: number;
   quotesAwaiting: number;
   uninvoicedJobs: number;
-  positionCents: number;
+  netIncomeCents: number;
   receivableCents: number;
   payableCents: number;
   overduePayables: number;

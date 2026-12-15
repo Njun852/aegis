@@ -3,6 +3,7 @@ import "server-only";
 import { createElement, type ComponentType, type ReactElement, type ReactNode } from "react";
 import { Document, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
 import { EXPENSE_CATEGORIES, expenseCategoryLabel, reportTitle } from "@/lib/finance";
+import { STATEMENT_ORDER, expenseSection, grossCents, sectionFigure } from "@/lib/expenses";
 import { monthLabel, periodEnd } from "@/lib/finance-periods";
 import { formatAmount, formatQuoteDay } from "@/lib/quotations";
 import type { AnnualIncomeFigures, Figure, FinanceReportDocument, FinanceReportKind, SourceRow } from "@/types";
@@ -152,7 +153,7 @@ function incomeReport(doc: FinanceReportDocument): ReactElement {
     ),
     text(
       styles.note,
-      "Only sales and costs dated in this month are included, paid or not. Cash, bank and passbook balances, receivables, payables and the financial position are not part of this report; they are in the Financial Standing Report.",
+      "Only sales and costs dated in this month are included, paid or not. Cash, bank and passbook balances, receivables and payables are not part of this report. The same expenses by section are in the Financial Standing Report.",
     ),
     records("Sales / Revenue: invoices", income.sales, doc.accountNames),
     records("Costs & Expenses: bills", income.costs, doc.accountNames, (row) => {
@@ -205,7 +206,7 @@ function annualIncomeReport(doc: FinanceReportDocument): ReactElement {
     ),
     text(
       styles.note,
-      "Only sales and costs dated in the year are included, paid or not. The months add up to the year. Balances, receivables, payables and the financial position are in the Year-End Financial Standing, not here.",
+      "Only sales and costs dated in the year are included, paid or not. The months add up to the year. Balances, receivables and payables are not part of this report. The same expenses by section are in the Year-End Financial Standing.",
     ),
     records("Sales / Revenue: invoices", income.sales, doc.accountNames),
     records("Costs & Expenses: bills", income.costs, doc.accountNames),
@@ -223,6 +224,57 @@ function byAccount(figure: Figure, names: Record<string, string>): { name: strin
   return [...totals].map(([ref, cents]) => ({ name: `${names[ref] ?? ref} (${ref})`, cents }));
 }
 
+/**
+ * The Financial Standing Report: the shop's cash flow statement, in the order
+ * of its spreadsheet. Sales, less cost of sales, less each operating section
+ * with its lines, then sales less total expenses as the net income.
+ */
+function statementReport(doc: FinanceReportDocument): ReactElement {
+  const statement = doc.statement!;
+  const block = (key: (typeof STATEMENT_ORDER)[number]) => {
+    const section = statement.sections.find((entry) => entry.key === key);
+    if (!section) return [];
+    const { heading } = expenseSection(key);
+    return [
+      view(
+        { key, style: { marginTop: 8 }, wrap: section.lines.length > 25 },
+        text(styles.bold, heading.toUpperCase()),
+        ...section.lines.map((entry) => line(entry.label, entry.figure.cents)),
+        line(`Total ${heading.toLowerCase().replace("efps", "eFPS")}`, section.cents, true),
+      ),
+    ];
+  };
+  return h(
+    PdfPage,
+    { size: "A4", style: styles.page },
+    header(doc),
+    view(
+      { style: styles.section },
+      text(styles.heading, "Cash flow statement"),
+      line("SALES", statement.sales.cents, true),
+      text({ ...styles.bold, marginTop: 8 }, "LESS: COST OF SALES"),
+      ...block("costing"),
+      line("SALES LESS COST OF SALES", grossCents(statement), true),
+      text({ ...styles.bold, marginTop: 8 }, "LESS: OPERATING EXPENSES"),
+      ...STATEMENT_ORDER.filter((key) => key !== "costing").flatMap(block),
+    ),
+    view(
+      { style: styles.section, wrap: false },
+      line("SALES", statement.sales.cents),
+      line("TOTAL EXPENSES", -statement.expensesCents),
+      line("NET INCOME", statement.netIncomeCents, true),
+      text(
+        styles.note,
+        "Net Income = Sales - Total Expenses. Sales and expenses are counted in the period they are dated in, paid or not. Receivables, payables and account balances are not part of this report.",
+      ),
+    ),
+    records("Sales: invoices", statement.sales, doc.accountNames),
+    ...statement.sections.map((section) => records(expenseSection(section.key).heading, sectionFigure(section), doc.accountNames)),
+    footer(doc),
+  );
+}
+
+/** A standing report as it was before 14 Dec 2026, for a revision frozen then whose PDF is still to be made. */
 function standingReport(doc: FinanceReportDocument): ReactElement {
   const standing = doc.standing!;
   const attention = doc.attention!;
@@ -279,7 +331,7 @@ function standingReport(doc: FinanceReportDocument): ReactElement {
 }
 
 export async function renderFinanceReportPdf(doc: FinanceReportDocument): Promise<Buffer> {
-  const page = doc.kind === "income" ? incomeReport(doc) : doc.kind === "annual-income" ? annualIncomeReport(doc) : standingReport(doc);
+  const page = doc.kind === "income" ? incomeReport(doc) : doc.kind === "annual-income" ? annualIncomeReport(doc) : doc.statement ? statementReport(doc) : standingReport(doc);
   const document = h(PdfDocument, { title: reportTitle(doc.kind, doc.period, doc.revision), author: "AEGIS", creator: "AEGIS" }, page);
   return renderToBuffer(document as Parameters<typeof renderToBuffer>[0]);
 }

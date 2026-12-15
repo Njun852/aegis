@@ -71,6 +71,20 @@ export function purposeOf(line: { purpose?: PurchasePurpose | null }): PurchaseP
   return line.purpose ?? FOR_STOCK;
 }
 
+/**
+ * Whether a supplier receipt came from ticking parts on a job order: all of it
+ * for a job, on no purchase order and never for the shelf. It is there for the
+ * job's cost, so Payables neither lists it nor asks for a bill. Goods received
+ * on Suppliers are still billed.
+ */
+export function enteredOnJobOrder(receipt: {
+  purchaseOrderRef: string | null;
+  stocked: boolean;
+  lines: { purpose?: PurchasePurpose | null }[];
+}): boolean {
+  return !receipt.purchaseOrderRef && !receipt.stocked && receipt.lines.length > 0 && receipt.lines.every((line) => purposeOf(line).use === "job");
+}
+
 /** Only parts for the shelf go into Inventory. */
 export function goesToStock(line: { purpose?: PurchasePurpose | null }): boolean {
   return purposeOf(line).use === "stock";
@@ -179,6 +193,7 @@ export const SOURCE_LABEL: Record<CostingRecord["source"], string> = {
   typed: "Job order",
   quoted: "Quoted",
   none: "No cost yet",
+  expense: "Expense",
 };
 
 /**

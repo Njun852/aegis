@@ -6,29 +6,26 @@
  */
 export type FinanceTab =
   | "overview"
-  | "income"
   | "standing"
-  | "reports"
   | "sales"
-  | "petty"
+  | "expenses"
   | "accounts"
   | "receivables"
   | "payables"
   | "intake";
 
 /**
- * The owner's four (overview, the two live reports and the archive) come first and are for
- * administrators; the working tabs where records are entered follow.
+ * The owner's two (overview and the statement, with each closed month's saved
+ * reports under it) come first and are for administrators; the working tabs
+ * where records are entered follow.
  */
 export const FINANCE_TABS: { id: FinanceTab; label: string; icon: string; adminOnly: boolean }[] = [
   { id: "overview", label: "Overview", icon: "layout-dashboard", adminOnly: true },
-  { id: "income", label: "Income", icon: "trending-up", adminOnly: true },
   { id: "standing", label: "Standing", icon: "gauge", adminOnly: true },
-  { id: "reports", label: "Reports", icon: "archive", adminOnly: true },
   // The shop's daily sales sheet, read from the sales below.
   { id: "sales", label: "Daily Sales", icon: "list", adminOnly: false },
-  // The petty cash sheet, read from a cash account's money in and out.
-  { id: "petty", label: "Petty Cash", icon: "wallet", adminOnly: false },
+  // Every expense, with a sub-tab per section of the statement: Petty Cash, Payroll, Costing…
+  { id: "expenses", label: "Expenses", icon: "receipt", adminOnly: false },
   { id: "accounts", label: "Accounts", icon: "wallet", adminOnly: false },
   { id: "receivables", label: "Receivables", icon: "inbox", adminOnly: false },
   { id: "payables", label: "Payables", icon: "file-text", adminOnly: false },

@@ -1,10 +1,11 @@
 import "server-only";
 
 import { MIN_REVISION_REASON, incomeChanges, monthsToClose, reportTitle, standingChanges, yearsToClose } from "@/lib/finance";
+import { statementChanges } from "@/lib/expenses";
 import { renderFinanceReportPdf } from "@/lib/finance-pdf";
 import { periodEnd } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
-import { accountNamesOf, annualIncomeOf, firstMonthOf, incomeOf, readBooksFor, standingOf, type Books } from "./finance-books";
+import { accountNamesOf, annualIncomeOf, firstMonthOf, incomeOf, readBooksFor, standingOf, statementOf, type Books } from "./finance-books";
 import { getDb } from "./db";
 import { InputError, isDuplicateKey } from "./refs";
 import type {
@@ -17,14 +18,13 @@ import type {
   FinanceReportKind,
   FigureChange,
   IncomeFigures,
-  StandingAttention,
-  StandingFigures,
   ReportRevision,
+  StatementFigures,
 } from "@/types";
 
 /**
  * The close: freezing the Monthly Income Report and the Financial Standing
- * Report for each month that has ended, and, once December has closed, the
+ * Report (the cash flow statement) for each month that has ended, and, once December has closed, the
  * Annual Income Report and the Year-End Financial Standing for the year.
  * Always separate documents, each with its PDF, and corrected only by issuing
  * a new revision.
@@ -62,16 +62,18 @@ function liveFigures(
   books: Books,
   kind: FinanceReportKind,
   period: string,
-): { income: IncomeFigures } | { standing: StandingFigures; attention: StandingAttention } {
+): { income: IncomeFigures } | { statement: StatementFigures } {
   if (kind === "income") return { income: incomeOf(books, period) };
   if (kind === "annual-income") return { income: annualIncomeOf(books, period) };
-  return standingOf(books, periodEnd(period));
+  return { statement: statementOf(books, period) };
 }
 
 /** What differs between a report's revision and the records now. */
 function changesSince(books: Books, doc: FinanceReportDocument): FigureChange[] {
+  // A standing report frozen before 14 Dec 2026 is a position, compared as one.
+  if (doc.standing) return standingChanges(doc.standing, standingOf(books, periodEnd(doc.period)).standing);
   const live = liveFigures(books, doc.kind, doc.period);
-  return "income" in live ? incomeChanges(doc.income!, live.income) : standingChanges(doc.standing!, live.standing);
+  return "income" in live ? incomeChanges(doc.income!, live.income) : statementChanges(doc.statement!, live.statement);
 }
 
 /**
@@ -120,7 +122,7 @@ async function freeze(
     throw error;
   }
   if (pdf) await storePdf(businessId, kind, period, revision, pdf);
-  const headline = doc.income ? `net income ${formatMoney(doc.income.netIncomeCents)}` : `position ${formatMoney(doc.standing!.positionCents)}`;
+  const headline = `net income ${formatMoney((doc.income ?? doc.statement!).netIncomeCents)}`;
   await events.insertOne({
     businessId,
     at: now,
@@ -158,7 +160,7 @@ const NOT_COMPARED: Record<string, 0> = { "standing.bank": 0, attention: 0 };
 export async function closeDueMonths(businessId: string, now = new Date()): Promise<string[]> {
   const books = await readBooksFor(businessId);
   // Only which reports exist is read here.
-  const existing = await revisionsOf(businessId, { income: 0, standing: 0, attention: 0 });
+  const existing = await revisionsOf(businessId, { income: 0, statement: 0, standing: 0, attention: 0 });
   const has = (kind: FinanceReportKind, period: string) => existing.some((doc) => doc.kind === kind && doc.period === period);
   const complete = (kinds: FinanceReportKind[]) =>
     new Set(existing.map((doc) => doc.period).filter((period) => kinds.every((kind) => has(kind, period))));
@@ -190,7 +192,9 @@ export async function listFinanceBusinessIds(): Promise<string[]> {
 /**
  * An approved correction: the next revision of one report, from the records
  * as they are now, with the reason on it. Refused when nothing has changed,
- * since a revision that repeats the last one corrects nothing.
+ * since a revision that repeats the last one corrects nothing; a standing
+ * report from before 14 Dec 2026 can always be issued again, as the sales less
+ * expenses it is now.
  */
 export async function issueRevision(
   businessId: string,
@@ -207,7 +211,7 @@ export async function issueRevision(
   if (!current) throw new InputError("That period has not been closed yet, so there is nothing to revise.");
 
   const books = await readBooksFor(businessId);
-  if (changesSince(books, current).length === 0) throw new InputError(`Nothing has changed since Revision ${current.revision}.`);
+  if (!current.standing && changesSince(books, current).length === 0) throw new InputError(`Nothing has changed since Revision ${current.revision}.`);
 
   const next = current.revision + 1;
   const wrote = await freeze(businessId, books, kind, period, next, why, actor);
@@ -224,7 +228,8 @@ function toRevision(doc: FinanceReportDocument): ReportRevision {
     reason: doc.reason,
     generatedAt: doc.generatedAt.toISOString(),
     generatedBy: doc.generatedBy,
-    headlineCents: doc.income ? doc.income.netIncomeCents : doc.standing!.positionCents,
+    headlineCents: (doc.income ?? doc.statement)?.netIncomeCents ?? doc.standing!.positionCents,
+    headline: doc.standing ? "position" : "net-income",
   };
 }
 

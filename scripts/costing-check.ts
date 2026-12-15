@@ -18,6 +18,7 @@ import {
   FOR_STOCK,
   costingStatus,
   drNosProblem,
+  enteredOnJobOrder,
   filterRecords,
   goesToStock,
   jobCostingRows,
@@ -466,9 +467,20 @@ assert.match(bodyXml, /<c r="F2" s="\d+"><v>2<\/v>/);
 assert.match(bodyXml, /<c r="H2" s="\d+"><v>1650<\/v>/);
 assert.match(bodyXml, /<c r="I2" s="\d+"><v>3300<\/v>/);
 assert.ok(!/r="[HI]3"/.test(bodyXml), "no cost known, none written");
+assert.match(bodyXml, /<c r="I4" s="\d+"><v>3300<\/v>/, "the total under them, outside the filter");
 const purchaseStyles = purchaseSheet["xl/styles.xml"];
 assert.match(purchaseStyles, /<cellXfs count="\d+"><xf\/><xf fontId="2" applyFont="1" fillId="2" applyFill="1"/, "the heading is white on black");
 assert.ok(purchaseStyles.includes('formatCode="m/d/yyyy"'));
+
+// Parts ticked on a job order are its cost, never a payable; goods received on Suppliers still are.
+const tickedPart = { purpose: { use: "job" as const, jobOrderRef: "JO-1", jobLineId: null } };
+const ticked = { purchaseOrderRef: null, stocked: false, lines: [tickedPart, tickedPart] };
+assert.equal(enteredOnJobOrder(ticked), true);
+assert.equal(enteredOnJobOrder({ ...ticked, purchaseOrderRef: "PO-1" }), false);
+assert.equal(enteredOnJobOrder({ ...ticked, stocked: true }), false);
+assert.equal(enteredOnJobOrder({ ...ticked, lines: [tickedPart, {}] }), false, "some of it is for the shelf");
+assert.equal(enteredOnJobOrder({ ...ticked, lines: [] }), false);
+console.log("  ok    parts ticked on a job order are never asked to be billed");
 
 const form = unzip(Buffer.from(inventoryXlsx(stockRows, "2026-11-11", "2026-11-12")));
 const formXml = form["xl/worksheets/sheet1.xml"];

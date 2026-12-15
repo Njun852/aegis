@@ -1,5 +1,6 @@
 import "server-only";
 
+import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "@/lib/meta/webhook";
 import {
   businessesCollection,
@@ -9,8 +10,14 @@ import {
 } from "./db";
 import { formatStamp } from "@/lib/format";
 import { listBookingsForChats } from "./bookings";
+import { ensureBookingIndexes } from "./booking-codes";
 import { tenantScope } from "./tenant";
-import type { AdRowDocument, MessengerConversation, MessengerConversationDocument } from "@/types";
+import type {
+  AdRowDocument,
+  BookingSource,
+  MessengerConversation,
+  MessengerConversationDocument,
+} from "@/types";
 
 /**
  * Messenger chats, written by the webhook.
@@ -25,7 +32,7 @@ import type { AdRowDocument, MessengerConversation, MessengerConversationDocumen
  */
 
 /** How much of a long chat is kept. Enough for the AI to read the request. */
-const MAX_MESSAGES = 40;
+export const MAX_MESSAGES = 40;
 
 /** Which business owns the Page Meta is talking about, if any. */
 export async function findBusinessIdByPageId(pageId: string): Promise<string | null> {
@@ -239,6 +246,9 @@ export async function listConversations(limit = 200): Promise<MessengerConversat
         fromPage: message.fromPage,
       })),
       bookings: own.map((booking) => ({ ref: booking.ref, status: booking.status, day: booking.day })),
+      autoReply: doc.autoReply
+        ? { at: formatStamp(doc.autoReply.at), state: doc.autoReply.state, note: doc.autoReply.note }
+        : null,
     };
   });
 }
@@ -262,4 +272,84 @@ export async function countChatsByCampaign(from: Date | null, to: Date | null): 
     ])
     .toArray();
   return Object.fromEntries(rows.map((row) => [String(row._id), Number(row.count)]));
+}
+
+// ---- A chat's own booking link -----------------------------------------------------
+
+/** What a link token looks like: 12 URL-safe characters, as `newLinkToken` makes. */
+const LINK_TOKEN = /^[A-Za-z0-9_-]{12}$/;
+
+export function isLinkToken(value: unknown): value is string {
+  return typeof value === "string" && LINK_TOKEN.test(value);
+}
+
+/** 72 random bits: not guessable, and short enough to sit in a chat reply. */
+function newLinkToken(): string {
+  return randomBytes(9).toString("base64url");
+}
+
+/**
+ * The token for one chat's booking link, made on first use and kept after, so
+ * a link sent yesterday still works today. Takes the business explicitly, as
+ * the webhook has no session: staff screens pass the business they are signed
+ * in to, the webhook the one it resolved from the Page. Null when the chat is gone.
+ */
+export async function ensureBookingLinkTokenFor(
+  businessId: string,
+  psid: string,
+): Promise<string | null> {
+  const collection = await messengerConversationsCollection();
+  const chat = await collection.findOne({ businessId, psid });
+  if (!chat) return null;
+  if (isLinkToken(chat.bookingLinkToken)) return chat.bookingLinkToken;
+
+  await ensureBookingIndexes();
+  // Only fills an empty slot: two callers at once both get the first token.
+  await collection.updateOne(
+    { businessId, psid, $or: [{ bookingLinkToken: null }, { bookingLinkToken: { $exists: false } }] },
+    { $set: { bookingLinkToken: newLinkToken() } },
+  );
+  const saved = await collection.findOne({ businessId, psid });
+  return isLinkToken(saved?.bookingLinkToken) ? saved.bookingLinkToken : null;
+}
+
+/**
+ * The public booking page's slug, or null while the page is closed: a link to a
+ * closed page would only show the customer "unavailable".
+ */
+export async function openBookingPageSlug(businessId: string): Promise<string | null> {
+  const businesses = await businessesCollection();
+  const doc = await businesses.findOne(
+    { businessId },
+    { projection: { onlineBooking: 1, modules: 1 } },
+  );
+  const page = doc?.onlineBooking;
+  return page?.enabled && page.slug && doc?.modules.includes("bookings") ? page.slug : null;
+}
+
+/**
+ * The chat a booking-page link was made for, looked up with the business the
+ * public page resolved from its own slug, and the campaign credit that chat
+ * carries. Null for a token this business never issued, so a made-up link, or
+ * one copied from another shop, simply books without credit.
+ */
+export async function findChatByLinkToken(
+  businessId: string,
+  token: string,
+): Promise<{ psid: string; source: BookingSource | null } | null> {
+  if (!isLinkToken(token)) return null;
+  const conversations = await messengerConversationsCollection();
+  const chat = await conversations.findOne({ businessId, bookingLinkToken: token });
+  if (!chat) return null;
+  return {
+    psid: chat.psid,
+    source: chat.campaignId
+      ? {
+          campaignId: chat.campaignId,
+          campaignName: chat.campaignName ?? "",
+          adId: chat.adId,
+          origin: "messenger",
+        }
+      : null,
+  };
 }

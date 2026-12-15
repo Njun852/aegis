@@ -10,6 +10,7 @@ import { rowCount } from "@/lib/figure-rows";
 import { formatQuoteDay } from "@/lib/quotations";
 import { DrillModal, FigureButton, type DrillRequest } from "./drill-down";
 import { ReportSummary } from "./report-summary";
+import { StatementSheet } from "./statement-sheet";
 import type { FinanceSummary } from "@/lib/finance-summary";
 import type { AnnualIncomeFigures, Figure, FinanceReportView } from "@/types";
 
@@ -167,6 +168,7 @@ export function FrozenReport({
             {EXPENSE_CATEGORIES.map(({ key, label }) => line(label, report.income!.byCategory[key]))}
           </div>
         )}
+        {report.statement && <StatementSheet statement={report.statement} onDrill={setDrill} />}
         {report.standing && report.attention && (
           <div className="flex flex-col">
             {line("Cash on hand", report.standing.cash)}

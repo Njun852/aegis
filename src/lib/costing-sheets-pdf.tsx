@@ -16,7 +16,7 @@ import type { CostingRecord, DateKey, StockSheetRow } from "@/types";
 
 /**
  * The shop's two sheets for printing: the Inventory sheet as the paper form,
- * ruled to the bottom of the page, and the purchases spreadsheet across A4.
+ * ruled to the bottom of the page, and the costing spreadsheet across A4.
  * Built-in fonts, as on the petty cash sheet, so amounts have no peso sign.
  */
 
@@ -128,6 +128,7 @@ const sheet = StyleSheet.create({
   cell: { borderRightWidth: 0.5, borderBottomWidth: 0.5, borderColor: GRID, paddingHorizontal: 2.5, paddingVertical: 3.5, justifyContent: "center" },
   head: { flexDirection: "row", backgroundColor: BLACK, color: "#FFF", fontFamily: "Helvetica-Bold", fontSize: 7, alignItems: "center", minHeight: 22 },
   headCell: { paddingHorizontal: 2, textAlign: "center" },
+  total: { flexDirection: "row", paddingVertical: 5, fontFamily: "Helvetica-Bold", fontSize: 8 },
   none: { padding: 14, textAlign: "center", color: "#666", borderWidth: 0.5, borderColor: GRID },
   foot: { position: "absolute", bottom: 14, left: 23, right: 23, flexDirection: "row", justifyContent: "space-between", fontSize: 7, color: "#666" },
 });
@@ -157,7 +158,7 @@ function purchaseCells(record: CostingRecord): string[] {
 function PurchasesDocument({ records, from, to, businessName, printedAt }: SheetPdfProps & { records: CostingRecord[] }) {
   const range = from === to ? spreadsheetDay(from) : `${spreadsheetDay(from)} to ${spreadsheetDay(to)}`;
   return (
-    <Document title={`Purchases · ${range}`} author={businessName}>
+    <Document title={`Costing sheet · ${range}`} author={businessName}>
       <Page size="A4" orientation="landscape" style={sheet.page}>
         <View style={sheet.head} fixed>
           {PURCHASE_COLUMNS.map((header, i) => (
@@ -177,10 +178,19 @@ function PurchasesDocument({ records, from, to, businessName, printedAt }: Sheet
             ))}
           </View>
         ))}
-        {records.length === 0 && <Text style={sheet.none}>Nothing bought in these days.</Text>}
+        {records.length === 0 ? (
+          <Text style={sheet.none}>Nothing bought in these days.</Text>
+        ) : (
+          <View style={sheet.total} wrap={false}>
+            <Text style={{ width: PURCHASE_WIDTHS.slice(0, 8).reduce((sum, width) => sum + width, 0) - 6, textAlign: "right" }}>TOTAL</Text>
+            <Text style={{ width: PURCHASE_WIDTHS[8] + 3.5, textAlign: "right" }}>
+              {formatAmount(records.reduce((sum, record) => sum + (record.totalCents ?? 0), 0))}
+            </Text>
+          </View>
+        )}
         <View style={sheet.foot} fixed>
           <Text>
-            {businessName} · Purchases · {range} · printed {printedAt}
+            {businessName} · Costing sheet · {range} · printed {printedAt}
           </Text>
           <Text render={({ pageNumber, totalPages }) => `Page ${pageNumber} of ${totalPages}`} />
         </View>

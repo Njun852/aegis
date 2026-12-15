@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import { attachFileAction, recordMoneyAction } from "@/app/actions/finance";
@@ -7,7 +8,7 @@ import { DropOverlay, useFileDrop } from "@/components/forms/file-drop";
 import { Field, INPUT, Modal, Notice, SELECT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button, Icon } from "@/components/ui";
-import { EXPENSE_CATEGORIES, MONEY_NATURES, moneyEntryProblem } from "@/lib/finance";
+import { MONEY_NATURES, moneyEntryProblem } from "@/lib/finance";
 import { monthLabel } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
 import { paymentTypeForMethod } from "@/lib/payment-types";
@@ -18,16 +19,16 @@ import { usePaymentType } from "./payment-type-field";
 import { usePcv } from "./pcv-field";
 import { prepareUpload } from "./record-trail";
 import { ScanBox, scanAmount, useAttachScan, type Scan, type ScannedFile } from "./scan-fill";
-import type { DuplicateMatch, ExpenseCategory, FeeRule, MoneyAccountSummary, MoneyNature } from "@/types";
+import type { DuplicateMatch, FeeRule, MoneyAccountSummary, MoneyNature } from "@/types";
 
 /** Documents picked in the form; more can be attached from the transaction afterwards. */
 const MAX_DOCUMENTS = 6;
 
 /**
- * Money In or Money Out entered on its own: a walk-in sale, an expense paid on
- * the spot, the owner's money, a loan. The form says before saving whether it
- * counts as income, as an expense, or as neither; a sale or an expense is
- * posted as an invoice or bill settled the same day and opens there.
+ * Money In or Money Out entered on its own: a walk-in sale, the owner's money,
+ * a loan. The form says before saving whether it counts as income; a sale is
+ * posted as an invoice collected the same day and opens there. A cost is not
+ * entered here: money out points to the Expenses tab.
  */
 export function MoneyModal({
   accounts,
@@ -47,14 +48,13 @@ export function MoneyModal({
   const router = useRouter();
   const toast = useToast();
   const [direction, setDirection] = useState<"in" | "out">("in");
-  const [nature, setNature] = useState<MoneyNature>("sale");
+  const [nature, setNature] = useState<MoneyNature | "">("sale");
   const [account, setAccount] = useState(accountRef || accounts[0]?.ref || "");
   const [amount, setAmount] = useState("");
   const [paidOn, setPaidOn] = useState(today);
   const [party, setParty] = useState("");
   const [reference, setReference] = useState("");
   const [description, setDescription] = useState("");
-  const [category, setCategory] = useState<ExpenseCategory>("other");
   const [duplicates, setDuplicates] = useState<DuplicateMatch[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [scan, setScan] = useState<Scan | null>(null);
@@ -116,7 +116,8 @@ export function MoneyModal({
     return attached === 0 ? "" : ` ${attached} ${attached === 1 ? "document" : "documents"} attached.`;
   };
 
-  const entry = MONEY_NATURES.find((item) => item.key === nature)!;
+  // Nothing is chosen for money out until someone does, so a cost is not saved as a drawing by default.
+  const entry = MONEY_NATURES.find((item) => item.key === nature);
   const amountCents = parseAmount(amount) || 0;
   const fee = useFee(feeRules, amountCents, direction);
   const chosen = accounts.find((item) => item.ref === account);
@@ -127,11 +128,11 @@ export function MoneyModal({
 
   const turn = (next: "in" | "out") => {
     setDirection(next);
-    setNature(next === "in" ? "sale" : "expense");
+    setNature(next === "in" ? "sale" : "");
     setDuplicates(null);
   };
 
-  /** Puts what a scan read into the fields: a receipt the business paid is money out, one it issued is money in. */
+  /** Puts what a scan read into the fields: one the business issued is money in, one it paid is money out. */
   const fill = (next: Scan) => {
     const { read } = next;
     setScan(next);
@@ -143,10 +144,13 @@ export function MoneyModal({
     if (read.amountCents !== null) setAmount(scanAmount(read.amountCents));
     if (read.description) setDescription(read.description);
     if (read.direction === "in") payType.suggest(paymentTypeForMethod(read.paymentMethod));
-    if (read.direction === "out" && read.category) setCategory(read.category);
   };
 
   const save = (confirmedDuplicates: string[] = []) => {
+    if (!entry || !nature) {
+      setError("Choose what the money is. A cost goes on the Expenses tab.");
+      return;
+    }
     const input = {
       direction,
       nature,
@@ -157,7 +161,6 @@ export function MoneyModal({
       party,
       reference,
       description,
-      category: nature === "expense" ? category : null,
       pcvNo: pcv.pcvNo,
       paymentType: direction === "in" ? payType.paymentType : "",
       confirmedDuplicates,
@@ -185,9 +188,7 @@ export function MoneyModal({
           `${formatMoney(moved)} ${direction === "in" ? "into" : "out of"} ${chosen?.name ?? "the account"}.`,
           entry.effect === "income"
             ? `Counted as a sale in ${month}.`
-            : entry.effect === "expense"
-              ? `Counted as a cost in ${month}.`
-              : "Not income or expense: it moves the balance only.",
+            : "Not income or expense: it moves the balance only.",
         ].join(" ") + attached,
         key: "finance-money",
         durationMs: 9000,
@@ -196,9 +197,7 @@ export function MoneyModal({
       router.push(
         result.kind === "invoice"
           ? `/finance?tab=receivables&invoice=${encodeURIComponent(result.ref)}`
-          : result.kind === "bill"
-            ? `/finance?tab=payables&bill=${encodeURIComponent(result.ref)}`
-            : `/finance?tab=accounts&account=${encodeURIComponent(account)}&payment=${encodeURIComponent(result.ref)}`,
+          : `/finance?tab=accounts&account=${encodeURIComponent(account)}&payment=${encodeURIComponent(result.ref)}`,
         { scroll: false },
       );
     });
@@ -235,9 +234,7 @@ export function MoneyModal({
           href={(ref) =>
             ref.startsWith("INV-")
               ? `/finance?tab=receivables&invoice=${encodeURIComponent(ref)}`
-              : ref.startsWith("BL-")
-                ? `/finance?tab=payables&bill=${encodeURIComponent(ref)}`
-                : `/finance?tab=accounts&account=${encodeURIComponent(account)}&payment=${encodeURIComponent(ref)}`
+              : `/finance?tab=accounts&account=${encodeURIComponent(account)}&payment=${encodeURIComponent(ref)}`
           }
           pending={pending}
           onSaveAnyway={() => save(duplicates.map((match) => match.ref))}
@@ -256,8 +253,14 @@ export function MoneyModal({
             onChange={(event) => {
               setNature(event.target.value as MoneyNature);
               setDuplicates(null);
+              setError(null);
             }}
           >
+            {direction === "out" && (
+              <option value="" disabled>
+                Choose…
+              </option>
+            )}
             {MONEY_NATURES.filter((item) => item.direction === direction).map((item) => (
               <option key={item.key} value={item.key}>
                 {item.label}
@@ -275,11 +278,22 @@ export function MoneyModal({
           </select>
         </Field>
       </div>
-      <Notice tone={entry.effect === "none" ? "info" : "warning"}>
-        {entry.hint}
-        {entry.effect === "income" && " It is saved as an invoice collected the same day."}
-        {entry.effect === "expense" && " It is saved as a bill paid the same day."}
-      </Notice>
+      {/* Until one is chosen, and again on "Other money out", where a cost would end up. */}
+      {direction === "out" && (!entry || nature === "other-out") && (
+        <Notice tone="warning">
+          Paying for something, such as fuel, supplies, parts or payroll? That is an expense:{" "}
+          <Link href="/finance?tab=expenses" style={{ color: "var(--text-accent)", fontWeight: 600 }}>
+            add it on Expenses
+          </Link>
+          . It comes out of the account you pay it from.
+        </Notice>
+      )}
+      {entry && (
+        <Notice tone={entry.effect === "none" ? "info" : "warning"}>
+          {entry.hint}
+          {entry.effect === "income" && " It is saved as an invoice collected the same day."}
+        </Notice>
+      )}
       <div className="grid grid-cols-1 gap-3.5 wide:grid-cols-2">
         <Field label="Amount" required hint={direction === "in" ? "The gross, before any fee." : "Before any fee charged on top."}>
           <input style={INPUT} inputMode="decimal" value={amount} placeholder="0.00" onChange={(event) => setAmount(event.target.value)} />
@@ -287,7 +301,7 @@ export function MoneyModal({
         <Field label="Date" required>
           <input style={INPUT} type="date" value={paidOn} max={today} onChange={(event) => setPaidOn(event.target.value)} />
         </Field>
-        <Field label={entry.partyLabel} required={entry.effect !== "none" || nature.startsWith("loan")}>
+        <Field label={entry?.partyLabel ?? "To"} required={entry?.effect === "income" || nature.startsWith("loan")}>
           <input style={INPUT} value={party} maxLength={120} onChange={(event) => setParty(event.target.value)} />
         </Field>
         {pcv.field ?? (
@@ -297,17 +311,6 @@ export function MoneyModal({
             hint={nature === "sale" ? "Becomes the invoice number; each is used once." : "Receipt, deposit slip or transfer reference."}
           >
             <input style={INPUT} value={reference} maxLength={80} onChange={(event) => setReference(event.target.value)} />
-          </Field>
-        )}
-        {nature === "expense" && (
-          <Field label="Category" required>
-            <select style={SELECT} value={category} onChange={(event) => setCategory(event.target.value as ExpenseCategory)}>
-              {EXPENSE_CATEGORIES.map((item) => (
-                <option key={item.key} value={item.key}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
           </Field>
         )}
       </div>

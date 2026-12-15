@@ -2,10 +2,11 @@
  * Finance: the records behind the Monthly Income Report and the Financial
  * Standing Report, and the frozen reports themselves.
  *
- * The two reports never share a calculation. Income reads invoices and bills
- * by the day they are dated; Standing reads account balances and what is
- * still owed on a given day. Payments move balances and settle invoices and
- * bills, but are never income or expense in themselves.
+ * Both read the same sales and expenses by the day they are dated, so both
+ * end on the same net income: Income splits the costs by category, Standing
+ * lays them out as the shop's cash flow statement, section by section. No
+ * balance, receivable or payable is part of either. Account balances and what
+ * is still owed are kept for the working tabs and the owner's alerts.
  *
  * Every day here is a Manila calendar day held as a "2026-09-30" key, the way
  * bookings hold `dateKey`, so no server timezone can move a record into the
@@ -132,6 +133,12 @@ export type ExpenseCategory =
   | "equipment"
   | "other";
 
+/**
+ * The part of the cash flow statement an expense is listed under, which is
+ * also its sub-tab on Expenses. `src/lib/expenses.ts` names them.
+ */
+export type ExpenseSection = "costing" | "payroll" | "other" | "check" | "owner" | "taxes" | "petty-cash";
+
 export interface BillDocument {
   businessId: string;
   /** BL-… */
@@ -150,6 +157,10 @@ export interface BillDocument {
   dueDate: DateKey;
   amountCents: number;
   category: ExpenseCategory;
+  /** Its section on the cash flow statement. Absent before 14 Dec 2026: `placeExpense` works it out. */
+  section?: ExpenseSection;
+  /** Its line in that section, "Office expenses": bills with the same line add up on the statement. */
+  line?: string;
   status: FinanceDocumentStatus;
   opening: boolean;
   responsiblePerson: string;
@@ -186,17 +197,16 @@ export type PaymentKind = "collection" | "bill" | "transfer" | "other";
 export type PaymentDirection = "in" | "out";
 
 /**
- * What a Money In or Money Out entry is. A sale and an expense are posted as
- * an invoice or a bill settled the same day, so they count in Income like any
- * other; the rest are `other` payments that move a balance and are never
- * income or expense.
+ * What a Money In or Money Out entry is. A sale is posted as an invoice
+ * collected the same day, so it counts in Income like any other; the rest are
+ * `other` payments that move a balance and are never income or expense. A
+ * cost is not one of them: it is entered on the Expenses tab.
  */
 export type MoneyNature =
   | "sale"
   | "owner-capital"
   | "loan-received"
   | "other-in"
-  | "expense"
   | "owner-drawing"
   | "loan-repayment"
   | "other-out";
@@ -582,13 +592,11 @@ export interface MoneyEntryInput {
   amountCents: number;
   fee: PaymentFeeInput | null;
   paidOn: DateKey;
-  /** The customer, supplier, lender or owner. */
+  /** The customer, lender or owner. */
   party: string;
   /** The official receipt, sales invoice, deposit slip or transfer number. */
   reference: string;
   description: string;
-  /** Only for an expense. */
-  category: ExpenseCategory | null;
   /** The petty cash voucher; required for money out of a cash account, ignored otherwise. */
   pcvNo: string;
   /** How money in was paid; required for money in, ignored for money out. */
@@ -638,10 +646,13 @@ export interface BillInput {
   dueDate: DateKey;
   amountCents: number;
   category: ExpenseCategory;
+  /** Left out, it is worked out from the category and the account that paid. */
+  section?: ExpenseSection | null;
+  line?: string;
   responsiblePerson: string;
   remarks: string;
   /** Paid in full when it was entered: a cash expense. */
-  paidFrom: { accountRef: string; paidOn: DateKey; fee: PaymentFeeInput | null; pcvNo?: string } | null;
+  paidFrom: { accountRef: string; paidOn: DateKey; fee: PaymentFeeInput | null; pcvNo?: string; papers?: PaymentPapers } | null;
   /**
    * The refs of the possible duplicates the person was shown and saved past.
    * A new bill that looks like one on record is refused until they have.
@@ -704,6 +715,9 @@ export interface BillSummary {
   paidCents: number;
   outstandingCents: number;
   category: ExpenseCategory;
+  /** Where it is on the cash flow statement, worked out when it was not said. */
+  section: ExpenseSection;
+  line: string;
   state: BillPayState;
   /** Only for a bill with something still to pay. */
   group: ApStatusGroup | null;
@@ -960,7 +974,8 @@ export interface ReconciliationDocument {
  * make it up and add back to the same total.
  */
 export interface SourceRow {
-  kind: "invoice" | "bill" | "payment" | "opening" | "count";
+  /** A purchase is a line group of the costing sheet: a supplier receipt (GR-…), or a job order's parts with no invoice yet (JO-…). */
+  kind: "invoice" | "bill" | "purchase" | "payment" | "opening" | "count";
   ref: string;
   dateKey: DateKey;
   label: string;
@@ -983,6 +998,7 @@ export interface Figure {
 export type FigureSource =
   | { from: "standing"; asOf: DateKey }
   | { from: "income"; month: MonthKey }
+  | { from: "statement"; period: string }
   | { from: "report"; kind: FinanceReportKind; period: string; revision: number };
 
 export interface FigureRowsLater {
@@ -1002,6 +1018,60 @@ export interface IncomeFigures {
   netIncomeCents: number;
   /** One decimal place; null when there were no sales to divide by. */
   netMarginPercent: number | null;
+}
+
+/** One line of the cash flow statement: every expense in a section that goes by the same name. */
+export interface StatementLine {
+  label: string;
+  figure: Figure;
+}
+
+export interface StatementSection {
+  key: ExpenseSection;
+  lines: StatementLine[];
+  /** The total written beside the section: its lines added up. */
+  cents: number;
+}
+
+/**
+ * The Financial Standing Report: the shop's cash flow statement for a month
+ * ("2026-07") or a year ("2026"). Sales less expenses is the net income, the
+ * same one the Income Report shows; nothing owed either way is in it.
+ */
+export interface StatementFigures {
+  period: string;
+  sales: Figure;
+  /** In the order printed, a section with nothing in it left out. */
+  sections: StatementSection[];
+  expensesCents: number;
+  netIncomeCents: number;
+}
+
+/** Money that left an account as "Other money out": not an expense, though a cost entered that way should be. */
+export interface UncountedOut {
+  accountRef: string;
+  cash: boolean;
+  amountCents: number;
+}
+
+/** One expense as the Expenses tab lists it. */
+export interface ExpenseRecord {
+  kind: "bill" | "purchase" | "payment";
+  ref: string;
+  dateKey: DateKey;
+  payee: string;
+  reference: string;
+  remarks: string;
+  section: ExpenseSection;
+  line: string;
+  amountCents: number;
+  state: BillPayState;
+  /** The accounts that paid it, "" while unpaid. */
+  paidFrom: string;
+  /** Its PCV No. or cheque number. */
+  voucher: string;
+  /** To open its fee's account; only for a fee. */
+  accountRef?: string;
 }
 
 /** One month's line in the annual report's January-to-December table. */
@@ -1105,7 +1175,12 @@ export interface FinanceReportDocument {
   revision: number;
   /** Report A's figures. Only on an income report; the annual one also has its twelve months. */
   income?: IncomeFigures | AnnualIncomeFigures;
-  /** Report B's figures and exceptions at the end of the period. Only on a standing report. */
+  /** Report B's figures, sales less expenses. Only on a standing report. */
+  statement?: StatementFigures;
+  /**
+   * Report B as it was before 14 Dec 2026: balances plus receivables less
+   * payables, with the exceptions of the day. Only on reports frozen then.
+   */
   standing?: StandingFigures;
   attention?: StandingAttention;
   /** Account names as they were, so the frozen drill-down reads the same later. */
@@ -1170,8 +1245,9 @@ export interface ReportRevision {
   reason: string;
   generatedAt: string;
   generatedBy: string;
-  /** Net income for an income report, the position for a standing report. */
+  /** Net income; the position on a standing report frozen before 14 Dec 2026. */
   headlineCents: number;
+  headline: "net-income" | "position";
 }
 
 /**

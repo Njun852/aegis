@@ -1,4 +1,5 @@
 import { EXPENSE_CATEGORIES, reportTitle } from "@/lib/finance";
+import { expenseSection } from "@/lib/expenses";
 import { formatQuoteDay } from "@/lib/quotations";
 import { monthLabel, periodEnd, periodLabel } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
@@ -60,6 +61,19 @@ export function summaryFacts(report: FinanceReportView) {
             })),
           }
         : {}),
+    };
+  }
+  if (report.statement) {
+    const statement = report.statement;
+    return {
+      ...base,
+      period: periodLabel(report.period),
+      sales: formatMoney(statement.sales.cents),
+      salesInvoices: statement.sales.rows.length,
+      totalExpenses: formatMoney(statement.expensesCents),
+      netIncome: formatMoney(statement.netIncomeCents),
+      // Sections only: a line can carry a person's name.
+      expenseSections: Object.fromEntries(statement.sections.map((section) => [expenseSection(section.key).heading, formatMoney(section.cents)])),
     };
   }
   const standing = report.standing!;

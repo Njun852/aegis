@@ -3,18 +3,11 @@ import { isDateKey } from "@/lib/quotations";
 import type { CostingRecord, DateKey, StockMoveKind, StockSheetRow } from "@/types";
 
 /**
- * The shop's own two layouts of what Costing holds: the paper "Inventory"
- * sheet (parts in and out, whose car, who) and the purchases spreadsheet.
- * The screen, the Excel file and the PDF all read their columns and rows from
+ * The shop's own two sheets: the paper "Inventory" form (parts in and out,
+ * whose car, who), on Costing, and the costing spreadsheet of what was
+ * bought, on Finance as its cost of sales. The screen, the Excel file and the PDF all read their columns and rows from
  * here, so they cannot disagree. Pure, so `scripts/costing-check.ts` proves it.
  */
-
-export type SheetLayout = "inventory" | "purchases";
-
-export const SHEET_LAYOUTS: { id: SheetLayout; label: string }[] = [
-  { id: "purchases", label: "Purchases" },
-  { id: "inventory", label: "Inventory" },
-];
 
 // ---- The range of days --------------------------------------------------------------
 
@@ -48,9 +41,9 @@ export function rangeHeading(from: DateKey, to: DateKey): string {
 }
 
 /** "AutoBlitz inventory sheet 2026-11-01 to 2026-11-30.pdf" */
-export function sheetFilename(businessName: string, layout: SheetLayout, from: DateKey, to: DateKey, extension: string): string {
+export function sheetFilename(businessName: string, sheet: "inventory" | "costing", from: DateKey, to: DateKey, extension: string): string {
   const name = businessName.replace(/[^A-Za-z0-9 ]+/g, "").trim() || "AEGIS";
-  return `${name} ${layout} sheet ${from === to ? from : `${from} to ${to}`}.${extension}`;
+  return `${name} ${sheet} sheet ${from === to ? from : `${from} to ${to}`}.${extension}`;
 }
 
 // ---- The Inventory sheet --------------------------------------------------------------

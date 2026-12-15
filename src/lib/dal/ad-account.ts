@@ -2,10 +2,16 @@ import "server-only";
 
 import { decryptSecret, encryptSecret } from "@/lib/auth/secrets";
 import { explainMetaFailure, type MetaFailure } from "@/lib/meta/failures";
+import { DEFAULT_AUTO_REPLY } from "@/lib/messenger-auto-reply";
 import { adSyncCollection, businessesCollection, getDb } from "./db";
 import { readMessengerHealth } from "./messenger";
 import { requireAdmin, verifySession } from "./session";
-import type { AdDayReports, AdSyncDocument, MetaAdsStatus } from "@/types";
+import type {
+  AdDayReports,
+  AdSyncDocument,
+  MessengerAutoReplySettings,
+  MetaAdsStatus,
+} from "@/types";
 
 /**
  * Meta ad account credentials and sync state, per business.
@@ -211,6 +217,19 @@ export async function clearMetaPage(businessId: string): Promise<void> {
   );
 }
 
+/** Saves the automatic first Messenger reply. Admin-only, like the Page itself. */
+export async function saveMessengerAutoReply(
+  businessId: string,
+  settings: MessengerAutoReplySettings,
+): Promise<void> {
+  await requireAdmin();
+  const businesses = await businessesCollection();
+  await businesses.updateOne(
+    { businessId },
+    { $set: { messengerAutoReply: { ...settings, updatedAt: new Date() } } },
+  );
+}
+
 /** The Page token for server-side reads. Null when none is stored. */
 export async function readPageTokenFor(businessId: string): Promise<string | null> {
   const businesses = await businessesCollection();
@@ -319,15 +338,22 @@ export async function clearAdSyncError(businessId: string): Promise<void> {
  */
 export async function readMetaAdsStatus(businessId: string): Promise<MetaAdsStatus> {
   const businesses = await businessesCollection();
-  const [business, sync, messenger] = await Promise.all([
+  const [business, sync, messenger, pageTokenStored] = await Promise.all([
     businesses.findOne(
       { businessId },
       { projection: { "metaAds.secretCipher": 0, "metaAds.pageSecretCipher": 0 } },
     ),
     readAdSync(businessId),
     readMessengerHealth(businessId),
+    // Asked separately: the projection above keeps the cipher itself off the
+    // server's hands, so it cannot also say whether one is stored.
+    businesses.countDocuments({
+      businessId,
+      "metaAds.pageSecretCipher": { $type: "string", $ne: "" },
+    }),
   ]);
   const config = business?.metaAds;
+  const autoReply = business?.messengerAutoReply;
 
   return {
     connected: Boolean(config?.adAccountId),
@@ -346,10 +372,15 @@ export async function readMetaAdsStatus(businessId: string): Promise<MetaAdsStat
     canWrite: config?.canWrite ?? null,
     pageId: config?.pageId ?? null,
     pageName: config?.pageName ?? null,
-    pageTokenStored: Boolean(config?.pageSecretCipher),
+    pageTokenStored: pageTokenStored > 0,
     lastEventAt: messenger.lastEventAt?.toISOString() ?? null,
     lastSignatureFailureAt: messenger.lastSignatureFailureAt?.toISOString() ?? null,
     conversationCount: messenger.conversationCount,
+    autoReply: {
+      enabled: autoReply?.enabled ?? false,
+      scope: autoReply?.scope ?? DEFAULT_AUTO_REPLY.scope,
+      text: autoReply?.text || DEFAULT_AUTO_REPLY.text,
+    },
   };
 }
 

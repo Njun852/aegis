@@ -9,6 +9,7 @@ import { quickRanges, sheetDay } from "@/lib/account-periods";
 import { rangeProblem } from "@/lib/costing-sheets";
 import { saleParticulars } from "@/lib/daily-sales";
 import { formatAmount, formatPeso } from "@/lib/quotations";
+import { SHEET_HEAD } from "./sheet-style";
 import type { DailySalesDay, DateKey } from "@/types";
 
 const COLUMNS = ["Date", "DR No.", "Customer / Car / Plate", "Payment type", "Cash", "A/R", "Day total", "Month to date", "Remarks"];
@@ -70,7 +71,7 @@ export function DailySalesPanel({ days, from, to, today }: { days: DailySalesDay
           <thead>
             <tr>
               {COLUMNS.map((column) => (
-                <th key={column} scope="col" style={{ ...CELL, background: "#f3f3f3", fontSize: "11px", fontWeight: 700, color: "#444" }}>
+                <th key={column} scope="col" style={{ ...SHEET_HEAD, fontSize: "11px", whiteSpace: "nowrap", padding: "4px 8px" }}>
                   {column}
                 </th>
               ))}

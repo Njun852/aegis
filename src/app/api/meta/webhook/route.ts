@@ -1,10 +1,11 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import {
   findBusinessIdByPageId,
   recordSignatureFailure,
   recordWebhookEvent,
   storeMessage,
 } from "@/lib/dal/messenger";
+import { autoReplyToChat, publicBase } from "@/lib/dal/messenger-send";
 import { readMessages, verifySignature, type MetaWebhookPayload } from "@/lib/meta/webhook";
 
 /**
@@ -21,6 +22,8 @@ import { readMessages, verifySignature, type MetaWebhookPayload } from "@/lib/me
  * - A delivery for a Page no business has connected is accepted and ignored.
  * - Meta retries anything it does not get a 200 for quickly, so this answers as
  *   soon as the messages are stored and never makes Meta wait on the AI.
+ * - The automatic first reply, when a business has it on, is sent after the
+ *   response, so a slow Send API call never makes Meta retry the delivery.
  */
 
 export const dynamic = "force-dynamic";
@@ -28,6 +31,18 @@ export const dynamic = "force-dynamic";
 function configured(name: string): string | null {
   const value = process.env[name]?.trim();
   return value ? value : null;
+}
+
+/**
+ * The address this delivery reached the server at — the tunnel's public name
+ * when Meta comes in through one. Used for the booking link only when
+ * APP_PUBLIC_URL is not set.
+ */
+function requestOrigin(request: Request): string | null {
+  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  if (!host) return null;
+  const proto = request.headers.get("x-forwarded-proto") ?? new URL(request.url).protocol.replace(":", "");
+  return `${proto}://${host}`;
 }
 
 /** Meta's subscription check: echo the challenge, but only to the right caller. */
@@ -84,8 +99,14 @@ export async function POST(request: Request) {
     // nowhere.
     if (!businessId) continue;
 
-    await storeMessage(businessId, message);
+    const outcome = await storeMessage(businessId, message);
     await recordWebhookEvent(businessId, message.at);
+
+    if (outcome.stored && !message.fromPage) {
+      const owner = businessId;
+      const base = publicBase(requestOrigin(request));
+      after(() => autoReplyToChat(owner, message.psid, base));
+    }
   }
 
   return NextResponse.json({ received: true });

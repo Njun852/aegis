@@ -8,7 +8,7 @@
  * alone.
  */
 export interface BookingPageIndex {
-  collection: "bookings" | "bookingEvents" | "businesses";
+  collection: "bookings" | "bookingEvents" | "businesses" | "messengerConversations";
   keys: Record<string, 1 | -1>;
   options?: { unique?: boolean; partialFilterExpression?: Record<string, unknown> };
 }
@@ -33,6 +33,12 @@ export const BOOKING_PAGE_INDEXES: BookingPageIndex[] = [
   { collection: "bookings", keys: { businessId: 1, messengerPsid: 1 } },
   // Confirmed bookings per campaign over a reporting window, for Cost per Booking.
   { collection: "bookings", keys: { businessId: 1, "source.campaignId": 1, createdAt: 1 } },
+  // A Messenger chat's own booking link resolves to exactly one chat.
+  {
+    collection: "messengerConversations",
+    keys: { businessId: 1, bookingLinkToken: 1 },
+    options: { unique: true, partialFilterExpression: { bookingLinkToken: { $type: "string" } } },
+  },
   // One business per public link.
   {
     collection: "businesses",

@@ -8,6 +8,7 @@ import dynamic from "next/dynamic";
  * Import these instead of the modules themselves.
  */
 
+export const ExpenseModal = dynamic(() => import("./expense-modal").then((mod) => mod.ExpenseModal));
 export const BillModal = dynamic(() => import("./bill-modal").then((mod) => mod.BillModal));
 export const InvoiceModal = dynamic(() => import("./invoice-modal").then((mod) => mod.InvoiceModal));
 export const PayBillModal = dynamic(() => import("./pay-bill-modal").then((mod) => mod.PayBillModal));

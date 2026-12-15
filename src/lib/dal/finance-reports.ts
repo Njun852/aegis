@@ -2,36 +2,32 @@ import "server-only";
 
 import { manilaDateKey } from "@/lib/booking-slots";
 import { ar90Problems, isOver90, reportTitle } from "@/lib/finance";
-import { monthDays, monthKeyOf, periodLabel } from "@/lib/finance-periods";
+import { monthKeyOf, periodLabel } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
 import { figureAt } from "@/lib/figure-rows";
 import { listUnbilledReceipts } from "./finance-bills";
-import { accountNamesOf, firstMonthOf, incomeOf, readBooksFor, standingOf, type Books } from "./finance-books";
+import { accountNamesOf, firstMonthOf, incomeOf, readBooksFor, standingOf, statementOf, type Books } from "./finance-books";
 import { findReport, listArchive } from "./finance-close";
 import { listUninvoicedJobs } from "./finance-invoices";
 import { requireCapability } from "./session";
 import type {
   ArchiveMonth,
   Business,
-  DateKey,
   FinanceAlert,
   FinanceOverview,
   FinanceReportKind,
   FigureSource,
   FinanceReportView,
-  IncomeFigures,
   MonthKey,
-  MonthlyReportKind,
   OfficialReport,
   SourceRow,
-  StandingAttention,
-  StandingFigures,
+  StatementFigures,
 } from "@/types";
 
 /**
- * The owner's reports, worked out live from the records. Income and Standing
- * are computed by separate pure functions in `src/lib/finance.ts` and never
- * from each other. Administrators only: these are the owner's figures.
+ * The owner's reports, worked out live from the records. The Overview and the
+ * Financial Standing statement read the same sales and expenses, so both end
+ * on the same net income. Administrators only: these are the owner's figures.
  */
 
 /** The signed-in administrator's business, and its records. */
@@ -40,48 +36,46 @@ async function readBooks(): Promise<{ businessId: string; books: Books }> {
   return { businessId: activeBusinessId, books: await readBooksFor(activeBusinessId) };
 }
 
-function officialOf(archive: ArchiveMonth[], kind: MonthlyReportKind, month: MonthKey): OfficialReport | null {
+/** The month's frozen standing report, once it has closed. */
+function officialOf(archive: ArchiveMonth[], month: MonthKey): OfficialReport | null {
   const entry = archive.find((item) => item.period === month);
-  const latest = entry?.[kind].at(-1);
+  const latest = entry?.standing.at(-1);
   if (!entry || !latest) return null;
-  const changes = kind === "income" ? entry.incomeChanges : entry.standingChanges;
-  return { kind, period: month, title: reportTitle(kind, month, latest.revision), revision: latest.revision, generatedAt: latest.generatedAt, changed: changes.length > 0 };
+  return {
+    kind: "standing",
+    period: month,
+    title: reportTitle("standing", month, latest.revision),
+    revision: latest.revision,
+    generatedAt: latest.generatedAt,
+    changed: entry.standingChanges.length > 0,
+  };
 }
 
-export async function loadIncome(month: MonthKey): Promise<{
-  income: IncomeFigures;
+/** The Financial Standing Report, live: the month's cash flow statement. */
+export async function loadStatement(month: MonthKey): Promise<{
+  statement: StatementFigures;
   firstMonth: MonthKey;
   accountNames: Record<string, string>;
   official: OfficialReport | null;
+  /** The month's saved reports, and for December its year's. */
+  saved: ArchiveMonth[];
 }> {
   const { businessId, books } = await readBooks();
   const archive = await listArchive(businessId, books);
   return {
-    income: incomeOf(books, month),
+    statement: statementOf(books, month),
     firstMonth: firstMonthOf(books) ?? month,
     accountNames: accountNamesOf(books),
-    official: officialOf(archive, "income", month),
+    official: officialOf(archive, month),
+    saved: archive.filter((entry) => entry.period === month || (month.endsWith("-12") && entry.period === month.slice(0, 4))),
   };
-}
-
-export async function loadStanding(asOf: DateKey): Promise<{
-  standing: StandingFigures;
-  attention: StandingAttention;
-  accountNames: Record<string, string>;
-  official: OfficialReport | null;
-}> {
-  const { businessId, books } = await readBooks();
-  // Only a month's last day has a frozen standing report to point at.
-  const month = asOf.slice(0, 7);
-  const archive = asOf === monthDays(month).last ? await listArchive(businessId, books) : [];
-  return { ...standingOf(books, asOf), accountNames: accountNamesOf(books), official: officialOf(archive, "standing", month) };
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 /**
- * The owner's Finance screen: this month's net income, where the business
- * stands today, and only the items that need someone. Anything normal stays
+ * The owner's Finance screen: this month's sales, expenses and net income,
+ * what is held and owed today beside them, and only the items that need someone. Anything normal stays
  * on the other tabs.
  */
 export async function loadOverview(business: Business): Promise<FinanceOverview & { accountNames: Record<string, string> }> {
@@ -172,7 +166,7 @@ export async function loadOverview(business: Business): Promise<FinanceOverview 
     alerts.push({
       key: "unbilled",
       title: `${plural(receipts.length, "supplier receipt has", "supplier receipts have")} no bill`,
-      detail: "Goods received on credit are not counted as a cost or a payable until billed.",
+      detail: "Their cost is counted, but what is owed for them is not on Payables until billed.",
       amount: formatMoney(receipts.reduce((sum, receipt) => sum + receipt.totalCents, 0)),
       href: "/finance?tab=payables",
       tone: "warning",
@@ -188,7 +182,8 @@ export async function loadOverview(business: Business): Promise<FinanceOverview 
       title: `${plural(changed.length, "closed report period has", "closed report periods have")} changes waiting for review`,
       detail: `${changed.map((entry) => periodLabel(entry.period)).join(", ")}: records dated in ${changed.length === 1 ? "it" : "them"} changed after the report was made.`,
       amount: "",
-      href: "/finance?tab=reports",
+      // The latest of them; a year's reports are under its December.
+      href: `/finance?tab=standing&month=${changed[0].annual ? `${changed[0].period}-12` : changed[0].period}`,
       tone: "negative",
     });
   }
@@ -201,12 +196,6 @@ export async function loadOverview(business: Business): Promise<FinanceOverview 
     alerts,
     accountNames: accountNamesOf(books),
   };
-}
-
-/** The signed-in business's month-end archive, for the Reports tab. */
-export async function loadArchive(): Promise<ArchiveMonth[]> {
-  const { activeBusinessId } = await requireCapability("financeReports");
-  return listArchive(activeBusinessId);
 }
 
 /** One frozen revision, to view on screen with its own drill-down. */
@@ -231,6 +220,11 @@ export async function loadFigureRows(source: FigureSource, path: string): Promis
     return report ? (figureAt(report, path)?.rows ?? null) : null;
   }
   const { books } = await readBooks();
-  const root = source.from === "standing" ? standingOf(books, source.asOf) : { income: incomeOf(books, source.month) };
+  const root =
+    source.from === "standing"
+      ? standingOf(books, source.asOf)
+      : source.from === "statement"
+        ? { statement: statementOf(books, source.period) }
+        : { income: incomeOf(books, source.month) };
   return figureAt(root, path)?.rows ?? null;
 }

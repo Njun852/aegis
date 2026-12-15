@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
+import { chatBookingLinkAction, sendChatMessageAction } from "@/app/actions/bookings";
 import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Icon, SearchInput } from "@/components/ui";
 import { activateOnKey } from "@/lib/interaction";
@@ -25,10 +26,11 @@ export interface MessengerInboxProps {
 }
 
 /**
- * The chats customers have started with the business's Facebook Page, read
- * only. AEGIS never replies here; staff answer in Meta Business Suite. What
- * they do here is turn a chat into a booking request, which carries the ad the
- * chat started from automatically, and confirm it later from Bookings.
+ * The chats customers have started with the business's Facebook Page. Staff
+ * reply here from the Page (when a Page token is stored) or in Meta Business
+ * Suite, turn a chat into a booking request, or send the chat's own booking
+ * link. Either way the request carries the ad the chat started from
+ * automatically, and is confirmed later from Bookings.
  */
 export function MessengerInbox({ conversations, vehicles, customers, carsEnabled, pageName, openChat = null }: MessengerInboxProps) {
   const router = useRouter();
@@ -39,6 +41,86 @@ export function MessengerInbox({ conversations, vehicles, customers, carsEnabled
   const [search, setSearch] = useState("");
   const [openPsid, setOpenPsid] = useState<string | null>(linked?.psid ?? conversations[0]?.psid ?? null);
   const [composing, setComposing] = useState<MessengerConversation | null>(null);
+  const [copying, setCopying] = useState(false);
+  const [copied, setCopied] = useState<{ psid: string; url: string } | null>(null);
+  // One draft per chat, so switching chats never sends text meant for another.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<{ psid: string; error: string } | null>(null);
+
+  const draftFor = (psid: string) => drafts[psid] ?? "";
+  const setDraft = (psid: string, text: string) => setDrafts((all) => ({ ...all, [psid]: text }));
+
+  /** A link to localhost reaches no customer; say so before it is sent. */
+  const warnLocal = () =>
+    toast({
+      tone: "error",
+      title: "This link only works on this computer",
+      description:
+        "Open AEGIS through its public address, or set APP_PUBLIC_URL to it, so customers can open the link.",
+    });
+
+  /** Adds this chat's booking link to the reply being typed. */
+  async function addBookingLink(chat: MessengerConversation) {
+    setCopying(true);
+    try {
+      const result = await chatBookingLinkAction(chat.psid);
+      if (!result.ok) {
+        setSendError({ psid: chat.psid, error: result.error });
+        return;
+      }
+      const url = `${result.base ?? window.location.origin}${result.path}`;
+      const current = draftFor(chat.psid).trimEnd();
+      setDraft(chat.psid, current ? `${current}\n${url}` : `You can book your service here: ${url}`);
+      if (result.local) warnLocal();
+    } finally {
+      setCopying(false);
+    }
+  }
+
+  async function send(chat: MessengerConversation) {
+    setSending(true);
+    setSendError(null);
+    try {
+      const result = await sendChatMessageAction(chat.psid, draftFor(chat.psid));
+      if (!result.ok) {
+        setSendError({ psid: chat.psid, error: result.error });
+        return;
+      }
+      setDraft(chat.psid, "");
+      toast({ tone: "success", title: "Message sent", description: "Sent from the Page in Messenger." });
+      router.refresh();
+    } finally {
+      setSending(false);
+    }
+  }
+
+  /** This chat's own booking-page link, copied for staff to paste in their reply. */
+  async function copyBookingLink(chat: MessengerConversation) {
+    setCopying(true);
+    try {
+      const result = await chatBookingLinkAction(chat.psid);
+      if (!result.ok) {
+        toast({ tone: "error", title: "No booking link", description: result.error });
+        return;
+      }
+      const url = `${result.base ?? window.location.origin}${result.path}`;
+      setCopied({ psid: chat.psid, url });
+      if (result.local) {
+        warnLocal();
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(url);
+        toast({ tone: "success", title: "Booking link copied", description: "Paste it in your Messenger reply." });
+      } catch {
+        // Clipboard refused (an insecure origin, say): the link is shown to copy by hand.
+        toast({ tone: "info", title: "Booking link ready", description: "Copy it from under the chat's heading." });
+      }
+    } finally {
+      setCopying(false);
+    }
+  }
 
   const visible = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -191,10 +273,21 @@ export function MessengerInbox({ conversations, vehicles, customers, carsEnabled
                   <div style={{ fontFamily: "var(--font-display)", fontSize: "15px", fontWeight: 700 }}>{open.label}</div>
                   <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>First message {open.firstSeen}</div>
                 </div>
+                <Button variant="secondary" icon="copy" disabled={copying} onClick={() => copyBookingLink(open)}>
+                  Copy booking link
+                </Button>
                 <Button icon="calendar" onClick={() => setComposing(open)}>
                   {open.bookings.length > 0 ? "Create another booking" : "Create booking request"}
                 </Button>
               </div>
+
+              {copied?.psid === open.psid && (
+                <div style={{ fontSize: "12px", color: "var(--text-secondary)", overflowWrap: "anywhere" }}>
+                  Paste this in your Messenger reply. A booking sent through it lands in this chat
+                  {open.campaignId ? ` and is credited to ${open.campaignName || "the ad's campaign"}` : ""}:{" "}
+                  <span style={{ fontFamily: "var(--font-mono, monospace)", color: "var(--text-primary)" }}>{copied.url}</span>
+                </div>
+              )}
 
               <div
                 style={{
@@ -247,6 +340,62 @@ export function MessengerInbox({ conversations, vehicles, customers, carsEnabled
                     </div>
                   </div>
                 ))}
+              </div>
+
+              {open.autoReply && (
+                <div
+                  style={{
+                    fontSize: "11.5px",
+                    color: open.autoReply.state === "failed" ? "var(--status-negative)" : "var(--text-muted)",
+                    overflowWrap: "anywhere",
+                  }}
+                >
+                  {open.autoReply.state === "sent"
+                    ? `Automatic reply with the booking link sent ${open.autoReply.at}.`
+                    : open.autoReply.state === "sending"
+                      ? "Automatic reply is being sent…"
+                      : `Automatic reply not sent (${open.autoReply.at}): ${open.autoReply.note}`}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2" style={{ borderTop: "1px solid var(--border-default)", paddingTop: 10 }}>
+                <textarea
+                  value={draftFor(open.psid)}
+                  onChange={(event) => setDraft(open.psid, event.target.value)}
+                  rows={3}
+                  maxLength={2000}
+                  placeholder={`Reply as ${pageName ?? "the Page"}…`}
+                  aria-label="Reply in Messenger"
+                  style={{
+                    width: "100%",
+                    font: "inherit",
+                    fontSize: "12.5px",
+                    lineHeight: "18px",
+                    padding: "8px 10px",
+                    borderRadius: "var(--radius-md)",
+                    border: "1px solid var(--border-default)",
+                    background: "var(--surface-card)",
+                    color: "var(--text-primary)",
+                    resize: "vertical",
+                  }}
+                />
+                {sendError?.psid === open.psid && (
+                  <div role="alert" style={{ fontSize: "12px", color: "var(--status-negative)", overflowWrap: "anywhere" }}>
+                    {sendError.error}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button variant="ghost" icon="calendar" disabled={copying} onClick={() => addBookingLink(open)}>
+                    Add booking link
+                  </Button>
+                  <Button
+                    icon="send"
+                    disabled={sending || !draftFor(open.psid).trim()}
+                    onClick={() => send(open)}
+                  >
+                    {sending ? "Sending…" : "Send"}
+                  </Button>
+                </div>
               </div>
             </section>
           ) : (

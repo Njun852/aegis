@@ -94,7 +94,7 @@ export const OPTIONAL_MODULES: ModuleDefinition[] = [
     key: "costing",
     name: "Costing",
     icon: "gauge",
-    desc: "Every part bought, whose car it was for, and whether it was charged on the DR.",
+    desc: "Every part bought, whose car it was for, and whether it was charged on the DR. Opened from Finance, under Expenses.",
     href: "/costing",
   },
 ];

@@ -9,7 +9,7 @@ import type { OfficialReport } from "@/types";
  * official one, and whether today's records still agree with it.
  */
 export function OfficialNotice({ official }: { official: OfficialReport }) {
-  const link = `/finance?tab=reports&report=${official.kind}:${official.period}:${official.revision}`;
+  const link = `/finance?tab=standing&month=${official.period}&report=${official.kind}:${official.period}:${official.revision}`;
   const made = new Date(official.generatedAt).toLocaleDateString("en-US", { timeZone: "Asia/Manila", month: "short", day: "2-digit", year: "numeric" });
   return official.changed ? (
     <Notice tone="warning">
@@ -17,11 +17,11 @@ export function OfficialNotice({ official }: { official: OfficialReport }) {
       <Link href={link} style={{ color: "inherit", textDecoration: "underline" }}>
         {official.title}
       </Link>{" "}
-      was made on {made}. An administrator can review the changes on the{" "}
-      <Link href="/finance?tab=reports" style={{ color: "inherit", textDecoration: "underline" }}>
-        Reports
-      </Link>{" "}
-      tab and issue a revision.
+      was made on {made}. Review the changes under{" "}
+      <a href="#saved-reports" style={{ color: "inherit", textDecoration: "underline" }}>
+        Saved reports
+      </a>{" "}
+      and issue a revision.
     </Notice>
   ) : (
     <Notice tone="info">

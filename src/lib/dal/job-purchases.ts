@@ -1,11 +1,10 @@
 import "server-only";
 
 import { tidyPurpose } from "@/lib/costing";
-import { lineTotal } from "@/lib/purchasing";
+import { jobPurchasesOf } from "@/lib/purchase-records";
 import { InputError } from "./refs";
 import { tenantScope } from "./tenant";
 import type {
-  CostedJobLine,
   JobOrderDocument,
   JobPurchase,
   PurchasePurpose,
@@ -24,60 +23,18 @@ const jobOrders = () => tenantScope<JobOrderDocument>("jobOrders");
 
 /** Every posted purchase for the given job orders (all of them when none are named), oldest first, by job order. */
 export async function listJobPurchases(jobRefs?: string[]): Promise<Map<string, JobPurchase[]>> {
-  const byJob = new Map<string, JobPurchase[]>();
-  if (jobRefs && jobRefs.length === 0) return byJob;
+  if (jobRefs && jobRefs.length === 0) return new Map();
   const wanted = jobRefs ? new Set(jobRefs) : null;
   const [receiptCollection, supplierCollection] = await Promise.all([receipts(), suppliers()]);
   const docs = await receiptCollection
     .find({ "lines.purpose.jobOrderRef": jobRefs ? { $in: jobRefs } : { $type: "string" } })
     .sort({ receivedDate: 1, createdAt: 1 })
     .toArray();
-  if (docs.length === 0) return byJob;
+  if (docs.length === 0) return new Map();
   const supplierDocs = await supplierCollection.find({}).project<{ ref: string; name: string }>({ ref: 1, name: 1 }).toArray();
   const names = new Map(supplierDocs.map((doc) => [doc.ref, doc.name]));
 
-  for (const doc of docs) {
-    for (const line of doc.lines) {
-      const jobRef = line.purpose?.use === "job" ? line.purpose.jobOrderRef : null;
-      // A line not posted yet is not bought yet.
-      if (!jobRef || !line.moveRef || (wanted && !wanted.has(jobRef))) continue;
-      const purchase: JobPurchase = {
-        receiptRef: doc.ref,
-        receiptLineId: line.id,
-        jobOrderRef: jobRef,
-        jobLineId: line.purpose?.jobLineId ?? null,
-        description: line.description,
-        qty: line.qty,
-        unit: line.unit,
-        listCents: line.discount?.listCents ?? line.unitCostCents,
-        discount: line.discount ?? null,
-        costCents: lineTotal(line),
-        supplierRef: doc.supplierRef,
-        supplierName: names.get(doc.supplierRef) ?? doc.supplierRef,
-        poNumber: doc.poNumber ?? "",
-        receiptNo: doc.receiptNo,
-        receivedDate: doc.receivedDate,
-      };
-      byJob.set(jobRef, [...(byJob.get(jobRef) ?? []), purchase]);
-    }
-  }
-  return byJob;
-}
-
-/**
- * A job order's lines with what was bought for each, and what was bought and
- * charged on none of them: never matched, or matched to a line since removed
- * from the quotation.
- */
-export function withPurchases(
-  doc: Pick<JobOrderDocument, "lines">,
-  purchases: JobPurchase[] = [],
-): { lines: CostedJobLine[]; unmatched: JobPurchase[] } {
-  const ids = new Set(doc.lines.map((line) => line.id));
-  return {
-    lines: doc.lines.map((line) => ({ ...line, purchases: purchases.filter((purchase) => purchase.jobLineId === line.id) })),
-    unmatched: purchases.filter((purchase) => !purchase.jobLineId || !ids.has(purchase.jobLineId)),
-  };
+  return jobPurchasesOf(docs, names, wanted);
 }
 
 /** "Brake pads × 1 from Sanden (PO 37345, invoice 4842)", for a job order's history. */

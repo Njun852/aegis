@@ -7,7 +7,7 @@ import { normalizeModules } from "@/lib/data/businesses";
 import { computeDue } from "@/lib/fleet";
 import { formatMoney, withoutEmoji } from "@/lib/format";
 import { getDb } from "./db";
-import { readBooksFor, standingOf } from "./finance-books";
+import { incomeOf, readBooksFor, standingOf } from "./finance-books";
 import { redirect } from "next/navigation";
 import { allowedBusinessIds, verifySession } from "./session";
 import { findUserById, membershipRoles } from "./users";
@@ -66,7 +66,7 @@ const NO_FIGURES: BusinessFigures = {
   openJobs: 0,
   quotesAwaiting: 0,
   uninvoicedJobs: 0,
-  positionCents: 0,
+  netIncomeCents: 0,
   receivableCents: 0,
   payableCents: 0,
   lowStock: 0,
@@ -274,8 +274,8 @@ async function jobsSection(business: BusinessDocument) {
 }
 
 /**
- * Where the business stands today and what is pressing: the position, what is
- * owed both ways, overdue bills, old receivables and uploads to review. Read
+ * Where the business stands and what is pressing: this month's net income
+ * (sales less expenses), what is owed both ways today, overdue bills, old receivables and uploads to review. Read
  * by the business's id through the same books the Finance screens use.
  */
 async function financeSection(business: BusinessDocument, now: Date) {
@@ -288,6 +288,7 @@ async function financeSection(business: BusinessDocument, now: Date) {
       .countDocuments({ businessId: business.businessId, status: { $in: ["unread", "review"] } }),
   ]);
   const { standing, attention } = standingOf(books, today);
+  const { netIncomeCents } = incomeOf(books, today.slice(0, 7));
   const dueOf = new Map(books.bills.map((bill) => [bill.ref, bill.dueDate]));
   const dateOf = new Map(books.invoices.map((invoice) => [invoice.ref, invoice.invoiceDate]));
   const overdue = standing.payable.rows
@@ -320,7 +321,7 @@ async function financeSection(business: BusinessDocument, now: Date) {
     icon: "wallet",
     href: "/finance",
     stats: [
-      { label: "Position", value: formatMoney(standing.positionCents, false), href: "/finance?tab=standing", tone: standing.positionCents < 0 ? "negative" : "accent" },
+      { label: "Net income, month", value: formatMoney(netIncomeCents, false), href: "/finance?tab=standing", tone: netIncomeCents < 0 ? "negative" : "accent" },
       { label: "Receivable", value: formatMoney(standing.receivable.cents, false), href: "/finance?tab=receivables", tone: old.length > 0 ? "warning" : "neutral" },
       { label: "Payable", value: formatMoney(standing.payable.cents, false), href: "/finance?tab=payables", tone: overdue.length > 0 ? "negative" : "neutral" },
     ],
@@ -337,7 +338,7 @@ async function financeSection(business: BusinessDocument, now: Date) {
   return {
     section,
     salesOn,
-    position: standing.positionCents,
+    netIncome: netIncomeCents,
     receivable: standing.receivable.cents,
     payable: standing.payable.cents,
     overdue: overdue.length,
@@ -595,7 +596,7 @@ async function boardFor(business: BusinessDocument, now: Date, days: string[]) {
       openJobs: jobs?.open ?? 0,
       quotesAwaiting: jobs?.quotesAwaiting ?? 0,
       uninvoicedJobs: jobs?.uninvoiced ?? 0,
-      positionCents: finance?.position ?? 0,
+      netIncomeCents: finance?.netIncome ?? 0,
       receivableCents: finance?.receivable ?? 0,
       payableCents: finance?.payable ?? 0,
       lowStock: stock?.low ?? 0,
@@ -680,7 +681,7 @@ export async function loadOwnerBoard(now = new Date()): Promise<OwnerBoard> {
     openJobs: 0,
     quotesAwaiting: 0,
     uninvoicedJobs: 0,
-    positionCents: 0,
+    netIncomeCents: 0,
     receivableCents: 0,
     payableCents: 0,
     overduePayables: 0,
@@ -697,7 +698,7 @@ export async function loadOwnerBoard(now = new Date()): Promise<OwnerBoard> {
     totals.openJobs += result.jobs?.open ?? 0;
     totals.quotesAwaiting += result.jobs?.quotesAwaiting ?? 0;
     totals.uninvoicedJobs += result.jobs?.uninvoiced ?? 0;
-    totals.positionCents += result.finance?.position ?? 0;
+    totals.netIncomeCents += result.finance?.netIncome ?? 0;
     totals.receivableCents += result.finance?.receivable ?? 0;
     totals.payableCents += result.finance?.payable ?? 0;
     totals.overduePayables += result.finance?.overdue ?? 0;

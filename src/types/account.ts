@@ -1,4 +1,4 @@
-import type { MetaAdsConfig } from "./ads";
+import type { MessengerAutoReplyConfig, MetaAdsConfig } from "./ads";
 import type { OptionalModuleKey } from "./business";
 import type { MailAutoReplyConfig } from "./mail";
 import type { OwnerAlertConfig } from "./owner-alerts";
@@ -124,6 +124,8 @@ export interface BusinessDocument {
   ownerAlerts?: OwnerAlertConfig;
   /** Absent until an admin switches automatic mail replies on; treated as off. */
   mailAutoReply?: MailAutoReplyConfig;
+  /** Absent until an admin saves the Messenger auto-reply; treated as off. */
+  messengerAutoReply?: MessengerAutoReplyConfig;
 }
 
 /**

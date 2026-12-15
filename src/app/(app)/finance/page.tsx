@@ -5,13 +5,13 @@ import { FinanceWorkspace } from "@/components/finance/finance-workspace";
 import {
   AccountsPanel,
   DailySalesPanel,
-  IncomePanel,
+  ExpensesPanel,
   IntakePanel,
   OverviewPanel,
   PayablesPanel,
   PettyCashPanel,
   ReceivablesPanel,
-  ReportsPanel,
+  SavedReports,
   StandingPanel,
 } from "@/components/finance/panels";
 import { FINANCE_TABS, defaultFinanceTab, type FinanceTab } from "@/lib/finance-tabs";
@@ -37,8 +37,10 @@ import {
   listInvoices,
   listUninvoicedJobs,
 } from "@/lib/dal/finance-invoices";
-import { loadArchive, loadIncome, loadOverview, loadReport, loadStanding } from "@/lib/dal/finance-reports";
-import { isDateKey, isMonthKey, isYearKey, monthKeyOf } from "@/lib/finance-periods";
+import { loadOverview, loadReport, loadStatement } from "@/lib/dal/finance-reports";
+import { loadExpenses } from "@/lib/dal/finance-expenses";
+import { isExpenseSection } from "@/lib/expenses";
+import { isMonthKey, isYearKey, monthDays, monthKeyOf } from "@/lib/finance-periods";
 import type { FinanceReportKind } from "@/types";
 import { billDocRecords, clientKey, clientPath, invoiceDocRecords, resolveDocTypes } from "@/lib/finance-clients";
 import { listClientDocTypes } from "@/lib/dal/finance-clients";
@@ -53,14 +55,28 @@ export default async function FinancePage(props: PageProps<"/finance">) {
 
   const params = await props.searchParams;
   const [session, actor] = await Promise.all([verifySession(), financeActor()]);
-  // Two powers, by role: the owner's report tabs (Overview, Income, Standing,
-  // Reports), and keeping the books — money accounts, voids, resolving counts.
+  // Two powers, by role: the owner's report tabs (Overview and
+  // Standing), and keeping the books — money accounts, voids, resolving counts.
   // The panels still call the second one `isAdmin`; it is the same check.
   const canSeeReports = can(session, "financeReports");
   const isAdmin = can(session, "financeBooks");
   // A person asking for a report tab they cannot see gets their own default
   // rather than an error.
   const allowed = FINANCE_TABS.filter((entry) => canSeeReports || !entry.adminOnly).map((entry) => entry.id);
+  // Petty Cash was a tab of its own before it became a part of Expenses.
+  if (params.tab === "petty") redirect("/finance?tab=expenses&section=petty-cash");
+  // So was Income: Standing lists the same month and ends on the same net income.
+  if (params.tab === "income") {
+    const month = typeof params.month === "string" && isMonthKey(params.month) ? `&month=${params.month}` : "";
+    redirect(`/finance?tab=standing${month}`);
+  }
+  // And Reports: each month's saved reports are under it on Standing, a year's under its December.
+  if (params.tab === "reports") {
+    const report = typeof params.report === "string" ? params.report : "";
+    const period = report.split(":")[1] ?? "";
+    const month = isYearKey(period) ? `${period}-12` : period;
+    redirect(isMonthKey(month) ? `/finance?tab=standing&month=${month}&report=${encodeURIComponent(report)}` : "/finance?tab=standing");
+  }
   const tab: FinanceTab = allowed.find((entry) => entry === params.tab) ?? defaultFinanceTab(canSeeReports);
   const now = new Date();
   const today = manilaDateKey(now);
@@ -94,68 +110,11 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     payables: bills.filter((bill) => bill.group === "overdue" || bill.group === "critical-overdue").length + receipts.length,
   };
 
-  let panel: ReactNode;
-  if (tab === "overview") {
-    const { accountNames, ...overview } = await loadOverview(business);
-    // Long drill-down lists stay on the server until a figure is opened.
-    const light = {
-      ...overview,
-      income: holdRows(overview.income, { from: "income", month: overview.month }, "income"),
-      standing: holdRows(overview.standing, { from: "standing", asOf: overview.today }, "standing"),
-    };
-    panel = <OverviewPanel overview={light} accountNames={accountNames} />;
-  } else if (tab === "income") {
-    const month = typeof params.month === "string" && isMonthKey(params.month) && params.month <= currentMonth ? params.month : currentMonth;
-    const { income, firstMonth, accountNames, official } = await loadIncome(month);
-    panel = <IncomePanel income={holdRows(income, { from: "income", month }, "income")} currentMonth={currentMonth} firstMonth={firstMonth} accountNames={accountNames} official={official} />;
-  } else if (tab === "standing") {
-    const asOf = typeof params.asOf === "string" && isDateKey(params.asOf) && params.asOf <= today ? params.asOf : today;
-    const [{ standing, attention, accountNames, official }, ownerItems] = await Promise.all([
-      loadStanding(asOf),
-      asOf === today
-        ? loadOverview(business).then((overview) =>
-            overview.alerts.filter((alert) => ["follow-up", "uninvoiced", "unbilled", "corrections"].includes(alert.key)),
-          )
-        : Promise.resolve([]),
-    ]);
-    panel = (
-      <StandingPanel
-        standing={holdRows(standing, { from: "standing", asOf }, "standing")}
-        attention={holdRows(attention, { from: "standing", asOf }, "attention")}
-        ownerItems={ownerItems} today={today} accountNames={accountNames} official={official} />
-    );
-  } else if (tab === "reports") {
-    // ?report=income:2026-09:2 opens that revision as it was frozen.
-    const [kind, period = "", rev] = typeof params.report === "string" ? params.report.split(":") : [];
-    const revision = Number.parseInt(rev ?? "", 10);
-    const valid =
-      Number.isInteger(revision) &&
-      (((kind === "income" || kind === "standing") && isMonthKey(period)) ||
-        ((kind === "annual-income" || kind === "year-end-standing") && isYearKey(period)));
-    const [archive, openReport] = await Promise.all([
-      loadArchive(),
-      valid ? loadReport(kind as FinanceReportKind, period, revision) : Promise.resolve(null),
-    ]);
-    // A cache read only: opening a report never pays for a summary.
-    const openSummary = openReport ? await cachedFinanceSummary(openReport) : null;
-    // A frozen standing report keeps every record behind each line; those load when opened.
-    const source = openReport && { from: "report" as const, kind: openReport.kind, period: openReport.period, revision: openReport.revision };
-    const lightReport =
-      openReport && source
-        ? {
-            ...openReport,
-            standing: openReport.standing && holdRows(openReport.standing, source, "standing"),
-            attention: openReport.attention && holdRows(openReport.attention, source, "attention"),
-          }
-        : null;
-    panel = <ReportsPanel archive={archive} openReport={lightReport} openSummary={openSummary} aiReady={isAiConfigured()} />;
-  } else if (tab === "sales") {
+  /** The petty cash sheet under its sub-tab: the days asked for, else the whole month shown. */
+  const pettyCash = async (month: string) => {
     const asked = { from: String(params.from ?? ""), to: String(params.to ?? "") };
-    const range = rangeProblem(asked.from, asked.to) ? { from: `${currentMonth}-01`, to: today } : asked;
-    panel = <DailySalesPanel days={await loadDailySales(range.from, range.to)} {...range} today={today} />;
-  } else if (tab === "petty") {
-    const asked = { from: String(params.from ?? ""), to: String(params.to ?? "") };
-    const range = rangeProblem(asked.from, asked.to) ? { from: today, to: today } : asked;
+    const days = monthDays(month);
+    const range = rangeProblem(asked.from, asked.to) ? { from: days.first, to: days.last > today ? today : days.last } : asked;
     // The account asked for, else the one named petty cash, else the first cash account.
     const usable = accounts.filter((account) => account.active);
     const account =
@@ -167,13 +126,97 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     const sheet = account
       ? cashSheet(await loadAccountHistory(account.ref, range.to > today ? today : range.to), range.from, range.to)
       : null;
-    panel = (
+    return (
       <PettyCashPanel
         accounts={usable.map((entry) => ({ ref: entry.ref, name: entry.name, type: entry.type }))}
         accountRef={account?.ref ?? null}
         sheet={sheet}
         {...range}
+        month={month}
         today={today}
+      />
+    );
+  };
+
+  let panel: ReactNode;
+  if (tab === "overview") {
+    const { accountNames, ...overview } = await loadOverview(business);
+    // Long drill-down lists stay on the server until a figure is opened.
+    const light = {
+      ...overview,
+      income: holdRows(overview.income, { from: "income", month: overview.month }, "income"),
+      standing: holdRows(overview.standing, { from: "standing", asOf: overview.today }, "standing"),
+    };
+    panel = <OverviewPanel overview={light} accountNames={accountNames} />;
+  } else if (tab === "standing") {
+    const month = typeof params.month === "string" && isMonthKey(params.month) && params.month <= currentMonth ? params.month : currentMonth;
+    // ?report=income:2026-09:2 opens that revision as it was frozen.
+    const [kind, period = "", rev] = typeof params.report === "string" ? params.report.split(":") : [];
+    const revision = Number.parseInt(rev ?? "", 10);
+    const valid =
+      Number.isInteger(revision) &&
+      (((kind === "income" || kind === "standing") && isMonthKey(period)) ||
+        ((kind === "annual-income" || kind === "year-end-standing") && isYearKey(period)));
+    const [{ statement, firstMonth, accountNames, official, saved }, openReport] = await Promise.all([
+      loadStatement(month),
+      valid ? loadReport(kind as FinanceReportKind, period, revision) : Promise.resolve(null),
+    ]);
+    // A cache read only: opening a report never pays for a summary.
+    const openSummary = openReport ? await cachedFinanceSummary(openReport) : null;
+    // A frozen standing report keeps every record behind each line; those load when opened.
+    const source = openReport && { from: "report" as const, kind: openReport.kind, period: openReport.period, revision: openReport.revision };
+    const lightReport =
+      openReport && source
+        ? {
+            ...openReport,
+            statement: openReport.statement && holdRows(openReport.statement, source, "statement"),
+            standing: openReport.standing && holdRows(openReport.standing, source, "standing"),
+            attention: openReport.attention && holdRows(openReport.attention, source, "attention"),
+          }
+        : null;
+    panel = (
+      <StandingPanel
+        statement={holdRows(statement, { from: "statement", period: month }, "statement")}
+        currentMonth={currentMonth}
+        firstMonth={firstMonth}
+        accountNames={accountNames}
+        official={official}
+        // Finished work not invoiced is no sale yet. Goods not billed do count: the costing sheet has them.
+        uninvoiced={jobs.length}
+        saved={
+          saved.length > 0 || lightReport ? (
+            <SavedReports key={month} month={month} archive={saved} openReport={lightReport} openSummary={openSummary} aiReady={isAiConfigured()} />
+          ) : null
+        }
+      />
+    );
+  } else if (tab === "sales") {
+    const asked = { from: String(params.from ?? ""), to: String(params.to ?? "") };
+    const range = rangeProblem(asked.from, asked.to) ? { from: `${currentMonth}-01`, to: today } : asked;
+    panel = <DailySalesPanel days={await loadDailySales(range.from, range.to)} {...range} today={today} />;
+  } else if (tab === "expenses") {
+    const section = isExpenseSection(params.section) ? params.section : null;
+    const month = typeof params.month === "string" && isMonthKey(params.month) && params.month <= currentMonth ? params.month : currentMonth;
+    const [expenses, feeRules, petty] = await Promise.all([
+      loadExpenses(month, bills),
+      listFeeRules(),
+      section === "petty-cash" ? pettyCash(month) : Promise.resolve(null),
+    ]);
+    panel = (
+      <ExpensesPanel
+        key={`${month}:${section}`}
+        {...expenses}
+        // Only its own sub-tab shows the sheet's rows.
+        costSheet={section === "costing" ? expenses.costSheet : []}
+        costingEnabled={business.modules.includes("costing")}
+        section={section}
+        month={month}
+        currentMonth={currentMonth}
+        accounts={accounts.filter((account) => account.active)}
+        feeRules={feeRules}
+        today={today}
+        userName={actor.name}
+        sheet={petty}
       />
     );
   } else if (tab === "accounts") {

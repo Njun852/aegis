@@ -17,7 +17,6 @@ import { paymentTypeProblem, tidyPaymentType } from "@/lib/payment-types";
 import { formatQuoteDay } from "@/lib/quotations";
 import { DuplicateError, logFinanceEvent, moneyAccounts, payments, recordAudit, toPaymentView, unconfirmed } from "./finance";
 import { assertCanPayIn, assertCanPayOut, pettyCashVoucher } from "./finance-accounts";
-import { createBill } from "./finance-bills";
 import { checkFee } from "./finance-fees";
 import { createInvoice } from "./finance-invoices";
 import { InputError, insertWithRef } from "./refs";
@@ -25,10 +24,9 @@ import type { FinanceActor, MoneyEntryInput, PaymentDetail, PaymentDocument, Pay
 
 /**
  * Money In and Money Out entered on their own, without an invoice or bill
- * already on file. A sale is posted as an invoice collected the same day and
- * an expense as a bill paid the same day, so Income, Receivables, Payables
- * and the month-end reports treat them exactly like any other. Everything
- * else (owner's money, loans, other) is an `other` payment, which moves one
+ * already on file. A sale is posted as an invoice collected the same day, so
+ * Income, Receivables and the month-end reports treat it exactly like any
+ * other. A cost is entered on the Expenses tab instead. Everything else (owner's money, loans, other) is an `other` payment, which moves one
  * balance and is never income or expense.
  */
 
@@ -36,8 +34,8 @@ function todayKey(): string {
   return manilaDateKey(new Date());
 }
 
-/** Where the entry landed: the invoice, the bill or the payment, for the screen to open. */
-export type MoneyEntryResult = { kind: "invoice" | "bill" | "payment"; ref: string };
+/** Where the entry landed: the invoice or the payment, for the screen to open. */
+export type MoneyEntryResult = { kind: "invoice" | "payment"; ref: string };
 
 export async function recordMoney(input: MoneyEntryInput, actor: FinanceActor): Promise<MoneyEntryResult> {
   const problem =
@@ -65,26 +63,6 @@ export async function recordMoney(input: MoneyEntryInput, actor: FinanceActor): 
       actor,
     );
     return { kind: "invoice", ref };
-  }
-  if (nature.key === "expense") {
-    const ref = await createBill(
-      {
-        payee: input.party,
-        supplierRef: null,
-        receiptRef: null,
-        reference: input.reference,
-        billDate: input.paidOn,
-        dueDate: input.paidOn,
-        amountCents: input.amountCents,
-        category: input.category!,
-        responsiblePerson: actor.name,
-        remarks: description,
-        paidFrom: { accountRef: input.accountRef, paidOn: input.paidOn, fee: input.fee, pcvNo: input.pcvNo },
-        confirmedDuplicates: input.confirmedDuplicates,
-      },
-      actor,
-    );
-    return { kind: "bill", ref };
   }
 
   // Owner's money, a loan, other: one payment that moves one balance.

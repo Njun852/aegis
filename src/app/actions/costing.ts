@@ -19,7 +19,7 @@ type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 function refresh(jobRefs: (string | null)[] = []) {
   revalidatePath("/costing");
   revalidatePath("/suppliers");
-  // A purchase is a supplier receipt, which Finance offers to bill.
+  // Finance lists the receipts still to bill; charged to something else, one can join or leave them.
   revalidatePath("/finance");
   for (const ref of jobRefs) if (ref) revalidatePath(`/quotations/jobs/${ref}`);
 }

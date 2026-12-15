@@ -11,6 +11,14 @@
         "dev"
       ],
       "port": 3000
+    },
+    {
+      "name": "sheet-check",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "C:/Users/Njun/AppData/Local/Temp/claude/s/056579437534/scratchpad/serve.mjs"
+      ],
+      "port": 3100
     }
   ]
 }
