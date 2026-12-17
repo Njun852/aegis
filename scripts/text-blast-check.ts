@@ -44,13 +44,18 @@ import {
   DEFAULT_TEMPLATE_WITH_LINK,
   countSegments,
   describeReminder,
+  MAX_TEMPLATE_LENGTH,
+  RELIABLE_UNICODE_SEGMENTS,
+  unicodeInSms,
   effectiveTemplate,
   isSendingHour,
   nextReminderKey,
   parseNumbers,
+  plainSms,
   reminderDecision,
   startOfManilaDay,
   renderTemplate,
+  smsText,
   toE164,
   unknownPlaceholders,
 } from "@/lib/text-blast";
@@ -123,6 +128,29 @@ assert.deepEqual(countSegments("a".repeat(69) + "ñ"), { segments: 1, characters
 assert.equal(countSegments("a".repeat(70) + "’").unicode, true, "a curly quote forces Unicode");
 assert.equal(countSegments("a".repeat(70) + "’").segments, 2, "…and 71 Unicode characters is two texts");
 assert.equal(countSegments("").segments, 0);
+
+// Emoji are kept; a long text with one goes as Unicode and the screen warns about it.
+const thanks = `A HEARTFELT THANK YOU ❤️ ${"to all our customers this year. ".repeat(13)}`.trim();
+assert.equal(smsText(thanks), thanks, "an emoji is sent as written");
+assert.equal(countSegments(smsText(thanks)).segments, 7, "one emoji makes a 450-character text seven parts");
+assert.ok(countSegments(smsText(thanks)).segments > RELIABLE_UNICODE_SEGMENTS, "…which the screen warns may not arrive");
+assert.deepEqual(unicodeInSms(thanks), ["❤"], "the screen names the emoji, not its invisible selector");
+assert.ok(countSegments(smsText("Merry Christmas! 🎄")).segments <= RELIABLE_UNICODE_SEGMENTS, "a short text with an emoji is not warned about");
+assert.equal(smsText("👍🎉"), "👍🎉", "a message of only emoji is kept");
+// Punctuation with a plain form is still swapped, so a stray curly quote never makes a text Unicode.
+assert.equal(smsText("Salamat “po” — ₱500… Cristína\r\n\r\n\r\nSee you!"), 'Salamat "po" - PHP 500... Cristina\n\nSee you!');
+assert.equal(countSegments(smsText("Salamat “po” — ₱500… Cristína")).unicode, false);
+assert.deepEqual(unicodeInSms("Salamat “po” — Cristína"), [], "swapped punctuation and accents are not reported");
+assert.equal(
+  renderTemplate("Hi {name}! 🎉 Merry Christmas from {business}’s team", { name: "Ana", business: "AUTOBLITZ", vehicle: "", plate: "", due: "", link: "" }),
+  "Hi Ana! 🎉 Merry Christmas from AUTOBLITZ's team",
+  "every Text Blast message keeps its emoji and gets plain punctuation",
+);
+assert.equal(plainSms("Alert 🚨 “new” booking"), 'Alert "new" booking', "owner alerts and AI suggestions still drop emoji");
+assert.equal(renderTemplate("Line one\nLine two", { name: "", business: "", vehicle: "", plate: "", due: "", link: "" }), "Line one\nLine two", "line breaks are kept");
+assert.ok(MAX_TEMPLATE_LENGTH >= 1300, "a year-end letter of about 1,300 characters fits in one message");
+assert.equal(countSegments("a".repeat(1264)).segments, 9, "…and costs nine texts a person in plain text");
+console.log("✓ emoji are kept; punctuation goes plain; a long emoji text is flagged");
 
 assert.equal(toE164("0917 123 4567"), "+639171234567");
 assert.equal(toE164("+63 917 123 4567"), "+639171234567");

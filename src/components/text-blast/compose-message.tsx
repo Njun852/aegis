@@ -11,6 +11,8 @@ import {
   MAX_CUSTOM_RECIPIENTS,
   MAX_TEMPLATE_LENGTH,
   countSegments,
+  RELIABLE_UNICODE_SEGMENTS,
+  unicodeInSms,
   parseNumbers,
   renderTemplate,
   toE164,
@@ -78,6 +80,9 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
     });
   const preview = fill(body);
   const size = countSegments(preview);
+  /** Emoji and the like, which send the text as Unicode: a long one may never arrive. */
+  const symbols = unicodeInSms(body);
+  const risky = symbols.length > 0 && size.segments > RELIABLE_UNICODE_SEGMENTS;
   const unknown = unknownPlaceholders(body, CUSTOM_PLACEHOLDERS);
   /** "[date]" and the like, left by a suggestion for the person to fill in. */
   const blanks = [...new Set(body.match(BLANK) ?? [])];
@@ -152,7 +157,7 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
     pending ||
     count === 0 ||
     count > MAX_CUSTOM_RECIPIENTS ||
-    !body.trim() ||
+    !preview ||
     unknown.length > 0 ||
     blanks.length > 0 ||
     typed.invalid.length > 0;
@@ -377,6 +382,11 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
             {size.characters} characters · {size.segments} {size.segments === 1 ? "text" : "texts"} per person
             {size.unicode ? " · contains a special character, which shortens each text to 70" : ""}
           </span>
+          {risky && (
+            <span style={{ fontSize: "11px", lineHeight: "16px", color: "var(--status-warning)", textWrap: "pretty" }}>
+              With {symbols.join(" ")} this goes as {size.segments} texts, and long texts with emoji have been charged but never arrived. Shorten it or take the emoji out.
+            </span>
+          )}
         </div>
 
         {count > MAX_CUSTOM_RECIPIENTS && (

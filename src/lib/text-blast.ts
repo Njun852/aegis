@@ -19,7 +19,13 @@ export const QUEUE_EXPIRY_DAYS = 14;
 export const MAX_LEAD_DAYS = 30;
 /** Texts are written from 9:00 up to 18:00, Manila time. */
 export const SENDING_HOURS = { from: 9, to: 18 };
-export const MAX_TEMPLATE_LENGTH = 480;
+/**
+ * Long enough for a year-end letter (about 1,300 characters), and the most
+ * Twilio takes as one message. Each part is billed: 1,600 plain characters is
+ * eleven texts per person, so the screen shows the count as the message is
+ * written, and the send confirmation gives the total.
+ */
+export const MAX_TEMPLATE_LENGTH = 1600;
 
 export const PLACEHOLDERS = ["name", "vehicle", "plate", "due", "business", "link"] as const;
 export type Placeholder = (typeof PLACEHOLDERS)[number];
@@ -70,10 +76,12 @@ export function parseNumbers(text: string): { valid: string[]; invalid: string[]
  * is removed, and the doubled space it leaves is closed up.
  */
 export function renderTemplate(template: string, values: Record<Placeholder, string>): string {
-  return template
-    .replace(/\{([a-z]+)\}/g, (whole, name: string) =>
-      PLACEHOLDERS.includes(name as Placeholder) ? values[name as Placeholder] : whole,
-    )
+  const filled = template.replace(/\{([a-z]+)\}/g, (whole, name: string) =>
+    PLACEHOLDERS.includes(name as Placeholder) ? values[name as Placeholder] : whole,
+  );
+  // Every text Text Blast writes, and every preview of one, passes through here,
+  // so this is where it is made plain SMS text: see `smsText`.
+  return smsText(filled)
     .replace(/[ \t]{2,}/g, " ")
     .replace(/ ([.,!?])/g, "$1")
     .trim();
@@ -114,20 +122,78 @@ export function countSegments(body: string): { segments: number; characters: num
  * outside the GSM alphabet, such as an emoji, is dropped.
  */
 export function plainSms(body: string): string {
-  const text = body
-    .replace(/₱\s?/g, "PHP ")
-    .replace(/[‘’]/g, "'")
-    .replace(/[“”]/g, '"')
-    .replace(/[·•]/g, "-")
-    .replace(/[–—]/g, "-")
-    .replace(/…/g, "...");
+  return toSms(body, false).replace(/\s+/g, " ").trim();
+}
+
+/**
+ * A GSM character as it is, or a stand-in for one that is not. A character
+ * with no stand-in, such as an emoji, is kept when `keep` is set, else dropped.
+ */
+function gsmChar(char: string, keep: boolean): string {
+  if (!countSegments(char).unicode) return char;
+  const swapped = SWAPS[char];
+  if (swapped !== undefined) return swapped;
+  // An accented letter outside the alphabet ("í", "ç") becomes its plain letter.
+  const bare = char.normalize("NFD").replace(/\p{M}/gu, "");
+  if (bare && !countSegments(bare).unicode) return bare;
+  return keep ? char : "";
+}
+
+const SWAPS: Record<string, string> = {
+  "₱": "PHP ",
+  "‘": "'",
+  "’": "'",
+  "‚": "'",
+  "“": '"',
+  "”": '"',
+  "„": '"',
+  "·": "-",
+  "•": "-",
+  "–": "-",
+  "—": "-",
+  "…": "...",
+  " ": " ",
+  "\t": " ",
+};
+
+function toSms(body: string, keepSymbols: boolean): string {
   // Dropped before spaces are tidied, so a removed emoji leaves no gap behind.
-  return [...text]
-    .filter((char) => !countSegments(char).unicode)
+  return [...body.replace(/\r\n?/g, "\n")]
+    .map((char) => gsmChar(char, keepSymbols))
     .join("")
-    .replace(/\s+/g, " ")
+    .replace(/[ ]{2,}/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
+
+/**
+ * What a hand-written message or a reminder is sent as, line breaks kept.
+ * One character outside the GSM alphabet turns the whole text into Unicode,
+ * which cuts each part from 153 characters to 67, so punctuation that has a
+ * plain form (curly quotes, dashes) is swapped and accents are taken off
+ * letters the alphabet lacks: a slip of the keyboard never makes a text
+ * longer. An emoji has no plain form and is kept: the person chose it, and
+ * the screen warns them what it costs (`unicodeInSms`).
+ */
+export function smsText(body: string): string {
+  return toSms(body, true);
+}
+
+/**
+ * The visible characters, such as an emoji, that make a message go as Unicode,
+ * so the screen can say so. Swapped punctuation is not listed: it is sent plain.
+ */
+export function unicodeInSms(body: string): string[] {
+  return [...new Set([...body].filter((char) => !/\p{Cf}|[︀-️]/u.test(char) && gsmChar(char, false) === ""))];
+}
+
+/**
+ * Long Unicode texts (an emoji in a message over this many parts) were
+ * accepted by Semaphore and reported sent, yet never reached the phones.
+ * Above it the screen warns that the text may not arrive.
+ */
+export const RELIABLE_UNICODE_SEGMENTS = 2;
 
 /** The most SMS parts an AI suggestion may take; longer ones are refused. */
 export const MAX_SUGGESTION_SEGMENTS = 2;

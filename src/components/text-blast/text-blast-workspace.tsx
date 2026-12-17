@@ -24,6 +24,8 @@ import {
   MAX_TEMPLATE_LENGTH,
   PLACEHOLDERS,
   countSegments,
+  RELIABLE_UNICODE_SEGMENTS,
+  unicodeInSms,
   daysBetween,
   describeReminder,
   formatKey,
@@ -184,6 +186,9 @@ export function TextBlastWorkspace({
     link: settings.hasLink ? "(your booking link)" : "",
   });
   const size = countSegments(previewText);
+  /** Emoji and the like, which send the text as Unicode: a long one may never arrive. */
+  const symbols = unicodeInSms(template);
+  const risky = symbols.length > 0 && size.segments > RELIABLE_UNICODE_SEGMENTS;
   const unknown = unknownPlaceholders(template);
   const dirty = template !== settings.template || leadDays !== String(settings.leadDays);
 
@@ -467,6 +472,11 @@ export function TextBlastWorkspace({
               {size.characters} characters · {size.segments} {size.segments === 1 ? "text" : "texts"} per customer
               {size.unicode ? " · contains a special character, which shortens each text to 70" : ""}
             </span>
+            {risky && (
+              <span style={{ fontSize: "11px", lineHeight: "16px", color: "var(--status-warning)", textWrap: "pretty" }}>
+                With {symbols.join(" ")} this goes as {size.segments} texts, and long texts with emoji have been charged but never arrived. Shorten it or take the emoji out.
+              </span>
+            )}
           </div>
 
           <label style={FIELD}>
