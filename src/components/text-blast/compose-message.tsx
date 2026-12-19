@@ -11,6 +11,7 @@ import {
   MAX_CUSTOM_RECIPIENTS,
   MAX_TEMPLATE_LENGTH,
   countSegments,
+  smsSize,
   RELIABLE_UNICODE_SEGMENTS,
   unicodeInSms,
   parseNumbers,
@@ -79,7 +80,7 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
       link: "",
     });
   const preview = fill(body);
-  const size = countSegments(preview);
+  const size = smsSize(preview);
   /** Emoji and the like, which send the text as Unicode: a long one may never arrive. */
   const symbols = unicodeInSms(body);
   const risky = symbols.length > 0 && size.segments > RELIABLE_UNICODE_SEGMENTS;
@@ -381,6 +382,7 @@ export function ComposeMessage({ businessName, recipients, providerName, pending
           <span style={{ fontSize: "11px", color: size.segments > 1 ? "var(--status-warning)" : "var(--text-muted)" }}>
             {size.characters} characters · {size.segments} {size.segments === 1 ? "text" : "texts"} per person
             {size.unicode ? " · contains a special character, which shortens each text to 70" : ""}
+            {size.messages > 1 ? ` · goes as ${size.messages} messages, one after another` : ""}
           </span>
           {risky && (
             <span style={{ fontSize: "11px", lineHeight: "16px", color: "var(--status-warning)", textWrap: "pretty" }}>

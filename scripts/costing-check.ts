@@ -31,6 +31,7 @@ import {
   parseDrNos,
   purposeProblem,
   recordTotals,
+  finishedRows,
   recordsOfJob,
   searchJobs,
   tidyPurpose,
@@ -257,6 +258,7 @@ const costingOf = (found: typeof rows, over: Partial<JobCosting> = {}): JobCosti
   makeModel: "HILUX",
   madeOn: "2026-11-30",
   day: "Nov 30, 2026",
+  finishedOn: null,
   rows: found,
   ...jobCostingTotals(found),
   discountCents: 0,
@@ -281,6 +283,8 @@ assert.deepEqual(
   [["typed", 95_000, 190_000, 5]],
   "a typed cost reaches Records net of its discount",
 );
+const quotedLess = { listCents: 126_316, percent: 5, amountCents: 6_316 };
+assert.deepEqual(recordsOfJob(costingOf(jobCostingRows([jobLine({ quotedLess })], [])))[0].discount, quotedLess, "a discount on the quotation reaches Records");
 const withPo = jobCostingRows([jobLine({ po: "23828", quotedSupplier: "SANDEN" })], []);
 assert.equal(withPo[0].status, "matched", "a PO on the quotation is a part bought, with nothing to enter");
 assert.equal(jobCostingTotals(withPo).estimated, false);
@@ -297,6 +301,41 @@ assert.equal(monthly.chargedCents, totals.chargedCents + 400_000, "this month's 
 assert.equal(monthly.profitCents, totals.profitCents, "only where every part has a cost");
 assert.equal(monthly.withoutCost, 1);
 console.log("  ok    a new job order's parts are in Costing at once: from stock, or at the quoted cost");
+
+// ---- Finishing costs every part used ---------------------------------------------------------
+
+const usedRows = finishedRows(
+  jobCostingRows(
+    [
+      jobLine({ id: "quoted" }),
+      jobLine({ id: "bought", purchases: [bought({})] }),
+      jobLine({ id: "po", po: "23828" }),
+      jobLine({ id: "typed", boughtCostCents: 250_000 }),
+      jobLine({ id: "shelf", sku: "SKU-1", stock }),
+      jobLine({ id: "waiting", sku: "SKU-2" }),
+      jobLine({ id: "unknown", quotedCostCents: null }),
+      jobLine({ id: "labor", section: "labor" }),
+    ],
+    [],
+  ),
+);
+assert.deepEqual(usedRows.filter((row) => row.used).map((row) => row.key), ["quoted"], "only a part counted nowhere else");
+assert.equal(usedRows.find((row) => row.key === "quoted")!.status, "matched", "no longer Not bought yet");
+assert.equal(usedRows.find((row) => row.key === "waiting")!.status, "no-purchase", "its stock was counted when it was bought");
+assert.equal(jobCostingTotals(usedRows.filter((row) => row.used)).estimated, false);
+assert.deepEqual(
+  recordsOfJob(costingOf(usedRows, { finishedOn: "2026-12-19" })).map((entry) => [entry.jobLineId, entry.source, entry.date, entry.totalCents]),
+  [
+    ["quoted", "used", "2026-12-19", 240_000],
+    ["po", "quotation", "2026-11-30", 240_000],
+    ["typed", "typed", "2026-11-30", 250_000],
+    ["shelf", "stock", "2026-11-30", 230_000],
+    ["waiting", "quoted", "2026-11-30", 240_000],
+    ["unknown", "none", "2026-11-30", null],
+  ],
+  "on the day of the sale; the rest stay where they were",
+);
+console.log("  ok    finishing a job order costs each part used once, on the day of the sale");
 
 assert.deepEqual(
   uncheckedParts([jobLine({ checked: true }), jobLine({ id: "b" }), jobLine({ id: "c", section: "labor" })]).map((entry) => entry.id),
@@ -448,8 +487,8 @@ assert.equal(moveRefs("all", "gino"), "MV-1");
 assert.equal(moveRefs("all", "-"), "MV-1,MV-2", "a dash is in both document numbers");
 
 assert.deepEqual(
-  (["invoice", "quotation", "typed", "stock", "quoted", "none"] as const).filter((source) => isPurchase({ source })),
-  ["invoice", "quotation", "typed"],
+  (["invoice", "quotation", "typed", "used", "stock", "quoted", "none"] as const).filter((source) => isPurchase({ source })),
+  ["invoice", "quotation", "typed", "used"],
   "only what was bought",
 );
 assert.deepEqual(Object.values(purchaseValues(records[0])).length, PURCHASE_COLUMNS.length);

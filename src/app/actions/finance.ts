@@ -5,11 +5,12 @@ import { requireModule } from "@/lib/dal/businesses";
 import { DuplicateError, financeActor } from "@/lib/dal/finance";
 import { hasCapability } from "@/lib/dal/session";
 import { addAttachment } from "@/lib/dal/finance-attachments";
-import { createFeeRule, updateFeeRule } from "@/lib/dal/finance-fees";
+import { createFeeRule, listFeeRules, updateFeeRule } from "@/lib/dal/finance-fees";
 import { addIntake, discardIntake, postIntake, readIntake, scanForEntry } from "@/lib/dal/finance-intake";
 import { recordMoney, setPaymentPapers, type MoneyEntryResult } from "@/lib/dal/finance-money";
 import {
   createAccount,
+  listAccountSummaries,
   loadAccountHistory,
   nextPcvNumber,
   recordCount,
@@ -19,7 +20,7 @@ import {
   updateAccount,
   voidPayment,
 } from "@/lib/dal/finance-accounts";
-import { createBill, listBills, listExpenseLines, recordBillPayment, setReceiptNoBill, updateBill, voidBill, voidBillPayment } from "@/lib/dal/finance-bills";
+import { createBill, jobBillDraft, listBills, listExpenseLines, recordBillPayment, setReceiptNoBill, updateBill, voidBill, voidBillPayment } from "@/lib/dal/finance-bills";
 import { issueRevision } from "@/lib/dal/finance-close";
 import { loadFigureRows, loadReport } from "@/lib/dal/finance-reports";
 import { generateFinanceSummary } from "@/lib/ai/finance-summary";
@@ -39,8 +40,8 @@ import { InputError } from "@/lib/dal/refs";
 import { manilaDateKey } from "@/lib/booking-slots";
 import { HISTORY_PAGE, periodKey, type HistoryPeriod } from "@/lib/account-periods";
 import { billMatches, customerOf, invoiceMatches, matchingClients, supplierOf } from "@/lib/finance-client-rows";
-import { setClientDocType } from "@/lib/dal/finance-clients";
-import { isDocType } from "@/lib/finance-clients";
+import { listClientDocTypes, setClientDocType } from "@/lib/dal/finance-clients";
+import { isDocType, resolveDocTypes } from "@/lib/finance-clients";
 import { EXPENSE_CATEGORIES, FEE_KINDS, MONEY_NATURES } from "@/lib/finance";
 import { EXPENSE_LINE_MAX, isExpenseSection } from "@/lib/expenses";
 import { PAYMENT_TYPE_MAX_LENGTH } from "@/lib/payment-types";
@@ -64,6 +65,7 @@ import type {
   IntakePostInput,
   IntakeStatus,
   InvoiceInput,
+  JobBillForm,
   MoneyAccountInput,
   MoneyEntryInput,
   MoneyNature,
@@ -244,7 +246,16 @@ export async function recordCountAction(
 
 const CATEGORIES: ExpenseCategory[] = EXPENSE_CATEGORIES.map((entry) => entry.key);
 
-function readBill(raw: BillInput): Omit<BillInput, "supplierRef" | "receiptRef" | "paidFrom" | "confirmedDuplicates"> {
+/** One supplier invoice can be many receipts, a part each. */
+const MAX_BILL_RECEIPTS = 100;
+
+function receiptRefs(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  if (raw.length > MAX_BILL_RECEIPTS) throw new InputError(`One bill can be for up to ${MAX_BILL_RECEIPTS + 1} receipts.`);
+  return raw.map((ref) => text(ref, 20)).filter(Boolean);
+}
+
+function readBill(raw: BillInput): Omit<BillInput, "supplierRef" | "receiptRef" | "moreReceiptRefs" | "paidFrom" | "confirmedDuplicates"> {
   return {
     payee: text(raw.payee, 120),
     reference: text(raw.reference, 80),
@@ -258,6 +269,33 @@ function readBill(raw: BillInput): Omit<BillInput, "supplierRef" | "receiptRef" 
     responsiblePerson: text(raw.responsiblePerson, 80),
     remarks: text(raw.remarks, 600),
   };
+}
+
+/** The bill form for one supplier invoice of a job order, read as it stands now. */
+export async function jobBillFormAction(jobRef: string, receiptRef: string): Promise<Result<{ form: JobBillForm }>> {
+  await requireModule("finance");
+  await requireModule("quotes");
+  return guard(async () => {
+    const today = manilaDateKey(new Date());
+    const [actor, { receipt, records }, accounts, feeRules, stored] = await Promise.all([
+      financeActor(),
+      jobBillDraft(text(jobRef, 20), text(receiptRef, 20)),
+      listAccountSummaries(today),
+      listFeeRules(),
+      listClientDocTypes("payables"),
+    ]);
+    return {
+      ok: true,
+      form: {
+        receipt,
+        accounts: accounts.filter((account) => account.active),
+        feeRules,
+        docTypes: resolveDocTypes(stored, records, null),
+        today,
+        userName: actor.name,
+      },
+    };
+  });
 }
 
 export async function createBillAction(raw: BillInput): Promise<Result<{ ref: string }>> {
@@ -279,6 +317,7 @@ export async function createBillAction(raw: BillInput): Promise<Result<{ ref: st
         ...readBill(raw),
         supplierRef: text(raw.supplierRef, 20) || null,
         receiptRef: text(raw.receiptRef, 20) || null,
+        moreReceiptRefs: receiptRefs(raw.moreReceiptRefs),
         paidFrom,
         confirmedDuplicates: refs(raw.confirmedDuplicates),
       },

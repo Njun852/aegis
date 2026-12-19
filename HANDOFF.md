@@ -452,12 +452,25 @@ below; this section is the document itself.
   already sent.
 - **Totals are never stored.** `quoteTotals` (`src/lib/quotations.ts`) works
   them out from the lines everywhere: editor, list, PDF, email.
-- **Cost and margin are internal.** Each line has an optional cost; a cost
-  with no price is offered at the business's markup (50% by default, the
-  ratio in the owner's sample). The PDF component is never given costs, so
-  it cannot print them.
+- **Cost and margin are internal.** Each line has an optional cost. **The unit
+  price is always typed** (Dec 2026, the client's request): neither a cost nor
+  the price list fills it in, on parts, labor or photo drafts. The markup (50%
+  by default) only compares and prices on a click. The PDF component is never
+  given costs, so it cannot print them.
+- **Less on a part's cost** (`QuoteLine.costLess`, `LessInput`): the supplier's
+  discount, pesos off each or a percentage. `costCents` stays the net cost, so
+  everything that reads a cost is unchanged; `readNetCost` works it out and the
+  server works it out again. **With Costing on, every part needs its cost
+  before the quotation is given, emailed or recorded** (`uncostedCount`,
+  `keepsCosting`; zero is allowed, for a part that cost nothing). Drafts save
+  without. Ones sent before this rule can still become a job order; the cost is
+  then added on the quotation before the part is ticked. The price list remembers it, and it goes with the
+  job order (`quotedLess`) into the tick dialog and Costing.
 - **Price list fills itself.** Saving a quotation upserts each priced line by
-  its normalised wording; the description box autocompletes from it. Photo
+  its normalised wording; the description box suggests from it in the same
+  list the customer box uses (`FloatingMatchList`, from two typed characters,
+  drawn over the page so the table cannot cut it off), with the last price
+  shown, not filled in. Photo
   lines are remembered only once a person saves the draft.
 - **PDF:** `src/lib/quote-pdf.tsx` (`@react-pdf/renderer`, installed with
   `--legacy-peer-deps` because of the existing next-auth/nodemailer peer
@@ -490,9 +503,9 @@ below; this section is the document itself.
   the copy in its Sent folder; AEGIS does not add it to the Mail screen.
 - **From a photo:** one vision call per upload (`src/lib/ai/quote-photo.ts`,
   kind `quote-photo`), classifying the photo (written estimate, supplier
-  document, vehicle, other) and extracting lines. Prices come from the photo,
-  then a cost in the photo at markup, then the price list (matched on the
-  server, never sent to the model); the rest stay unpriced. A vehicle photo
+  document, vehicle, other) and extracting lines. Prices come from the photo
+  only; the price list (matched on the server, never sent to the model) gives
+  units and costs, and the rest stay unpriced. A vehicle photo
   gives at most eight suggestions and the model may not price them. Every
   line is tagged with its source in the editor, and the photo sits beside
   the draft. A plate or phone links to an existing car or customer; nothing
@@ -640,9 +653,8 @@ Quotation part lines now take their cost from what the part costs today.
   carries every wording the part is known by, Inventory name and supplier
   wordings, so a receipt's "Inj. washer" finds Inventory's "Injector washer".
 - **In the editor** (`quote-lines.tsx`): typing or picking a part fills the
-  cost, says where it came from ("Cost: Supplier A · Oct 02, 2026"), links the
-  line to the Inventory item (`sku`), and prices it at the markup if no price
-  is there. It replaces a cost remembered from an old quotation but never one
+  cost, says where it came from ("Cost: Supplier A · Oct 02, 2026"), and links
+  the line to the Inventory item (`sku`). It never fills in the price. It replaces a cost remembered from an old quotation but never one
   typed by hand. The description box also offers stocked and supplier parts
   never quoted before.
 - **Warnings:** a line whose cost on record has risen above its own cost shows
@@ -650,7 +662,7 @@ Quotation part lines now take their cost from what the part costs today.
   and "Price at 50%" buttons; neither applies without a click. A line with no
   cost is told when one is on record.
 - **Photo drafts** run the same rules on the server (`applyCostSources`) after
-  the photo and the price list, never changing a price the photo gave.
+  the photo and the price list; they fill costs, never prices.
 - Labor is never costed this way. The PDF and the email never show costs.
 
 Check: `npm run quote:check` covers wording and plural matching, the risen-cost
@@ -1486,9 +1498,12 @@ lines. Finance is unchanged (one bill per receipt).
   `quoteDrNumber`).
 - **On the job order,** ticking a part asks for its supplier, PO and invoice
   (`check-modal.tsx`, `recordJobPurchase`), then records the purchase and ticks
-  it; closing the dialog leaves it unticked. Cost is never asked for there: it
-  is the one typed under the part, else the quoted cost, corrected under the
-  part afterwards; with neither, the part cannot be ticked yet. Ticked again,
+  it; closing the dialog leaves it unticked. **Cost is never asked
+  for there**: it is the quotation's, with its discount. A part quoted without
+  one cannot be ticked; the dialog links to the quotation to add it, and the
+  job order follows. A purchase that cost something else is corrected by
+  clicking it afterwards. **The supplier may be left blank**: nothing is recorded as bought, and the part is costed when the job is
+  finished. "Add supplier invoice" under the part enters it later. Ticked again,
   it shows what was entered, to be kept or changed (`savePurchaseDetails`:
   refused once billed, and a part sharing a receipt moves to one of its own).
   A part from stock asks too, starting on what its batch says
@@ -1499,15 +1514,20 @@ lines. Finance is unchanged (one bill per receipt).
   no stock), so the price book and Finance's unbilled receipts follow. A new
   supplier name is added; a part already entered is refused; a repeated invoice
   number is asked about. These actions need Quotations, not Costing.
-- **Part costs are edited on the job order** (`part-cost.tsx`): each part's
-  cost and what is taken off it, a fixed amount or a percentage (`LessInput`).
-  A part with an invoice corrects the receipt and the price book
-  (`savePurchaseCost`); one without keeps it on the line (`saveJobLineCost`,
-  `boughtUnit`) and then counts as bought; clearing it goes back to the quoted
-  cost. A part from stock costs what its batches cost, and a billed receipt is
-  refused.
-- **Corrections:** clicking a purchase on the job order changes its job or DR
-  line, or removes the entry (`removePurchase`), unless it is billed, in stock
+- **Finishing the job costs its parts** (Dec 2026). Finishing sets
+  `costedOn`, the sale's date, when the business has Costing. Every part with no
+  purchase entered then counts in Costing and Finance as bought on that day
+  (source `used`, "Job finished"), at its quoted cost. Voiding the
+  sale takes them out; a supplier invoice entered later replaces the part, on
+  the sale's day. Parts with an invoice still count on the day bought, and a
+  P.O. on the quotation on the day the job order was made. Parts waiting for
+  stock are left out (counted when stocked). Jobs finished before this have no
+  `costedOn` and their reports did not change. The finish dialog names parts
+  with no cost.
+- **There is no cost box under each part** on the job order any more
+  (`part-cost.tsx` removed); the discount is entered on the quotation.
+- **Corrections:** clicking a purchase on the job order changes its cost, its
+  job or DR line, or removes the entry (`removePurchase`), unless it is billed, in stock
   or on a PO.
 - **Purchase orders are for stock and the shop** (`PurchasePurpose`, absent
   on older records, which read as stock). Only stock opens a batch
@@ -1535,8 +1555,8 @@ lines. Finance is unchanged (one bill per receipt).
   (`src/lib/costing-sheets.ts`) read by the screen, the Excel files
   (`costing-sheets-xlsx.ts`) and the PDFs (`costing-sheets-pdf.tsx`), served by
   `/api/costing/sheet`. Purchases are what was bought: receipts, a PO No. on
-  the quotation, or a cost typed on the job order (these two dated when the job
-  order was made); stock taken and parts only quoted are left out. The
+  the quotation (dated when the job order was made), or a part used on a
+  finished job (dated when finished); stock taken and parts only quoted are left out. The
   Inventory form is every stock movement; its plate and in-charge come from the
   job order's car and technician (or the booking's car). Movements do not
   record who took the part, so the rest is blank to sign.
@@ -1789,8 +1809,8 @@ Standing report. The owner's July 2026 spreadsheet is the model.
   Goods received on Suppliers are still billed.
 - **Cost of sales is the costing sheet.** The owner asked for Costing to fill
   it by itself, so every purchase counts on the day bought, billed or not:
-  supplier receipts' lines, and a job order's parts with a PO No. or a typed
-  cost but no invoice yet (`allPurchases`, `src/lib/purchase-records.ts`).
+  supplier receipts' lines, a job order's parts with a PO No. but no invoice
+  yet, and a finished job's other parts on the day it was finished (`allPurchases`, `src/lib/purchase-records.ts`).
   Parts from stock were counted when stocked; quoted ones are not bought.
   A bill for one of those purchases is what is owed, not a second cost:
   `settleCosts` (`src/lib/cost-of-sales.ts`) counts only what it says beyond
@@ -1798,7 +1818,8 @@ Standing report. The owner's July 2026 spreadsheet is the model.
   receipt's "no bill needed" reason names it, or when supplier and invoice
   number match within 45 days. Payables and balances still use the full bill.
   A bill typed by hand with no invoice number cannot be matched and counts
-  twice if its parts are also on a job order.
+  twice if its parts are also on a job order: make it from the job order
+  (see "A supplier's bill from the job order").
 - **Costing is inside Finance.** Its sheet moved to Expenses > Costing
   (`cost-sheet.tsx`, export `/api/finance/costing`), and the sidebar no longer
   lists it. Jobs, Records and the Inventory form stay at `/costing`, linked
@@ -1838,6 +1859,31 @@ Standing report. The owner's July 2026 spreadsheet is the model.
 
 Check: `npm run finance:check` rebuilds the July 2026 sheet line by line:
 expenses 1,500,689.06, net income 316,208.61.
+
+## A supplier's bill from the job order (19 Dec 2026)
+
+A bill typed into Payables with no invoice number could not be matched to
+parts already ticked on a job order, so both counted. The job order now has
+**Supplier bills** under its parts (`job-bills.tsx`, for anyone with Finance):
+each supplier invoice with its bill and whether it is paid, or **Create bill**,
+which opens the bill form filled in. It is optional: Payables still does not
+ask for a bill for parts ticked on a job order.
+
+- **One invoice, one bill.** Ticking parts saves a receipt each, so receipts
+  with the same supplier and invoice number (within 45 days) go on one bill,
+  other job orders' parts included. With no invoice number, only that job
+  order's parts from the same supplier and PO go together (`jobBills`,
+  `src/lib/cost-of-sales.ts`, pure).
+- **Data:** `bills.moreReceiptRefs` holds the receipts after `receiptRef`.
+  Absent on older bills, so nothing was migrated. `createBill` refuses a
+  receipt already on a live bill or from another supplier.
+- **Whether a purchase is billed** comes from `settleCosts` (`billedOn`), the
+  same calculation the statement uses, so a bill typed by hand with the right
+  number shows here too.
+- **A billed part is locked** on the job order, as receipts with a bill always
+  were, and stays so after the bill is voided.
+
+Check: `npm run finance:check`.
 
 ## Known issue
 

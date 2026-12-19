@@ -196,10 +196,10 @@ export function QuoteSettingsModal({
         label="Markup (%)"
         hint={
           Number.isFinite(markupValue) && markup.trim() !== ""
-            ? `When a line has a cost and no price, the price offered is cost plus this. A cost of 1,000.00 is offered at ${formatAmount(
+            ? `The markup you aim for. A line priced under it shows in amber, and when a cost goes up the new price is offered at it: 1,000.00 becomes ${formatAmount(
                 priceFromCost(100_000, markupValue),
               )}. Never printed.`
-            : "Cost plus this percentage is offered as the price."
+            : "The markup you aim for over the cost."
         }
       >
         <input

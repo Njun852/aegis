@@ -73,6 +73,18 @@ export function netCost(listCents: number, discount: LineDiscount | null | undef
   return discount ? discount.listCents - discount.amountCents : listCents;
 }
 
+/**
+ * A cost and its discount as typed beside each other: what is left of it, and
+ * the discount. Null with no cost; undefined when either cannot be read.
+ */
+export function readNetCost(costText: string, lessText: string): { netCents: number | null; less: LineDiscount | null } | undefined {
+  const listCents = parseAmount(costText);
+  if (listCents === undefined) return undefined;
+  if (listCents === null) return { netCents: null, less: null };
+  const less = readDiscount(listCents, lessText);
+  return less === undefined ? undefined : { netCents: netCost(listCents, less), less };
+}
+
 /** The discount as it was typed, for its box: "5%" or "22.32". */
 export function discountInput(discount: LineDiscount | null | undefined): string {
   if (!discount) return "";

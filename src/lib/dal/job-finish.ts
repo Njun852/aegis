@@ -19,8 +19,10 @@ import type { FinanceActor, FinishJobInput, JobOrderDocument } from "@/types";
  * Finishing a job order: the work is done, so its sale goes into Finance once,
  * as an invoice for the approved total: collected the same day, or charged and
  * left in Receivables.
- * Its cost is already there (supplier receipts, and the stock's own bills),
- * so the whole sale is recorded, never the profit: Finance works that out.
+ * The whole sale is recorded, never the profit: Finance works that out from
+ * the cost. Most of that is there already (supplier receipts, and the stock's
+ * own bills); with Costing on, `costedOn` adds the parts used that nobody
+ * entered a purchase for (`finishedRows`).
  */
 const jobOrders = () => tenantScope<JobOrderDocument>("jobOrders");
 
@@ -37,6 +39,7 @@ export async function finishJobOrder(
   input: FinishJobInput,
   drConfirmed: boolean,
   actor: FinanceActor,
+  costingEnabled: boolean,
 ): Promise<{ takenBy: { drNo: string; jobRef: string } } | { takenBy: null; finished: FinishedJob }> {
   const job = await findJobOrder(ref);
   if (!job) throw new InputError(`${ref} is no longer on file.`);
@@ -62,7 +65,7 @@ export async function finishJobOrder(
       approvedTotalCents: job.approvedTotalCents,
       $or: [{ finishClaimAt: null }, { finishClaimAt: { $lt: new Date(now.getTime() - STALE_CLAIM_MS) } }],
     },
-    { $set: { status: "Completed", finishClaimAt: now, updatedAt: now } },
+    { $set: { status: "Completed", finishClaimAt: now, costedOn: costingEnabled ? input.saleDate : null, updatedAt: now } },
   );
   if (claimed.matchedCount === 0) throw new InputError(`${ref} was changed or finished just now. Reload and look again.`);
 

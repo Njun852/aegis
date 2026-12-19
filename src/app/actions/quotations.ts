@@ -2,6 +2,7 @@
 
 import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { keepsCosting } from "@/lib/businesses";
 import { AI_MONTHLY_TOKEN_BUDGET, isAiConfigured } from "@/lib/ai/client";
 import { explainFailure } from "@/lib/ai/failures";
 import { PHOTOS_PER_DAY, PHOTO_BUDGET_SHARE, isPhotoReadCached, readQuotePhoto } from "@/lib/ai/quote-photo";
@@ -53,6 +54,7 @@ import { explainSendFailure } from "@/lib/mail/failures";
 import { sendMail } from "@/lib/mail/ingest";
 import { quotePdfFilename, renderQuotePdf } from "@/lib/quote-pdf";
 import { describeRead, draftLinesFromRead } from "@/lib/quote-photo";
+import { discountInput, netCost, readDiscount } from "@/lib/purchasing";
 import { applyCostSources } from "@/lib/quote-costing";
 import { listCostSources } from "@/lib/dal/quote-costing";
 import {
@@ -75,6 +77,7 @@ import {
   quoteTotals,
 } from "@/lib/quotations";
 import type {
+  LineDiscount,
   QuotationConfig,
   QuotationInput,
   QuoteBillTo,
@@ -101,10 +104,14 @@ function refresh(ref?: string) {
 }
 
 /** The reason a quotation cannot leave the shop yet, or null. Checked on the stored copy. */
-function blockedFromSending(quotation: NonNullable<Awaited<ReturnType<typeof findQuotation>>>): string | null {
+function blockedFromSending(
+  quotation: NonNullable<Awaited<ReturnType<typeof findQuotation>>>,
+  business: Awaited<ReturnType<typeof requireModule>>,
+): string | null {
   if (quotation.jobOrderRef) return `${quotation.ref} is already job order ${quotation.jobOrderRef}.`;
   if (quotation.lines.length === 0) return "This quotation has no lines to send.";
   if (quotation.totals.unpricedCount > 0) return "Price every line before sending this quotation.";
+  if (keepsCosting(business) && quotation.totals.uncostedCount > 0) return "Add the cost of every part before sending this quotation.";
   return null;
 }
 
@@ -169,6 +176,15 @@ function readLines(raw: unknown): QuoteLine[] {
     if (cost === undefined) throw new InputError(`${label}: the cost is not a valid amount.`);
     line.unitPriceCents = price;
     line.costCents = cost;
+    // The discount is worked out again from its list price, so the two always agree.
+    const less = (entry.costLess ?? null) as Partial<LineDiscount> | null;
+    const listCents = less && section === "parts" ? cents(less.listCents) : null;
+    if (less && typeof listCents === "number") {
+      const read = readDiscount(listCents, discountInput({ listCents, percent: less.percent ?? null, amountCents: Number(less.amountCents) }));
+      if (read === undefined) throw new InputError(`${label}: the discount must be below the cost.`);
+      line.costLess = read;
+      line.costCents = netCost(listCents, read);
+    }
 
     if (isBlankLine(line)) continue;
     if (!description) throw new InputError("Every line with a price needs a description.");
@@ -335,7 +351,7 @@ async function saveQuotation(
     }
 
     if (ref) {
-      const { revision, revised, jobOrderRef } = await updateQuotation(ref, input);
+      const { revision, revised, jobOrderRef } = await updateQuotation(ref, input, keepsCosting(business));
       let jobNote: string | null = null;
       if (jobOrderRef) jobNote = await followQuotation(ref, jobOrderRef, business);
       refresh(ref);
@@ -452,7 +468,7 @@ export async function sendQuotationAction(
 
     const quotation = await findQuotation(ref);
     if (!quotation) throw new InputError(`${ref} is no longer on file.`);
-    const blocked = blockedFromSending(quotation);
+    const blocked = blockedFromSending(quotation, business);
     if (blocked) throw new InputError(blocked);
 
     const settings = await readQuotationSettings();
@@ -486,7 +502,7 @@ export async function markQuotationGivenAction(ref: string, how: string): Promis
     if (!method) throw new InputError("Say how the quotation reached the customer.");
     const quotation = await findQuotation(ref);
     if (!quotation) throw new InputError(`${ref} is no longer on file.`);
-    const blocked = blockedFromSending(quotation);
+    const blocked = blockedFromSending(quotation, business);
     if (blocked) throw new InputError(blocked);
     await markQuotationSent(ref, method, "hand");
     await alertSent(business.name, ref);
@@ -643,14 +659,14 @@ export async function convertToJobOrderAction(
 export async function recordPaperJobOrderAction(
   ref: string,
 ): Promise<Result<{ jobOrderRef: string; created: boolean; customerNote: string | null; bookingNote: string | null; stockNote: string | null }>> {
-  await requireModule("quotes");
+  const business = await requireModule("quotes");
   const quotation = await findQuotation(ref);
   if (!quotation) return { ok: false, error: `${ref} is no longer on file.` };
   if (!quotation.paperJobOrder) {
     return { ok: false, error: "Only a quotation read from a scanned job order is recorded this way. Give it to the customer first." };
   }
   if (quotation.status === "Draft") {
-    const blocked = blockedFromSending(quotation);
+    const blocked = blockedFromSending(quotation, business);
     if (blocked) return { ok: false, error: blocked.replace("before sending this quotation", "before recording the job order") };
     await markQuotationSent(ref, "Paper job order", "paper");
   }
@@ -716,8 +732,12 @@ export async function saveJobLineChecklistAction(
       supplierName: supplier?.name ?? supplierName,
       supplierRef: supplier?.ref ?? null,
       boughtCostCents,
+      costingEnabled: keepsCosting(business),
     });
     revalidatePath(`/quotations/jobs/${ref}`);
+    // A cost written here is in both.
+    revalidatePath("/costing");
+    revalidatePath("/finance");
     return { ok: true };
   });
 }
@@ -803,13 +823,8 @@ export async function createQuotationFromPhotoAction(
       listCostSources(business),
     ]);
     // Parts left without a cost after the photo and the price list take what
-    // they cost now, from stock or the supplier, priced at the markup if the
-    // photo gave no price.
-    const lines = applyCostSources(
-      draftLinesFromRead(read, priceItems, settings.markupPercent),
-      costSources,
-      settings.markupPercent,
-    );
+    // they cost now, from stock or the supplier.
+    const lines = applyCostSources(draftLinesFromRead(read, priceItems), costSources);
     const note = describeRead(read, lines);
     const photoRef = await savePhoto({
       sha256,

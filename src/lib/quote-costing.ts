@@ -1,4 +1,4 @@
-import { descriptionKey, matchPriceItem, priceFromCost } from "@/lib/quotations";
+import { descriptionKey, matchPriceItem } from "@/lib/quotations";
 import type { QuoteCostSource, QuoteLine } from "@/types";
 
 /**
@@ -46,7 +46,7 @@ export interface CostCheck {
  * carries the current cost (or a higher one, which errs safe).
  */
 export function checkLineCost(
-  line: Pick<QuoteLine, "section" | "description" | "unitPriceCents" | "costCents">,
+  line: Pick<QuoteLine, "section" | "description" | "unitPriceCents" | "costCents" | "costLess">,
   sources: QuoteCostSource[],
 ): CostCheck | null {
   if (line.section !== "parts" || !line.description.trim()) return null;
@@ -62,7 +62,8 @@ export function checkLineCost(
       markupWas: null,
     };
   }
-  if (source.costCents <= line.costCents) return null;
+  // A discount is off the list price, so the list price is what the supplier's is compared with.
+  if (source.costCents <= (line.costLess?.listCents ?? line.costCents)) return null;
   return {
     source,
     available: false,
@@ -73,12 +74,11 @@ export function checkLineCost(
 }
 
 /**
- * Fills the cost of part lines that have none from the recorded costs, and a
- * price at the markup where there is no price either. Used for drafts the
- * server writes (a photo read); in the editor the same happens as a person
- * types. A price already on the line is never touched.
+ * Fills the cost of part lines that have none from the recorded costs. Used
+ * for drafts the server writes (a photo read); in the editor the same happens
+ * as a person types. The unit price is a person's to write.
  */
-export function applyCostSources(lines: QuoteLine[], sources: QuoteCostSource[], markupPercent: number): QuoteLine[] {
+export function applyCostSources(lines: QuoteLine[], sources: QuoteCostSource[]): QuoteLine[] {
   return lines.map((line) => {
     if (line.section !== "parts" || line.costCents !== null) return line;
     const source = findCostSource(line.description, sources);
@@ -90,7 +90,6 @@ export function applyCostSources(lines: QuoteLine[], sources: QuoteCostSource[],
       costNote: source.note,
       supplier: line.supplier || source.supplierName,
       unit: line.unit || source.unit,
-      unitPriceCents: line.unitPriceCents ?? priceFromCost(source.costCents, markupPercent),
     };
   });
 }

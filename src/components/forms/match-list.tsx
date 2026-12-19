@@ -1,6 +1,7 @@
 "use client";
 
-import type { KeyboardEvent, ReactNode } from "react";
+import { useSyncExternalStore, type ComponentProps, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "@/components/ui";
 
 /**
@@ -23,6 +24,7 @@ export function MatchList({
   active,
   onHover,
   onPick,
+  above = false,
 }: {
   id: string;
   label: string;
@@ -30,6 +32,8 @@ export function MatchList({
   active: number;
   onHover: (index: number) => void;
   onPick: (index: number) => void;
+  /** Hung over the field rather than under it. */
+  above?: boolean;
 }) {
   if (options.length === 0) return null;
   return (
@@ -39,7 +43,7 @@ export function MatchList({
       aria-label={label}
       style={{
         position: "absolute",
-        top: "calc(100% + 4px)",
+        [above ? "bottom" : "top"]: "calc(100% + 4px)",
         left: 0,
         right: 0,
         zIndex: 5,
@@ -93,6 +97,50 @@ export function MatchList({
         </div>
       ))}
     </div>
+  );
+}
+
+/** Its least width, so a narrow column still shows whole names. */
+const FLOATING_WIDTH = 340;
+/** A match's height, near enough to tell whether the list fits under the field. */
+const OPTION_HEIGHT = 34;
+
+const onMove = (changed: () => void) => {
+  // Capture, so a scroll inside a panel is heard too.
+  window.addEventListener("scroll", changed, true);
+  window.addEventListener("resize", changed);
+  return () => {
+    window.removeEventListener("scroll", changed, true);
+    window.removeEventListener("resize", changed);
+  };
+};
+
+/**
+ * The same list for a field inside a table that scrolls sideways, which would
+ * cut it off: drawn over the page, following its field.
+ */
+export function FloatingMatchList({ anchor, ...list }: { anchor: HTMLElement | null } & Omit<ComponentProps<typeof MatchList>, "above">) {
+  const place = useSyncExternalStore(
+    onMove,
+    () => {
+      if (!anchor) return "";
+      const { left, top, bottom, width } = anchor.getBoundingClientRect();
+      return [left, top, bottom, width].map(Math.round).join();
+    },
+    () => "",
+  );
+  if (!place || list.options.length === 0) return null;
+  const [left, top, bottom, width] = place.split(",").map(Number);
+  const room = list.options.length * OPTION_HEIGHT + 16;
+  const above = bottom + room > window.innerHeight && top > room;
+  const wide = Math.min(Math.max(width, FLOATING_WIDTH), window.innerWidth - 16);
+  return createPortal(
+    <div style={{ position: "fixed", left: Math.max(8, Math.min(left, window.innerWidth - wide - 8)), top, width: wide, height: bottom - top, zIndex: 60, pointerEvents: "none" }}>
+      <div style={{ pointerEvents: "auto" }}>
+        <MatchList {...list} above={above} />
+      </div>
+    </div>,
+    document.body,
   );
 }
 

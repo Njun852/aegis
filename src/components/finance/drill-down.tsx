@@ -36,7 +36,7 @@ export function rowHref(row: SourceRow): string | null {
   if (row.kind === "invoice") return `/finance?tab=receivables&invoice=${encodeURIComponent(row.ref)}`;
   if (row.kind === "bill") return `/finance?tab=payables&bill=${encodeURIComponent(row.ref)}`;
   if (row.kind === "purchase") {
-    return row.ref.startsWith("GR-") ? `/suppliers/receipts/${encodeURIComponent(row.ref)}` : `/quotations/jobs/${encodeURIComponent(row.ref)}`;
+    return row.ref.startsWith("GR-") ? `/suppliers/receipts/${encodeURIComponent(row.ref)}` : `/quotations/jobs/${encodeURIComponent(row.ref.split(" ")[0])}`;
   }
   if (row.accountRef) return `/finance?tab=accounts&account=${encodeURIComponent(row.accountRef)}`;
   return null;

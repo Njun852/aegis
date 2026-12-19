@@ -1,4 +1,4 @@
-import { descriptionKey, emptyLine, matchPriceItem, priceFromCost } from "@/lib/quotations";
+import { descriptionKey, emptyLine, matchPriceItem } from "@/lib/quotations";
 import type {
   QuoteLine,
   QuotePhotoKind,
@@ -154,19 +154,15 @@ export function parseQuotePhotoRead(raw: unknown): QuotePhotoRead | null {
 const toCents = (amount: number) => Math.round(amount * 100);
 
 /**
- * Draft lines from a reading. Where a price comes from, in order: what the
- * photo says, the cost in the photo at the business's markup, the price list.
- * Whatever is left stays unpriced, which the editor shows in amber and the
- * PDF download and the email refuse. Every line is tagged with its source.
+ * Draft lines from a reading. A unit price is only ever the one written in
+ * the photo; a line without one stays unpriced, which the editor shows in
+ * amber and the PDF download and the email refuse. A cost comes from the
+ * photo, else the price list. Every line is tagged with its source.
  *
  * The price list is matched here on the server rather than sent to the model,
  * so a business with a long list does not pay to send it with every photo.
  */
-export function draftLinesFromRead(
-  read: QuotePhotoRead,
-  priceItems: QuotePriceItem[],
-  markupPercent: number,
-): QuoteLine[] {
+export function draftLinesFromRead(read: QuotePhotoRead, priceItems: QuotePriceItem[]): QuoteLine[] {
   const suggested = read.kind === "vehicle_photo";
   const seen = new Set<string>();
   const lines: QuoteLine[] = [];
@@ -188,15 +184,12 @@ export function draftLinesFromRead(
 
     if (entry.unitPrice !== null) {
       line.unitPriceCents = toCents(entry.unitPrice);
-    } else if (line.costCents !== null) {
-      line.unitPriceCents = priceFromCost(line.costCents, markupPercent);
-    } else {
+    } else if (line.costCents === null) {
       const match = matchPriceItem(entry.description, entry.section, priceItems);
       if (match) {
-        line.unitPriceCents = match.unitPriceCents;
         line.costCents = match.costCents;
+        line.costLess = match.costLess ?? null;
         if (!line.unit) line.unit = match.unit;
-        if (!suggested) line.origin = "price-list";
       }
     }
     lines.push(line);
@@ -208,8 +201,8 @@ export function draftLinesFromRead(
 export function describeRead(read: QuotePhotoRead, lines: QuoteLine[]): string {
   const what: Record<QuotePhotoKind, string> = {
     written_estimate: "a written estimate",
-    service_request: "a repair request, so its lines are priced from the price list where they match",
-    supplier_document: "a supplier document, so its prices were taken as costs and marked up",
+    service_request: "a repair request, so its lines have no prices from the photo",
+    supplier_document: "a supplier document, so its prices were taken as costs",
     vehicle_photo: "a photo of the vehicle, so the lines are suggestions with no prices from the photo",
     other: "something other than an estimate, a repair request, a supplier document or a car",
   };

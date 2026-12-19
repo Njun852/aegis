@@ -64,6 +64,8 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon?: string;
   iconRight?: string;
   fullWidth?: boolean;
+  /** Working on what it was pressed for: a spinner in place of the icon, and no second press. */
+  busy?: boolean;
   children?: ReactNode;
   /** React 19 passes a ref as a prop; it reaches the button, e.g. to move focus to it. */
   ref?: Ref<HTMLButtonElement>;
@@ -75,7 +77,8 @@ export function Button({
   icon,
   iconRight,
   fullWidth,
-  disabled,
+  busy = false,
+  disabled: blocked,
   children,
   style,
   type = "button",
@@ -83,11 +86,13 @@ export function Button({
 }: ButtonProps) {
   const [hover, setHover] = useState(false);
   const [press, setPress] = useState(false);
+  const disabled = blocked || busy;
 
   return (
     <button
       type={type}
       disabled={disabled}
+      aria-busy={busy || undefined}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => {
         setHover(false);
@@ -103,12 +108,16 @@ export function Button({
         ...(hover && !disabled ? HOVER[variant] : null),
         width: fullWidth ? "100%" : undefined,
         transform: press && !disabled ? "scale(var(--press-scale))" : "none",
-        opacity: disabled ? 0.45 : 1,
+        opacity: busy ? 0.8 : disabled ? 0.45 : 1,
         pointerEvents: disabled ? "none" : undefined,
         ...style,
       }}
     >
-      {icon && <Icon name={icon} size={size === "sm" ? 14 : 16} />}
+      {busy ? (
+        <Icon name="loader" size={size === "sm" ? 14 : 16} className="aegis-spin" />
+      ) : (
+        icon && <Icon name={icon} size={size === "sm" ? 14 : 16} />
+      )}
       {children}
       {iconRight && <Icon name={iconRight} size={size === "sm" ? 14 : 16} />}
     </button>

@@ -300,23 +300,24 @@ export function expenseRecords(
   return costs
     .map((row): ExpenseRecord => {
       if (row.kind === "purchase") {
-        return { kind: "purchase", ref: row.ref, dateKey: row.dateKey, payee: row.label, reference: "", remarks: "", section: "costing", line: bought.get(row.ref)!, amountCents: row.amountCents, state: "Paid", paidFrom: "", voucher: "" };
+        return { kind: "purchase", ref: row.ref, dateKey: row.dateKey, payee: row.label, reference: "", remarks: "", section: "costing", line: bought.get(row.ref)!, amountCents: row.amountCents, state: "Paid", paidFrom: "", voucher: "", checks: "" };
       }
       const bill = row.kind === "bill" ? byRef.get(row.ref) : undefined;
       if (!bill) {
         const account = row.accountRef ? (accountNames[row.accountRef] ?? "") : "";
-        return { kind: "payment", ref: row.ref, dateKey: row.dateKey, payee: row.label, reference: "", remarks: "", section: "other", line: FEE_LINE, amountCents: row.amountCents, state: "Paid", paidFrom: account, voucher: "", accountRef: row.accountRef };
+        return { kind: "payment", ref: row.ref, dateKey: row.dateKey, payee: row.label, reference: "", remarks: "", section: "other", line: FEE_LINE, amountCents: row.amountCents, state: "Paid", paidFrom: account, voucher: "", checks: "", accountRef: row.accountRef };
       }
       const live = bill.payments.filter((payment) => payment.status === "recorded");
       const list = (values: (string | undefined)[]) => [...new Set(values.filter(Boolean))].join(", ");
-      const voucher = list(live.map((payment) => payment.pcvNo ?? (payment.checkNo ? `Check ${payment.checkNo}` : undefined)));
+      const check = (payment: (typeof live)[number]) => (payment.checkNo ? `Check ${payment.checkNo}` : undefined);
+      const voucher = list(live.map((payment) => payment.pcvNo ?? check(payment)));
       return {
         kind: "bill",
         ref: bill.ref,
         dateKey: bill.billDate,
         payee: bill.payee,
-        // A cash expense with no paper of its own goes by its voucher, shown once.
-        reference: bill.reference === voucher ? "" : bill.reference,
+        // A cash expense with no paper of its own goes by its voucher, shown once: on the petty cash sheet, not as a reference.
+        reference: bill.reference === voucher || live.some((payment) => payment.pcvNo === bill.reference) ? "" : bill.reference,
         // Less than the bill when the costing sheet already counts the rest of it.
         remarks: row.amountCents === bill.amountCents ? bill.remarks : `Billed above the costing sheet on ${bill.ref}`,
         section: bill.section,
@@ -325,6 +326,7 @@ export function expenseRecords(
         state: bill.state,
         paidFrom: list(live.map((payment) => payment.accountName)),
         voucher,
+        checks: list(live.map(check)),
       };
     })
     .sort((a, b) => (a.dateKey < b.dateKey ? -1 : a.dateKey > b.dateKey ? 1 : a.ref.localeCompare(b.ref)));

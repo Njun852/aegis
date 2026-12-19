@@ -156,6 +156,7 @@ export function BillModal({
       payee,
       supplierRef,
       receiptRef: receipt?.ref ?? null,
+      moreReceiptRefs: receipt?.moreRefs ?? [],
       // Written with its kind, as "CSI 1136", so it reads the same anywhere it shows.
       reference: bare ? `${DOC_TYPE_LABEL[type]} ${bare}` : "",
       poNumber,
@@ -207,7 +208,7 @@ export function BillModal({
 
   return (
     <Modal
-      title={bill ? `Correct ${bill.ref}` : receipt ? `Bill from ${receipt.ref}` : company ? `New bill for ${company.name}` : "New bill"}
+      title={bill ? `Correct ${bill.ref}` : receipt ? (receipt.moreRefs?.length ? `Bill from ${receipt.supplierName}` : `Bill from ${receipt.ref}`) : company ? `New bill for ${company.name}` : "New bill"}
       icon="file-text"
       width={620}
       onClose={onClose}
@@ -234,7 +235,9 @@ export function BillModal({
       )}
       {receipt && (
         <Notice tone="info">
-          Goods received on {formatQuoteDay(receipt.receivedDate)}, {formatMoney(receipt.totalCents)}.{" "}
+          {receipt.moreRefs?.length
+            ? `${receipt.moreRefs.length + 1} purchases on one invoice, from ${formatQuoteDay(receipt.receivedDate)}, ${formatMoney(receipt.totalCents)} in all.`
+            : `Goods received on ${formatQuoteDay(receipt.receivedDate)}, ${formatMoney(receipt.totalCents)}.`}{" "}
           {receipt.suggestedDueDate
             ? `Due date set from ${receipt.supplierName}'s terms (${receipt.terms}).`
             : `${receipt.supplierName} has no payment terms AEGIS can read; set the due date from their invoice.`}{" "}

@@ -26,6 +26,7 @@ export function FinishModal({
   accounts,
   feeRules,
   today,
+  costingEnabled,
   onClose,
 }: {
   jobOrder: JobOrder;
@@ -33,6 +34,8 @@ export function FinishModal({
   accounts: JobPayAccount[];
   feeRules: FeeRule[];
   today: string;
+  /** Finishing then puts the parts used in Costing. */
+  costingEnabled: boolean;
   onClose: () => void;
 }) {
   const router = useRouter();
@@ -99,6 +102,11 @@ export function FinishModal({
     });
   };
 
+  // What finishing cannot put in Costing, said while it can still be put right.
+  const parts = jobOrder.lines.filter((line) => line.section === "parts" && line.purchases.length === 0 && line.boughtCostCents === null);
+  const onShelf = parts.filter((line) => line.stockState === "waiting").map((line) => line.description);
+  const noCost = parts.filter((line) => line.stockState === "none" && line.quotedCostCents === null).map((line) => line.description);
+
   const figures = [
     { label: "Sale", value: formatPeso(amountCents) },
     { label: "Cost", value: formatPeso(jobOrder.actualCostCents) },
@@ -141,8 +149,16 @@ export function FinishModal({
         ))}
       </div>
       <span style={{ fontSize: "11.5px", color: "var(--text-muted)", textWrap: "pretty" }}>
-        The sale goes into Finance. The cost is every cost known on this job order; work with no cost counts as all profit.
+        {costingEnabled
+          ? "The sale goes into Finance, and every part used goes into Costing at its cost here."
+          : "The sale goes into Finance. The cost is every cost known on this job order; work with no cost counts as all profit."}
       </span>
+      {costingEnabled && noCost.length > 0 && (
+        <Notice tone="warning">No cost for {noCost.join(", ")}, so it counts as all profit. Add it on {jobOrder.quotationRef} before finishing.</Notice>
+      )}
+      {costingEnabled && onShelf.length > 0 && (
+        <Notice tone="warning">Not taken from stock yet, so not costed: {onShelf.join(", ")}. Take it from stock first.</Notice>
+      )}
       <div className="grid grid-cols-1 gap-3.5 wide:grid-cols-2">
         <Field label="DR No." required hint="Change it here if the paper DR says another.">
           <input

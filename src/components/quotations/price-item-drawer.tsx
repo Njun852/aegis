@@ -224,8 +224,8 @@ export function PriceItemDrawer({
                 <Notice tone="error">{error}</Notice>
               ) : (
                 <span style={{ fontSize: "11px", color: "var(--text-muted)", textWrap: "pretty" }}>
-                  Applies to quotations started from now on. At {markupPercent}% markup, a cost of 1,000.00 is offered at{" "}
-                  {formatAmount(priceFromCost(100_000, markupPercent))}.
+                  Picking it on a quotation fills in the unit and cost. The price is shown beside it, to be typed. A cost of 1,000.00 at{" "}
+                  {markupPercent}% markup is {formatAmount(priceFromCost(100_000, markupPercent))}.
                 </span>
               )}
             </div>

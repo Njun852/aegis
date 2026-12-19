@@ -1,5 +1,7 @@
 import "server-only";
 
+import { splitForSending } from "@/lib/text-blast";
+
 /**
  * The one place an SMS provider plugs in.
  *
@@ -27,6 +29,7 @@ export interface SmsProvider {
 }
 
 export type SmsSendResult =
+  /** `id` is the provider's message id; a long text sent in parts has theirs joined with commas. */
   | { ok: true; id: string }
   | { ok: false; error: string };
 
@@ -154,52 +157,84 @@ export function semaphoreProvider(apiKey: string, senderName: string | null): Sm
       const number = toSemaphoreNumber(to);
       if (!number) return { ok: false, error: "Semaphore only sends to Philippine mobile numbers (09XX XXX XXXX)." };
 
+      // Semaphore cuts a message at 1,024 characters, so a longer one goes as
+      // several texts, in order. Checked whole before the first is sent.
+      const parts = splitForSending(body);
+      if (parts.length === 0) return { ok: false, error: "The text is empty." };
+
       // Semaphore silently drops any message that starts with "TEST" while still
       // answering as if it went out, so it is refused here rather than recorded as sent.
-      if (/^\s*test/i.test(body)) {
-        return { ok: false, error: "Semaphore does not send texts that begin with \"TEST\". Reword the start of the message." };
+      if (parts.some((part) => /^\s*test/i.test(part))) {
+        return {
+          ok: false,
+          error:
+            parts.length > 1
+              ? "Semaphore does not send texts that begin with \"TEST\", and one part of this long message would. Reword it."
+              : "Semaphore does not send texts that begin with \"TEST\". Reword the start of the message.",
+        };
       }
 
-      const form = new URLSearchParams({ apikey: apiKey, number, message: body });
-      if (senderName) form.set("sendername", senderName);
-
-      await waitForSlot();
-      // A network fault or timeout throws, which the sweep records as failed.
-      const response = await fetch(SEMAPHORE_URL, {
-        method: "POST",
-        body: form,
-        signal: AbortSignal.timeout(20_000),
-      });
-
-      const raw = await response.text();
-      let payload: unknown = raw;
-      try {
-        payload = JSON.parse(raw);
-      } catch {
-        // Not JSON: keep the text, which errorText reads as it is.
-      }
-
-      if (response.status === 401 || response.status === 403) {
-        return { ok: false, error: "Semaphore refused the API key. Check SEMAPHORE_API_KEY." };
-      }
-      if (response.status === 429) {
-        return { ok: false, error: "Semaphore's sending limit was reached. Send this one again in a minute." };
-      }
-
-      // Accepted: a list with one entry per recipient, carrying its message_id.
-      const first = Array.isArray(payload) ? (payload[0] as Record<string, unknown> | undefined) : undefined;
-      if (response.ok && first && first.message_id !== undefined && first.message_id !== null) {
-        if (String(first.status).toLowerCase() === "failed") {
-          return { ok: false, error: "Semaphore accepted the text, but the network rejected it. The credit is refunded." };
+      const ids: string[] = [];
+      for (const [index, part] of parts.entries()) {
+        let result: SmsSendResult;
+        try {
+          result = await sendOne(number, part);
+        } catch (error) {
+          // Before anything went out, a fault is the sweep's to record; after, the parts sent must be said.
+          if (index === 0) throw error;
+          result = { ok: false, error: error instanceof Error ? error.message : "The connection failed." };
         }
-        return { ok: true, id: String(first.message_id) };
+        if (!result.ok) {
+          if (index === 0) return result;
+          // The earlier parts went out and cannot be called back: say so, so it is not sent again whole.
+          return { ok: false, error: `Only ${index} of ${parts.length} parts went out. Part ${index + 1}: ${result.error}` };
+        }
+        ids.push(result.id);
       }
-
-      const reason = errorText(payload);
-      return {
-        ok: false,
-        error: reason ? `Semaphore: ${reason}` : `Semaphore did not accept the text (HTTP ${response.status}).`,
-      };
+      return { ok: true, id: ids.join(",") };
     },
   };
+
+  async function sendOne(number: string, body: string): Promise<SmsSendResult> {
+    const form = new URLSearchParams({ apikey: apiKey, number, message: body });
+    if (senderName) form.set("sendername", senderName);
+
+    await waitForSlot();
+    // A network fault or timeout throws, which the sweep records as failed.
+    const response = await fetch(SEMAPHORE_URL, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(20_000),
+    });
+
+    const raw = await response.text();
+    let payload: unknown = raw;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      // Not JSON: keep the text, which errorText reads as it is.
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, error: "Semaphore refused the API key. Check SEMAPHORE_API_KEY." };
+    }
+    if (response.status === 429) {
+      return { ok: false, error: "Semaphore's sending limit was reached. Send this one again in a minute." };
+    }
+
+    // Accepted: a list with one entry per recipient, carrying its message_id.
+    const first = Array.isArray(payload) ? (payload[0] as Record<string, unknown> | undefined) : undefined;
+    if (response.ok && first && first.message_id !== undefined && first.message_id !== null) {
+      if (String(first.status).toLowerCase() === "failed") {
+        return { ok: false, error: "Semaphore accepted the text, but the network rejected it. The credit is refunded." };
+      }
+      return { ok: true, id: String(first.message_id) };
+    }
+
+    const reason = errorText(payload);
+    return {
+      ok: false,
+      error: reason ? `Semaphore: ${reason}` : `Semaphore did not accept the text (HTTP ${response.status}).`,
+    };
+  }
 }

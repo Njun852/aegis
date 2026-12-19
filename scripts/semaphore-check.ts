@@ -116,6 +116,34 @@ await provider.send("+639171234567", "Three");
 assert.ok(Date.now() - started >= 950, "three calls take at least two gaps of half a second");
 console.log("  ok    calls are spaced half a second apart, under Semaphore's 120 a minute");
 
+// ---- A long message goes as several texts, none cut ----------------------------------------
+
+const paragraph = (word: string) => `${word} ${"we thank you for your trust and support this year. ".repeat(6).trim()}`;
+const letter = `A HEARTFELT THANK YOU ❤️\n\n${[1, 2, 3, 4].map((n) => paragraph(`Para${n}`)).join("\n\n")}\n\nMerry Christmas! 🎄`;
+assert.ok(letter.length > 1024, "longer than Semaphore keeps");
+let id = 100;
+answer = () => json([{ message_id: id++, status: "Pending" }]);
+const sentBefore = calls.length;
+const long = await provider.send("+639171234567", letter);
+const sentParts = calls.slice(sentBefore).map((call) => call.form.get("message")!);
+assert.ok(long.ok, "a long message is accepted");
+assert.equal(long.ok && long.id, "100,101", "each part's message id is kept");
+assert.equal(sentParts.length, 2);
+assert.ok(sentParts.every((part) => part.length <= 1000), "no part is long enough for Semaphore to cut");
+assert.equal(sentParts.join("\n\n"), letter, "every word is sent, in order, split at a paragraph");
+assert.ok(sentParts[1].endsWith("Merry Christmas! 🎄"), "the last line, tree and all, goes out");
+
+let partCall = 0;
+answer = () => (partCall++ === 0 ? json([{ message_id: 7, status: "Pending" }]) : json(["Your current balance of 0 credits is not sufficient."]));
+const half = await provider.send("+639171234567", letter);
+assert.match(!half.ok ? half.error : "", /Only 1 of 2 parts went out\. Part 2: .*balance of 0 credits/, "a half-sent message says so");
+
+const beforeTest = calls.length;
+const testPart = await provider.send("+639171234567", `${"Hello there. ".repeat(76).trim()}\n\nTest drive our new car!`);
+assert.match(!testPart.ok ? testPart.error : "", /one part of this long message/);
+assert.equal(calls.length, beforeTest, "a part starting with TEST is caught before anything is sent");
+console.log("  ok    a message over 1,000 characters goes as several texts, split at a paragraph, none cut");
+
 // ---- A business's own key, tested without sending ------------------------------------------
 
 const { checkSemaphoreAccount, semaphoreProvider } = await import("@/lib/sms/provider");

@@ -40,8 +40,10 @@ export interface QuoteLine {
   unit: string;
   /** Minor units. Null while nobody has priced it, which blocks the PDF and the email. */
   unitPriceCents: number | null;
-  /** What the part or job costs the business. Internal: never printed, never emailed. */
+  /** What the part or job costs the business, after any discount. Internal: never printed, never emailed. */
   costCents: number | null;
+  /** The supplier's discount behind that cost: the list price and what was taken off it. Parts only; absent when there is none. */
+  costLess?: LineDiscount | null;
   origin: QuoteLineOrigin;
   /** The Inventory item a part line was costed from. Absent on lines saved before costing. */
   sku?: string | null;
@@ -82,6 +84,8 @@ export interface QuoteTotals {
   totalCents: number;
   /** Lines with a description but no price yet. */
   unpricedCount: number;
+  /** Parts with no cost yet. A business with Costing fills these in before the quotation leaves the shop. */
+  uncostedCount: number;
   /** Cost of the lines that have one. Internal. */
   costCents: number;
   /** Selling amount minus cost, over the lines that have a cost. Internal. */
@@ -370,6 +374,8 @@ export interface QuotePriceItem {
   unit: string;
   unitPriceCents: number;
   costCents: number | null;
+  /** The supplier's discount already taken off that cost, filled in with it. */
+  costLess?: LineDiscount | null;
   useCount: number;
   /** "Sep 14, 2026" */
   lastUsedDay: string;
@@ -414,6 +420,7 @@ export interface QuotePriceItemDocument {
   unit: string;
   unitPriceCents: number;
   costCents: number | null;
+  costLess?: LineDiscount | null;
   useCount: number;
   lastUsedAt: Date;
   createdAt: Date;
@@ -655,6 +662,8 @@ export interface JobOrderLine {
   unitPriceCents: number;
   /** Per unit, as quoted. */
   quotedCostCents: number | null;
+  /** The supplier's discount already taken off it. */
+  quotedLess?: LineDiscount | null;
   /** The PO No. and supplier written on the quotation's line. Absent before 30 Nov 2026. */
   po?: string;
   quotedSupplier?: string;
@@ -781,9 +790,6 @@ export interface JobOrderLineView {
   supplierRef: string | null;
   /** What the part was bought for, for the whole line. */
   boughtCostCents: number | null;
-  /** The same each, before any discount, and the discount. */
-  boughtListCents: number | null;
-  boughtDiscount: LineDiscount | null;
   /** The PO No. and supplier written on the quotation's line. */
   po: string;
   /** A part from stock: the PO and invoice written when it was ticked. */
@@ -826,6 +832,13 @@ export interface JobOrderDocument {
   invoiceRef: string | null;
   /** Set while a request is finishing it, so its sale is never recorded twice. */
   finishClaimAt?: Date | null;
+  /**
+   * The day of the sale when it was finished with Costing on ("2026-12-19"):
+   * from then its parts with no purchase entered count as used. Read with
+   * `invoiceRef`, so voiding the sale takes them back out. Absent on job
+   * orders finished before 19 Dec 2026.
+   */
+  costedOn?: string | null;
   /** The scan of the paper job order (or other photo) the quotation was read from. Absent before 20 Nov 2026. */
   photoRef?: string | null;
   createdBy: QuoteActor;

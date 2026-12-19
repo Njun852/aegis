@@ -20,6 +20,7 @@ import {
   formatPeso,
   formatQuoteDay,
   manilaDateTimeInput,
+  uncostedText,
 } from "@/lib/quotations";
 import type { Quotation } from "@/types";
 
@@ -27,6 +28,8 @@ export interface QuoteFlowOptions {
   /** Null for a quotation not saved yet, which has no steps. */
   quotation: Quotation | null;
   bookingsEnabled: boolean;
+  /** Every part needs its cost before the quotation is given. */
+  costsNeeded: boolean;
 }
 
 type StepState = "done" | "current" | "todo" | "stopped";
@@ -70,7 +73,7 @@ export interface QuoteFlow {
  * decide to. Answers recorded on older quotations (partial approvals,
  * declines) still show.
  */
-export function useQuoteFlow({ quotation, bookingsEnabled }: QuoteFlowOptions): QuoteFlow {
+export function useQuoteFlow({ quotation, bookingsEnabled, costsNeeded }: QuoteFlowOptions): QuoteFlow {
   const router = useRouter();
   const toast = useToast();
   /** The handover method the Mark as given dialog opens on, or null when it is closed. */
@@ -89,6 +92,7 @@ export function useQuoteFlow({ quotation, bookingsEnabled }: QuoteFlowOptions): 
   const declined = quotation.status === "Declined";
   const response = quotation.response;
   const unpriced = quotation.totals.unpricedCount;
+  const uncosted = costsNeeded ? quotation.totals.uncostedCount : 0;
 
   const paper = quotation.paperJobOrder;
 
@@ -122,7 +126,7 @@ export function useQuoteFlow({ quotation, bookingsEnabled }: QuoteFlowOptions): 
   };
 
   const give = (method: string = QUOTE_HANDOVER_METHODS[0]) => setGiving(method);
-  const readyToGive = !sent && unpriced === 0;
+  const readyToGive = !sent && unpriced === 0 && uncosted === 0;
 
   // Step 2: sending, and what stands in its way.
   let sendDetail: ReactNode;
@@ -134,6 +138,8 @@ export function useQuoteFlow({ quotation, bookingsEnabled }: QuoteFlowOptions): 
     );
   } else if (unpriced > 0) {
     sendDetail = <span style={{ color: "var(--status-warning)" }}>Price every line first</span>;
+  } else if (uncosted > 0) {
+    sendDetail = <span style={{ color: "var(--status-warning)" }}>Add every part&apos;s cost first</span>;
   } else {
     sendDetail = "Ready to print, email or give";
   }
@@ -158,6 +164,8 @@ export function useQuoteFlow({ quotation, bookingsEnabled }: QuoteFlowOptions): 
         jobLink ??
         (unpriced > 0 ? (
           <span style={{ color: "var(--status-warning)" }}>Price every line first</span>
+        ) : uncosted > 0 ? (
+          <span style={{ color: "var(--status-warning)" }}>Add every part&apos;s cost first</span>
         ) : (
           "Check the lines against the scan, then record it"
         )),
@@ -263,14 +271,20 @@ export function useQuoteFlow({ quotation, bookingsEnabled }: QuoteFlowOptions): 
     next = { label: "Make job order", icon: "wrench", run: makeJobOrder };
   } else if (awaiting) {
     next = { label: "Record approval / PO", icon: "check", run: () => setRecording(true) };
-  } else if (paper && unpriced === 0) {
-    next = { label: "Record job order", icon: "wrench", run: makeJobOrder };
   } else if (unpriced > 0) {
     next = {
       label: "Price every line first",
       icon: "alert-triangle",
       blocked: `${unpriced} ${unpriced === 1 ? "line has" : "lines have"} no price yet. Preview and print still work.`,
     };
+  } else if (uncosted > 0) {
+    next = {
+      label: "Add part costs first",
+      icon: "alert-triangle",
+      blocked: `${uncostedText(uncosted)} Costing needs it. The customer never sees it.`,
+    };
+  } else if (paper) {
+    next = { label: "Record job order", icon: "wrench", run: makeJobOrder };
   } else {
     next = { label: "Preview & give", icon: "eye", run: () => setPreviewing(true) };
   }

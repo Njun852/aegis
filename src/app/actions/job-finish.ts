@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { keepsCosting } from "@/lib/businesses";
 import { requireModule } from "@/lib/dal/businesses";
 import { DuplicateError, financeActor } from "@/lib/dal/finance";
 import { finishJobOrder, type FinishedJob } from "@/lib/dal/job-finish";
@@ -54,6 +55,7 @@ export async function finishJobOrderAction(rawRef: string, raw: FinishJobInput, 
       },
       drConfirmed === true,
       await financeActor(),
+      keepsCosting(business),
     );
     if (result.takenBy) {
       const { drNo, jobRef } = result.takenBy;

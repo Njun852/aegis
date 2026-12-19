@@ -23,6 +23,8 @@ export type CostSourceKind =
   | "typed"
   /** Bought on the PO written on the quotation, at the quotation's cost. */
   | "quotation"
+  /** Used on a finished job order with no supplier entered, at the cost written as it was ticked, else the quotation's. */
+  | "used"
   /** Not bought yet: the cost on the quotation. */
   | "quoted"
   /** Not bought yet, and quoted without a cost. */
@@ -94,6 +96,8 @@ export interface JobCostingRow {
   typedDiscount: LineDiscount | null;
   /** Each, as quoted: what its purchase is entered at when no cost was typed. */
   quotedUnitCents: number | null;
+  /** The supplier's discount already taken off that. */
+  quotedDiscount: LineDiscount | null;
   /** Who it is bought from, as typed on the checklist or the quotation. */
   typedSupplier: string;
   /** The PO No. written on the quotation's line: the part is bought, at the quotation's cost. */
@@ -101,6 +105,10 @@ export interface JobCostingRow {
   /** The shelf stock it took, with the papers it was bought on. Null when none. */
   stock: { qty: number; cents: number; poNumber: string; supplier: string; receiptNo: string } | null;
   status: CostingStatus;
+  /** Its cost is known and nothing says it was bought, so it counts once the job order is finished. */
+  atFinish: boolean;
+  /** The job order is finished, so it was used and counts. */
+  used: boolean;
 }
 
 /** One job order's parts: what was bought against what the DR charges. */
@@ -114,6 +122,8 @@ export interface JobCosting {
   /** When the job order was made: "2026-11-30", "Nov 30, 2026". */
   madeOn: string;
   day: string;
+  /** The day of its sale, once finished with Costing on. Null before that, and when the sale was voided. */
+  finishedOn: string | null;
   rows: JobCostingRow[];
   costCents: number;
   chargedCents: number;

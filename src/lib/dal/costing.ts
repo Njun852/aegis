@@ -91,8 +91,8 @@ function monthDays(month: string): { from: DateKey; to: DateKey } {
 }
 
 /**
- * One month of costing: its purchases, and the job orders made in it or
- * bought for in it, each with everything bought for it in any month.
+ * One month of costing: its purchases, and the job orders made or finished in
+ * it, or bought for in it, each with everything bought for it in any month.
  */
 export async function loadCosting(wanted: string | null, now = new Date()): Promise<CostingData> {
   const month = wanted && isMonthKey(wanted) ? wanted : manilaDateKey(now).slice(0, 7);
@@ -101,12 +101,12 @@ export async function loadCosting(wanted: string | null, now = new Date()): Prom
   return { month, months: months.includes(month) ? months : [...months, month].sort().reverse(), records, jobs };
 }
 
-/** Every part bought, or on a job order made, over a range of days, and those jobs. */
+/** Every part bought, or on a job order made or finished, over a range of days, and those jobs. */
 async function loadParts(from: DateKey, to: DateKey): Promise<{ records: CostingRecord[]; jobs: JobCosting[] }> {
   const jobCollection = await jobOrders();
   const [{ records: bought, jobs: boughtFor }, made] = await Promise.all([
     loadRecords(from, to),
-    jobCollection.find({ createdAt: dayBounds(from, to) }).toArray(),
+    jobCollection.find({ $or: [{ createdAt: dayBounds(from, to) }, { costedOn: { $gte: from, $lte: to } }] }).toArray(),
   ]);
 
   const docs = new Map([...boughtFor, ...made.map((doc) => [doc.ref, doc] as const)]);
@@ -114,8 +114,8 @@ async function loadParts(from: DateKey, to: DateKey): Promise<{ records: Costing
     // A job of labor alone has no parts to check, and a cancelled one only matters if something was bought for it.
     .filter((job) => job.rows.length > 0 && (!job.cancelled || job.rows.some((row) => row.purchases.length > 0)));
 
-  // A job's parts with no invoice of their own sit on the day it was made; its purchases on the day of each.
-  const open = jobs.filter((job) => job.madeOn >= from && job.madeOn <= to).flatMap(recordsOfJob);
+  // A job's parts with no invoice of their own sit on the day it was made, or finished; its purchases on the day of each.
+  const open = jobs.flatMap(recordsOfJob).filter((record) => record.date >= from && record.date <= to);
   return { records: [...open, ...bought].sort((a, b) => b.date.localeCompare(a.date)), jobs };
 }
 
@@ -200,8 +200,8 @@ export async function monthOfJob(ref: string): Promise<string | null> {
 /**
  * Enters, on a job order, what was bought for it from one supplier on one invoice. It
  * becomes a supplier receipt, so the price book and the job's cost both follow
- * from the one entry. It is not a payable: Finance does not ask for a bill for
- * it (`enteredOnJobOrder`). A supplier not on file yet is added by name.
+ * from the one entry. Finance does not ask for a bill for it
+ * (`enteredOnJobOrder`); one can be made from the job order (`listJobBills`). A supplier not on file yet is added by name.
  *
  * A part already entered is refused, so a stale screen never enters it twice.
  * The parts entered are ticked on the job order's checklist.

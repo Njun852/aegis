@@ -25,7 +25,9 @@ import {
   quoteStatusTone,
   quoteLabel,
   quoteTotals,
+  uncostedText,
 } from "@/lib/quotations";
+import { discountInput, readNetCost } from "@/lib/purchasing";
 import { Field, INPUT, Modal, Notice, Panel, SELECT } from "@/components/forms/form-kit";
 import { LinkedNote, MatchList, matchKeys, type MatchOption } from "@/components/forms/match-list";
 import { QuoteLines, type EditorLine } from "./quote-lines";
@@ -81,6 +83,8 @@ export interface QuoteEditorProps {
   /** Bookings a quotation can be for. Empty when Bookings is off. */
   bookings: QuoteBookingOption[];
   bookingsEnabled: boolean;
+  /** The business keeps Costing, so every part needs its cost before the quotation leaves the shop. */
+  costsNeeded: boolean;
   crmEnabled: boolean;
   carsEnabled: boolean;
   mailConnected: boolean;
@@ -125,7 +129,8 @@ function toEditorLine(line: QuoteLine): EditorLine {
     ...line,
     qtyText: String(line.qty),
     priceText: amountInput(line.unitPriceCents),
-    costText: amountInput(line.costCents),
+    costText: amountInput(line.costLess?.listCents ?? line.costCents),
+    lessText: discountInput(line.costLess),
   };
 }
 
@@ -194,21 +199,23 @@ function initialDraft(quotation: Quotation | null, defaults: QuoteEditorProps["d
 function readLines(lines: EditorLine[]): { lines: QuoteLine[]; error: string | null } {
   let error: string | null = null;
   const parsed = lines.map((line): QuoteLine => {
-    const { qtyText, priceText, costText, ...rest } = line;
+    const { qtyText, priceText, costText, lessText, ...rest } = line;
     const qty = parseQty(qtyText);
     const price = parseAmount(priceText);
-    const cost = parseAmount(costText);
+    const cost = readNetCost(costText, lessText);
     const label = line.description.trim() || "A line";
     if (!error && line.description.trim()) {
       if (qty === undefined) error = `${label}: the quantity is not a number above zero.`;
       else if (price === undefined) error = `${label}: the unit price is not an amount.`;
-      else if (cost === undefined) error = `${label}: the cost is not an amount.`;
+      else if (cost === undefined)
+        error = parseAmount(costText) === undefined ? `${label}: the cost is not an amount.` : `${label}: the discount must be below the cost.`;
     }
     return {
       ...rest,
       qty: qty ?? 1,
       unitPriceCents: price ?? null,
-      costCents: cost ?? null,
+      costCents: cost?.netCents ?? null,
+      costLess: cost?.less ?? null,
     };
   });
   return { lines: parsed, error };
@@ -226,6 +233,7 @@ export function QuoteEditor({
   vehicles,
   bookings,
   bookingsEnabled,
+  costsNeeded,
   crmEnabled,
   carsEnabled,
   mailConnected,
@@ -247,7 +255,7 @@ export function QuoteEditor({
   const [saving, startSaving] = useTransition();
   const [deleting, startDeleting] = useTransition();
   // Unsaved edits are saved by the main button before any step, which works on the stored copy.
-  const flow = useQuoteFlow({ quotation, bookingsEnabled });
+  const flow = useQuoteFlow({ quotation, bookingsEnabled, costsNeeded });
   /** Once a job order is made from it, the quotation is the record of what was agreed. */
   // A recorded job order follows its quotation, so the quotation stays editable;
   // only a cancelled or finished job order leaves it fixed as it was.
@@ -299,6 +307,7 @@ export function QuoteEditor({
     () => quoteTotals(parsed.lines, typeof discountCents === "number" ? discountCents : 0),
     [parsed.lines, discountCents],
   );
+  const uncostedCount = costsNeeded ? totals.uncostedCount : 0;
 
   /** The field being typed in, which decides what the matches are matched on. */
   const [customerField, setCustomerField] = useState<"name" | "company" | "phone" | null>(null);
@@ -558,6 +567,7 @@ export function QuoteEditor({
             totals.unpricedCount
               ? `${totals.unpricedCount} ${totals.unpricedCount === 1 ? "line still needs" : "lines still need"} a price.`
               : `Total ${formatPeso(totals.totalCents)}.`,
+            uncostedCount ? uncostedText(uncostedCount) : "",
           ]
             .filter(Boolean)
             .join(" "),
@@ -591,6 +601,8 @@ export function QuoteEditor({
     locked,
     saveLabel: storedStatus && hasLeftShop(storedStatus) ? `Save as revision ${(quotation?.revision ?? 1) + 1}` : "Save",
     unpricedCount: totals.unpricedCount,
+    costsNeeded,
+    uncostedCount,
     mailConnected,
     email: quotation ? defaultQuoteEmail(quotation, businessName, settings.contact) : null,
     save,
@@ -1006,6 +1018,7 @@ export function QuoteEditor({
               priceItems={priceItems}
               costSources={section.key === "parts" ? costSources : []}
               markupPercent={settings.markupPercent}
+              costNeeded={costsNeeded && section.key === "parts"}
               onChange={(next) => {
                 setDraft((current) => {
                   // Replace this section's rows in place, keeping the other's.
@@ -1140,6 +1153,9 @@ export function QuoteEditor({
                 value={totals.markupPercent === null ? "—" : `${totals.markupPercent.toFixed(1)}%`}
                 tone={totals.markupPercent !== null && totals.markupPercent < 0 ? "negative" : undefined}
               />
+              {uncostedCount > 0 && (
+                <span style={{ fontSize: "11.5px", color: "var(--status-warning)" }}>{uncostedText(uncostedCount)}</span>
+              )}
               {totals.pricedLines > 0 && totals.costedLines < totals.pricedLines && (
                 <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
                   Costed on {totals.costedLines} of {totals.pricedLines} lines

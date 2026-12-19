@@ -252,6 +252,7 @@ export function quoteTotals(lines: QuoteLine[], discountCents: number): QuoteTot
   let partsCents = 0;
   let laborCents = 0;
   let unpricedCount = 0;
+  let uncostedCount = 0;
   let costCents = 0;
   let marginCents = 0;
   let costedSalesCents = 0;
@@ -260,6 +261,7 @@ export function quoteTotals(lines: QuoteLine[], discountCents: number): QuoteTot
 
   for (const line of lines) {
     if (isBlankLine(line)) continue;
+    if (line.section === "parts" && line.costCents === null) uncostedCount += 1;
     if (line.unitPriceCents === null) {
       unpricedCount += 1;
       continue;
@@ -298,6 +300,7 @@ export function quoteTotals(lines: QuoteLine[], discountCents: number): QuoteTot
     discountCents: discount,
     totalCents: subtotalCents - discount,
     unpricedCount,
+    uncostedCount,
     costCents,
     marginCents: marginCents - discount,
     marginPercent,
@@ -305,6 +308,11 @@ export function quoteTotals(lines: QuoteLine[], discountCents: number): QuoteTot
     costedLines,
     pricedLines,
   };
+}
+
+/** "1 part has no cost yet." */
+export function uncostedText(count: number): string {
+  return `${count} ${count === 1 ? "part has" : "parts have"} no cost yet.`;
 }
 
 /** Priced lines selling for less than they cost the business. */
@@ -364,9 +372,9 @@ export function parseManilaDateTime(value: string): Date | null {
 }
 
 /**
- * The price offered for a cost at the business's markup, rounded to the whole
- * peso: 1,500.00 at 50% is 2,250.00. Only ever a suggestion the person can
- * overwrite.
+ * The price for a cost at the business's markup, rounded to the whole peso:
+ * 1,500.00 at 50% is 2,250.00. Offered on a button when a cost has gone up;
+ * never filled in by itself.
  */
 export function priceFromCost(costCents: number, markupPercent: number): number {
   return Math.round((costCents * (1 + markupPercent / 100)) / 100) * 100;

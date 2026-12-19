@@ -116,6 +116,67 @@ export function countSegments(body: string): { segments: number; characters: num
 }
 
 /**
+ * The longest text sent in one call. Semaphore keeps only the first 1,024
+ * characters of a message and drops the rest without a word: a year-end
+ * letter lost its last lines, Christmas tree and all. A longer message goes
+ * as several texts, cut at a paragraph, a sentence or a space.
+ */
+export const MAX_CHARS_PER_SEND = 1000;
+
+/** A message as the texts it is sent as, in order: one, unless it is longer than one send takes. */
+export function splitForSending(body: string, limit = MAX_CHARS_PER_SEND): string[] {
+  const text = body.trim();
+  if (text.length <= limit) return text ? [text] : [];
+
+  // Each level breaks a piece too long for one text into smaller ones.
+  const levels: Array<(piece: string) => string[]> = [
+    (piece) => piece.split(/(?<=\n\n)/),
+    (piece) => piece.split(/(?<=\n)/),
+    (piece) => piece.split(/(?<=[.!?])(?=\s)/),
+    (piece) => piece.split(/(?=\s)/),
+    // A run with no space at all: cut by characters, never inside an emoji.
+    (piece) => {
+      const chunks: string[] = [];
+      let chunk = "";
+      for (const char of piece) {
+        if (chunk.length + char.length > limit) {
+          chunks.push(chunk);
+          chunk = "";
+        }
+        chunk += char;
+      }
+      return chunk ? [...chunks, chunk] : chunks;
+    },
+  ];
+  const pieces = (piece: string, level: number): string[] =>
+    piece.length <= limit || level >= levels.length ? [piece] : levels[level](piece).flatMap((part) => pieces(part, level + 1));
+
+  const parts: string[] = [];
+  let current = "";
+  for (const piece of pieces(text, 0)) {
+    if (current && (current + piece).trimEnd().length > limit) {
+      parts.push(current.trim());
+      current = "";
+    }
+    current += piece;
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts.filter(Boolean);
+}
+
+/** What a message costs and how it goes: SMS parts across all its texts, and how many texts. */
+export function smsSize(body: string): { segments: number; characters: number; unicode: boolean; messages: number } {
+  const parts = splitForSending(body);
+  const whole = countSegments(body);
+  return {
+    segments: parts.reduce((sum, part) => sum + countSegments(part).segments, 0),
+    characters: whole.characters,
+    unicode: whole.unicode,
+    messages: parts.length,
+  };
+}
+
+/**
  * Plain GSM text on one line. The characters that SMS cannot carry cheaply
  * (the peso sign, curly quotes, the middle dot, the dash) are swapped for
  * plain ones, since a single one would cut each part to 70; anything else

@@ -7,6 +7,7 @@ import { listCostSources } from "@/lib/dal/quote-costing";
 import { isMailboxConfigured } from "@/lib/dal/mailbox";
 import { listPriceItems, readQuotationSettings } from "@/lib/dal/quotations";
 import { addDays, manilaDateKey } from "@/lib/quotations";
+import { keepsCosting } from "@/lib/businesses";
 import type { Booking, Business, QuoteBookingOption } from "@/types";
 
 /** How far back the booking picker reaches. Older work is rarely quoted, and a ref already linked is kept. */
@@ -58,6 +59,7 @@ export async function loadEditorData(business: Business) {
     vehicles,
     bookings,
     bookingsEnabled,
+    costsNeeded: keepsCosting(business),
     crmEnabled,
     carsEnabled,
     mailConnected,

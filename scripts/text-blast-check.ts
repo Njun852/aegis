@@ -44,6 +44,7 @@ import {
   DEFAULT_TEMPLATE_WITH_LINK,
   countSegments,
   describeReminder,
+  MAX_CHARS_PER_SEND,
   MAX_TEMPLATE_LENGTH,
   RELIABLE_UNICODE_SEGMENTS,
   unicodeInSms,
@@ -55,7 +56,9 @@ import {
   reminderDecision,
   startOfManilaDay,
   renderTemplate,
+  smsSize,
   smsText,
+  splitForSending,
   toE164,
   unknownPlaceholders,
 } from "@/lib/text-blast";
@@ -151,6 +154,32 @@ assert.equal(renderTemplate("Line one\nLine two", { name: "", business: "", vehi
 assert.ok(MAX_TEMPLATE_LENGTH >= 1300, "a year-end letter of about 1,300 characters fits in one message");
 assert.equal(countSegments("a".repeat(1264)).segments, 9, "…and costs nine texts a person in plain text");
 console.log("✓ emoji are kept; punctuation goes plain; a long emoji text is flagged");
+
+// The real year-end letter: Semaphore cut it at 1,024 characters, losing the 🎄 line. It now goes as two texts.
+const yearEnd = [
+  "A HEARTFELT THANK YOU TO OUR VALUED CUSTOMERS ❤️",
+  "As 2026 comes to a close, we would like to take a moment to express our deepest gratitude to everyone who has been part of our journey this year.",
+  "We know that you have many choices when it comes to taking care of your vehicles, and we are sincerely grateful that you continue to choose us.",
+  "To our loyal customers who have been with us through the years, thank you for your unwavering trust and support.",
+  "To our new customers, thank you for giving us the opportunity to serve you.",
+  "And to those who have recommended us to your family and friends, thank you for believing in our work enough to put your own name behind it.",
+  "Every visit, every recommendation, and every piece of feedback has helped us grow. Your continued support also means so much to our hardworking team and their families.",
+  "As we welcome 2027, we remain committed to continuously improving, delivering quality workmanship, and serving you with honesty and integrity.",
+  "We look forward to serving you for many more years to come.",
+  "we wish you and your family Merry Christmas and a Happy New Year! 🎄",
+  "May the coming year bring you good health, happiness, prosperity, and countless safe journeys.",
+  "Daghang salamat, and may God bless you and your family! ❤️",
+].join("\n\n");
+const yearEndParts = splitForSending(yearEnd);
+assert.equal(yearEndParts.length, 2, "the 1,273-character letter goes as two texts");
+assert.ok(yearEndParts.every((part) => part.length <= MAX_CHARS_PER_SEND));
+assert.equal(yearEndParts.join("\n\n"), yearEnd, "split at a paragraph, nothing lost");
+assert.ok(yearEndParts[1].includes("Merry Christmas and a Happy New Year! 🎄"), "the tree is in what is sent");
+assert.equal(smsSize(yearEnd).messages, 2);
+assert.deepEqual(splitForSending("Hello"), ["Hello"], "a short text is one send");
+assert.ok(splitForSending("x".repeat(2500)).every((part) => part.length <= MAX_CHARS_PER_SEND), "even a run with no spaces is cut to fit");
+assert.equal(splitForSending("x".repeat(2500)).join(""), "x".repeat(2500));
+console.log("✓ a message longer than one send goes as several, split at a paragraph, nothing cut");
 
 assert.equal(toE164("0917 123 4567"), "+639171234567");
 assert.equal(toE164("+63 917 123 4567"), "+639171234567");

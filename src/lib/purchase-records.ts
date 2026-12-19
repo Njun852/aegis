@@ -1,5 +1,6 @@
-import { jobCostingRows, jobCostingTotals, purposeOf, recordsOfJob } from "@/lib/costing";
+import { finishedRows, jobCostingRows, jobCostingTotals, purposeOf, recordsOfJob } from "@/lib/costing";
 import { isPurchase } from "@/lib/costing-sheets";
+import { saleRecorded } from "@/lib/job-orders";
 import { lineTotal } from "@/lib/purchasing";
 import { formatQuoteDay, manilaDateKey } from "@/lib/quotations";
 import type { CostedJobLine, CostingRecord, JobCosting, JobOrderDocument, JobPurchase, QuoteBillTo, ReceiptDocument } from "@/types";
@@ -79,10 +80,13 @@ export function jobCostingOf(
   const bought = withPurchases(doc, purchases);
   const all = jobCostingRows(bought.lines, bought.unmatched, batchOf);
   const cancelled = doc.status === "Cancelled";
+  const finishedOn = saleRecorded(doc) ? (doc.costedOn ?? null) : null;
   // A cancelled job charges nothing and waits for nothing: only what was bought for it is left to settle.
   const rows = cancelled
     ? all.filter((row) => row.purchases.length > 0).map((row) => ({ ...row, chargedCents: null, outstandingQty: 0 }))
-    : all;
+    : finishedOn
+      ? finishedRows(all)
+      : all;
   const madeOn = manilaDateKey(doc.createdAt);
   return {
     jobOrderRef: doc.ref,
@@ -93,6 +97,7 @@ export function jobCostingOf(
     makeModel: doc.vehicle.makeModel,
     madeOn,
     day: formatQuoteDay(madeOn),
+    finishedOn,
     rows,
     ...jobCostingTotals(rows),
     discountCents: doc.discountCents,
@@ -153,9 +158,11 @@ export function receiptRecords(
 /**
  * Everything bought, ever: each supplier invoice's lines on the day received,
  * and the parts of a job order with a PO No. or a cost typed on it but no
- * invoice yet, on the day it was made. Once such a part's invoice is entered
- * its receipt takes its place, so nothing is in twice. Parts taken from stock
- * were bought when they were stocked, and ones only quoted are not bought yet.
+ * invoice yet, on the day it was made, and the rest of a finished one's, at
+ * the quoted cost, on the day of its sale. Once such a part's invoice is
+ * entered its receipt takes its place, so nothing is in twice. Parts taken
+ * from stock were bought when they were stocked, and ones only quoted on a
+ * job not finished are not bought yet.
  */
 export function allPurchases(
   receipts: Pick<ReceiptDocument, "ref" | "supplierRef" | "poNumber" | "receiptNo" | "receivedDate" | "lines">[],

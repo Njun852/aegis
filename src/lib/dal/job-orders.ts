@@ -2,8 +2,8 @@ import "server-only";
 
 import { formatStamp } from "@/lib/format";
 import { drNosProblem, parseDrNos } from "@/lib/costing";
-import { finishedRefusal, jobOrderCosting, lineCost, linesToTake, purchasesCost, saleRecorded, stockStateOf, typedCost, uncheckedParts, usedForLabel, type BookingJob } from "@/lib/job-orders";
-import { discountLabel, lineTotal, netCost, readDiscount } from "@/lib/purchasing";
+import { finishedRefusal, jobOrderCosting, lineCost, linesToTake, purchasesCost, saleRecorded, stockStateOf, uncheckedParts, usedForLabel, type BookingJob } from "@/lib/job-orders";
+import { lineTotal, netCost } from "@/lib/purchasing";
 import { formatManilaStamp, formatPeso, priceItemKey } from "@/lib/quotations";
 import { recordStockMove, returnJobStock } from "./inventory";
 import { chargeTo, withPurchases } from "@/lib/purchase-records";
@@ -75,8 +75,6 @@ function lineView(line: CostedJobLine): JobOrderLineView {
     supplierName: line.supplierName ?? "",
     supplierRef: line.supplierRef ?? null,
     boughtCostCents: line.boughtCostCents ?? null,
-    boughtListCents: typedCost(line).listCents,
-    boughtDiscount: typedCost(line).discount,
     po: line.po ?? "",
     stockPo: line.stockPo ?? "",
     stockReceiptNo: line.stockReceiptNo ?? "",
@@ -489,6 +487,8 @@ export interface JobLineChecklistInput {
   supplierName: string;
   supplierRef: string | null;
   boughtCostCents: number | null;
+  /** With Costing on the cost is the quotation's, so none is taken from the job order. */
+  costingEnabled: boolean;
 }
 
 /**
@@ -510,7 +510,7 @@ export async function saveJobLineChecklist(ref: string, lineId: string, input: J
   const part = line.section === "parts";
   const supplierName = part ? input.supplierName.trim().slice(0, 120) : "";
   const supplierRef = part && supplierName ? input.supplierRef : null;
-  const boughtCostCents = part ? input.boughtCostCents : null;
+  const boughtCostCents = !part ? null : input.costingEnabled ? (line.boughtCostCents ?? null) : input.boughtCostCents;
   if (boughtCostCents !== null && (!Number.isInteger(boughtCostCents) || boughtCostCents < 0)) {
     throw new InputError("Write the cost as an amount in pesos, like 1,250.00.");
   }
@@ -523,7 +523,6 @@ export async function saveJobLineChecklist(ref: string, lineId: string, input: J
         "lines.$.supplierName": supplierName,
         "lines.$.supplierRef": supplierRef,
         "lines.$.boughtCostCents": boughtCostCents,
-        // Written for the whole line here, so what each cost no longer stands.
         ...(boughtCostCents !== (line.boughtCostCents ?? null) ? { "lines.$.boughtUnit": null } : {}),
         updatedAt: new Date(),
       },
@@ -590,47 +589,6 @@ export async function setJobLinesChecked(ref: string, lineIds: string[], checked
   );
 }
 
-/**
- * What a part with no invoice of its own cost: each, and what was taken off
- * it. Null clears it, and the quoted cost stands again. A part from stock
- * costs what its batches cost, and one with an invoice is corrected there.
- */
-export async function saveJobLineCost(ref: string, lineId: string, listCents: number | null, less: string): Promise<void> {
-  const collection = await jobOrders();
-  const doc = await collection.findOne({ ref });
-  if (!doc) throw new InputError(`${ref} is no longer on file.`);
-  if (doc.status === "Cancelled") throw new InputError(`${ref} was cancelled, so its costs are closed.`);
-  const line = doc.lines.find((entry) => entry.id === lineId);
-  if (!line || line.section !== "parts") throw new InputError("That part is no longer on the job order. Reload the page.");
-  if (line.stock && !line.stock.returnMoveRef) throw new InputError(`${line.description} came from stock, so it costs what its batches cost.`);
-  if (((await listJobPurchases([ref])).get(ref) ?? []).some((purchase) => purchase.jobLineId === lineId)) {
-    throw new InputError(`${line.description} has an invoice entered. Reload to change its cost.`);
-  }
-  const discount = listCents === null ? null : readDiscount(listCents, less);
-  if (discount === undefined) throw new InputError(`${line.description}: the discount must be an amount or a percentage below the price.`);
-  const boughtCostCents = listCents === null ? null : lineTotal({ qty: line.qty, unitCostCents: netCost(listCents, discount) });
-
-  await collection.updateOne(
-    { ref, "lines.id": lineId },
-    {
-      $set: {
-        "lines.$.boughtCostCents": boughtCostCents,
-        "lines.$.boughtUnit": listCents === null ? null : { listCents, discount },
-        updatedAt: new Date(),
-      },
-    },
-  );
-  await logJobEvent(
-    ref,
-    "purchase",
-    boughtCostCents === null
-      ? `${line.description}: cost cleared, back to the quoted cost.`
-      : `${line.description}: cost ${formatPeso(boughtCostCents)}${discount ? ` (${discountLabel(discount)} each)` : ""}${
-          line.boughtCostCents != null ? `, was ${formatPeso(line.boughtCostCents)}` : ""
-        }.`,
-  );
-}
-
 // ---- Following the quotation ----------------------------------------------------------
 
 /** The quotation as it stands after a save, for its job order to follow. */
@@ -691,6 +649,7 @@ export async function syncJobOrderWithQuotation(
       unit: line.unit,
       unitPriceCents: line.unitPriceCents ?? 0,
       quotedCostCents: line.costCents,
+      quotedLess: line.costLess ?? null,
       po: (line.po ?? "").trim(),
       quotedSupplier: line.supplier?.trim() ?? "",
       sku: line.sku ?? null,
@@ -708,11 +667,15 @@ export async function syncJobOrderWithQuotation(
       built.supplierRef = old.supplierRef ?? null;
       built.stockPo = old.stockPo ?? "";
       built.stockReceiptNo = old.stockReceiptNo ?? "";
-      built.boughtUnit = old.boughtUnit ?? null;
+      // Written on the job order when that was possible: it stands until the quotation says another.
+      const recosted = old.boughtUnit != null && built.quotedCostCents !== old.quotedCostCents;
+      built.boughtUnit = recosted ? null : (old.boughtUnit ?? null);
       // Typed for each, so it follows the quantity.
-      built.boughtCostCents = old.boughtUnit
-        ? lineTotal({ qty: built.qty, unitCostCents: netCost(old.boughtUnit.listCents, old.boughtUnit.discount) })
-        : (old.boughtCostCents ?? null);
+      built.boughtCostCents = built.boughtUnit
+        ? lineTotal({ qty: built.qty, unitCostCents: netCost(built.boughtUnit.listCents, built.boughtUnit.discount) })
+        : recosted
+          ? null
+          : (old.boughtCostCents ?? null);
       const holding = old.stock && !old.stock.returnMoveRef;
       // The stock stays with the line while it still names the same units.
       if (holding && old.sku === built.sku && old.qty === built.qty) built.stock = old.stock;

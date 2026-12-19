@@ -8,9 +8,8 @@
  * how amounts are read as typed, and how a line finds its remembered price.
  *
  * Part two proves the photo path without calling the model: that a reply is
- * validated, that a vehicle photo can never carry a price, and that draft
- * lines take their price from the photo, then the cost at markup, then the
- * price list, in that order.
+ * validated, that a vehicle photo can never carry a price, and that a draft
+ * line has a unit price only when the photo says one.
  *
  * Part three makes sure the indexes exist on the configured database (a no-op
  * when they do), then proves the price list keeps one entry per wording per
@@ -35,6 +34,7 @@ import {
   stockStateOf,
   usedForLabel,
 } from "@/lib/job-orders";
+import { readNetCost } from "@/lib/purchasing";
 import { applyCostSources, checkLineCost, findCostSource, markupOf } from "@/lib/quote-costing";
 import { draftLinesFromRead, parseQuotePhotoRead } from "@/lib/quote-photo";
 import {
@@ -104,6 +104,11 @@ assert.equal(quoteTotals(sample, 99_999_999).totalCents, 0, "a discount never ta
 
 const withGap = quoteTotals([...sample, line("parts", "Gasket", 1, null), emptyLine("labor")], 0);
 assert.equal(withGap.unpricedCount, 1, "an unpriced line is counted; a blank row is not");
+assert.equal(
+  quoteTotals([line("parts", "Gasket", 1, 800), line("parts", "Hose", 1, null), line("parts", "Free clip", 1, 0, 0), line("labor", "Fitting", 1, 500), emptyLine("parts")], 0).uncostedCount,
+  2,
+  "parts with no cost are counted, priced or not; labor, a blank row and a cost of zero are not",
+);
 assert.equal(withGap.totalCents, 7_560_000, "and neither changes the total");
 
 assert.equal(lineAmountCents({ qty: 1.5, unitPriceCents: 333 }), 500, "amounts round to the centavo");
@@ -360,13 +365,13 @@ assert.equal(written.lines.length, 4, "a line in no known section is dropped");
 assert.equal(written.lines[3].qty, 1, "an impossible quantity becomes 1");
 assert.equal(written.lines[3].unitPrice, null, "a negative price is no price");
 
-const drafted = draftLinesFromRead(written, priceList, 50);
-assert.equal(drafted[0].unitPriceCents, 350_000, "no price in the photo: the price list fills it");
-assert.equal(drafted[0].origin, "price-list");
+const drafted = draftLinesFromRead(written, priceList);
+assert.equal(drafted[0].unitPriceCents, null, "no price in the photo: left for a person, though the price list has one");
+assert.equal(drafted[0].origin, "photo");
 assert.equal(drafted[1].unitPriceCents, 450_000, "a price in the photo is used as written");
 assert.equal(drafted[1].origin, "photo");
-assert.equal(drafted[2].unitPriceCents, 225_000, "a cost in the photo is offered at the markup");
-assert.equal(drafted[2].costCents, 150_000, "and kept as the internal cost");
+assert.equal(drafted[2].unitPriceCents, null, "a cost in the photo is never made a price");
+assert.equal(drafted[2].costCents, 150_000, "but is kept as the internal cost");
 assert.equal(drafted[3].unitPriceCents, null, "nothing to go on: left for a person to price");
 
 const vehicle = parseQuotePhotoRead({
@@ -392,10 +397,10 @@ const vehicle = parseQuotePhotoRead({
 assert.ok(vehicle);
 assert.equal(vehicle.lines.length, 8, "a vehicle photo proposes eight lines at most");
 assert.ok(vehicle.lines.every((entry) => entry.unitPrice === null && entry.cost === null), "and never carries a price the model made up");
-const suggested = draftLinesFromRead(vehicle, priceList, 50);
+const suggested = draftLinesFromRead(vehicle, priceList);
 assert.equal(suggested.length, 7, "the same suggestion twice is folded");
 assert.ok(suggested.every((entry) => entry.origin === "suggested"), "every suggestion stays marked as one");
-assert.equal(suggested[0].unitPriceCents, 350_000, "a suggestion on the price list gets the shop's own price");
+assert.ok(suggested.every((entry) => entry.unitPriceCents === null), "nor with a price");
 
 const request = parseQuotePhotoRead({
   kind: "service_request",
@@ -415,12 +420,11 @@ const request = parseQuotePhotoRead({
 assert.ok(request, "a repair request is a kind the reader knows");
 assert.equal(request.company, "Sumifru Philippines Corporation", "the requesting company is kept for Bill to");
 assert.equal(request.plate, "LGU 881");
-const requested = draftLinesFromRead(request, priceList, 50);
+const requested = draftLinesFromRead(request, priceList);
 assert.equal(requested.length, 2, "every repair asked for becomes a line");
-assert.equal(requested[1].unitPriceCents, 350_000, "an unpriced request line takes the price list's price");
-assert.equal(requested[0].unitPriceCents, null, "and one not on the list is left for a person to price");
+assert.ok(requested.every((entry) => entry.unitPriceCents === null), "each left for a person to price");
 
-console.log("✓ photo replies validated; prices from photo, then cost at markup, then price list; suggestions never priced by the model; repair requests become lines");
+console.log("✓ photo replies validated; prices only from the photo, costs kept; suggestions never priced by the model; repair requests become lines");
 
 // ---- Part two, continued: costing from stock and suppliers ---------------------------
 
@@ -483,10 +487,19 @@ const costedDraft = applyCostSources(
     line("labor", "Injector washers", 1, null),
   ],
   sources,
-  50,
 );
 assert.equal(costedDraft[0].costCents, 50_000, "an uncosted part takes the cost on record");
-assert.equal(costedDraft[0].unitPriceCents, 75_000, "and, with no price, the price at the markup");
+assert.equal(costedDraft[0].unitPriceCents, null, "and its price is left for a person");
+const netOfLess = readNetCost("500.00", "5%");
+assert.deepEqual(netOfLess, { netCents: 47_500, less: { listCents: 50_000, percent: 5, amountCents: 2_500 } }, "a percentage off the cost");
+assert.equal(readNetCost("500.00", "20.50")?.netCents, 47_950, "or a fixed amount");
+assert.deepEqual(readNetCost("", "5%"), { netCents: null, less: null });
+assert.equal(readNetCost("500.00", "500"), undefined, "never the whole cost");
+assert.equal(
+  checkLineCost({ section: "parts", description: "Injector washers", unitPriceCents: 75_000, costCents: 47_500, costLess: netOfLess!.less }, sources),
+  null,
+  "a cost less its discount is not a cost that has gone up",
+);
 assert.equal(costedDraft[0].costNote, "Oldest batch in stock (4 on hand)", "and says where the cost came from");
 assert.equal(costedDraft[1].unitPriceCents, 240_000, "a price already on the line is never changed");
 assert.equal(costedDraft[1].costCents, 160_000);

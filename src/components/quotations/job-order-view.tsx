@@ -19,13 +19,14 @@ import { CELL, NUMBER_CELL, Notice } from "@/components/forms/form-kit";
 import { MatchList, matchKeys, type MatchOption } from "@/components/forms/match-list";
 import { finishProblem, jobOrderLabel, saleRecorded, uncheckedParts } from "@/lib/job-orders";
 import { formatPeso } from "@/lib/quotations";
+import { JobBills } from "./job-bills";
 import { jobStatusTone } from "./job-orders-panel";
-import { PartCost } from "./part-cost";
 import { ScanBeside, ScanPane, SideBySideToggle, useSideBySide } from "./scan-beside";
 import { purchasesCost } from "@/lib/job-orders";
 import type {
   BookingStatus,
   FeeRule,
+  JobBill,
   JobChoice,
   JobCosting,
   JobOrder,
@@ -54,7 +55,9 @@ export function JobOrderView({
   events,
   suppliers,
   costing,
+  costingLink,
   jobChoices,
+  bills,
   finishing,
   todayKey,
 }: {
@@ -71,8 +74,12 @@ export function JobOrderView({
   suppliers: SupplierOption[];
   /** Its costing, for entering what was bought as each part is ticked. Null with Costing off: the checklist then takes a supplier and cost. */
   costing: JobCosting | null;
+  /** The person may open Costing itself. */
+  costingLink: boolean;
   /** Other job orders, for moving a purchase entered on the wrong one. */
   jobChoices: JobChoice[];
+  /** The supplier invoices its parts were bought on, with their bills. Empty when the person has no Finance. */
+  bills: JobBill[];
   /** Where a finished job can be paid. Null when it is finished or cancelled, or the person has no Finance. */
   finishing: { accounts: JobPayAccount[]; feeRules: FeeRule[] } | null;
   /** Today in Manila. */
@@ -190,7 +197,7 @@ export function JobOrderView({
               Change on {jobOrder.quotationRef}
             </Link>
           )}
-          {costingEnabled && (
+          {costingLink && (
             <Button variant="ghost" icon="gauge" onClick={() => router.push(`/costing?job=${encodeURIComponent(jobOrder.ref)}`)}>
               Costing
             </Button>
@@ -393,6 +400,8 @@ export function JobOrderView({
         </div>
       </section>
 
+      <JobBills jobRef={jobOrder.ref} bills={bills} />
+
       {booking && (
         <span style={{ fontSize: "11.5px", color: "var(--text-muted)", textWrap: "pretty" }}>
           Booking {booking.ref} follows this job order, and its sale is counted once, at the approved amount.
@@ -407,10 +416,12 @@ export function JobOrderView({
         <CheckModal
           key={checking.key}
           jobRef={jobOrder.ref}
+          quotationRef={jobOrder.quotationRef}
           row={checking}
           purchase={checking.outstandingQty > 0 ? null : (checking.purchases.at(-1) ?? null)}
           suppliers={suppliers.map((supplier) => supplier.name)}
           todayKey={todayKey}
+          finishedOn={costing?.finishedOn ?? null}
           onClose={() => setCheckingId(null)}
         />
       )}
@@ -420,6 +431,7 @@ export function JobOrderView({
           accounts={finishing.accounts}
           feeRules={finishing.feeRules}
           today={todayKey}
+          costingEnabled={costingEnabled}
           onClose={() => setFinishOpen(false)}
         />
       )}
@@ -499,7 +511,7 @@ function ChecklistRow({
   ].filter(Boolean);
 
   const save = (typed: { checked: boolean; supplierName: string; cost: string }) => {
-    // With Costing on the cost has boxes of its own, so ticking must not write back an older one.
+    // With Costing on the cost comes from the quotation and the supplier from its purchase, never from these boxes.
     const next = costingEnabled ? { ...typed, cost: costText(line.boughtCostCents), supplierName: line.supplierName } : typed;
     const unchanged =
       next.checked === line.checked &&
@@ -566,16 +578,11 @@ function ChecklistRow({
         {costingEnabled && line.purchases.length === 0 && papers.length > 0 && (
           <span style={{ display: "block", fontSize: "11px", color: "var(--text-muted)", marginTop: 2 }}>{papers.join(" · ")}</span>
         )}
-        {part && costingEnabled && line.purchases.length === 0 && !costFromStock && (
-          <PartCost
-            target={{ jobRef, lineId: line.id }}
-            description={line.description}
-            qty={line.qty}
-            listCents={line.boughtListCents}
-            discount={line.boughtDiscount}
-            quotedCents={line.quotedCostCents}
-            locked={locked}
-          />
+        {/* Ticked with no supplier: its invoice can still come, even once the job is finished. */}
+        {part && costingEnabled && !locked && line.checked && line.purchases.length === 0 && !costFromStock && onAskPurchase && (
+          <button type="button" onClick={onAskPurchase} style={{ ...ENTRY, border: "none", background: "none", padding: 0, cursor: "pointer", fontFamily: "var(--font-body)", color: "var(--text-accent)" }}>
+            Add supplier invoice
+          </button>
         )}
         {/* A part on a supplier's receipt has its supplier and cost from there; with Costing on, all are entered together. */}
         {part && !costingEnabled && line.purchases.length === 0 && (
@@ -666,6 +673,9 @@ function ChecklistRow({
   );
 }
 
+/** The small line under a part saying where it was bought. */
+const ENTRY = { display: "block", fontSize: "11px", marginTop: 2, textAlign: "left" } as const;
+
 /** "Bought 2 from Sanden · PO 37247 · invoice 4642 · GR-1003", under the part it was for. Clicked to correct it. */
 function PurchaseLine({ purchase, onEdit }: { purchase: JobPurchase; onEdit: ((purchase: JobPurchase) => void) | null }) {
   const text = [
@@ -676,28 +686,16 @@ function PurchaseLine({ purchase, onEdit }: { purchase: JobPurchase; onEdit: ((p
   ]
     .filter(Boolean)
     .join(" · ");
-  const style = { display: "block", fontSize: "11px", marginTop: 2, textAlign: "left" } as const;
-  if (!onEdit) return <span style={{ ...style, color: "var(--text-muted)" }}>{text}</span>;
+  if (!onEdit) return <span style={{ ...ENTRY, color: "var(--text-muted)" }}>{text}</span>;
   return (
-    <>
     <button
       type="button"
-      title="Correct or remove this entry"
+      title="Correct its cost or job, or remove this entry"
       onClick={() => onEdit(purchase)}
-      style={{ ...style, border: "none", background: "none", padding: 0, cursor: "pointer", fontFamily: "var(--font-body)", color: "var(--text-accent)" }}
+      style={{ ...ENTRY, border: "none", background: "none", padding: 0, cursor: "pointer", fontFamily: "var(--font-body)", color: "var(--text-accent)" }}
     >
       {text}
     </button>
-    <PartCost
-      target={{ receiptRef: purchase.receiptRef, receiptLineId: purchase.receiptLineId }}
-      description={purchase.description}
-      qty={purchase.qty}
-      listCents={purchase.listCents}
-      discount={purchase.discount}
-      quotedCents={null}
-      locked={false}
-    />
-    </>
   );
 }
 

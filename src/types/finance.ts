@@ -148,6 +148,8 @@ export interface BillDocument {
   supplierRef?: string;
   /** The supplier receipt (GR-…) it was made from; at most one bill each. */
   receiptRef?: string;
+  /** The other receipts on the same supplier invoice: parts ticked one by one on a job order. Kept when the bill is void. */
+  moreReceiptRefs?: string[];
   /** The payee's own invoice or reference number: the CSI#, DR# or SI# on the AP sheet. */
   reference: string;
   /** The shop's PO No. it was bought on (PO#). Absent before 4 Dec 2026. */
@@ -639,6 +641,8 @@ export interface BillInput {
   supplierRef: string | null;
   /** Set when the bill is made from a supplier receipt. */
   receiptRef: string | null;
+  /** The other receipts it is for, from the same supplier. */
+  moreReceiptRefs?: string[];
   reference: string;
   /** The shop's PO No.; optional. */
   poNumber?: string;
@@ -707,6 +711,7 @@ export interface BillSummary {
   payee: string;
   supplierRef: string | null;
   receiptRef: string | null;
+  moreReceiptRefs: string[];
   reference: string;
   poNumber: string;
   billDate: DateKey;
@@ -734,6 +739,8 @@ export interface BillSummary {
 /** A posted supplier receipt no bill has been made from yet. */
 export interface UnbilledReceipt {
   ref: string;
+  /** Other receipts to go on the same bill, when one supplier invoice was entered part by part. Their cost is in the total. */
+  moreRefs?: string[];
   supplierRef: string;
   supplierName: string;
   terms: string;
@@ -744,6 +751,39 @@ export interface UnbilledReceipt {
   poNumber: string;
   /** From the supplier's terms when they can be read ("30 days", "Cash"). */
   suggestedDueDate: DateKey | null;
+}
+
+/** One supplier invoice behind a job order's parts, and the bill for it, if it has one. */
+export interface JobBill {
+  supplierRef: string;
+  supplierName: string;
+  receiptNo: string;
+  poNumber: string;
+  receivedDate: DateKey;
+  /** Every receipt the bill covers or would cover, oldest first. */
+  receiptRefs: string[];
+  /** How many of this job order's parts are on it. */
+  parts: number;
+  /** What was bought on those receipts, for any job order. */
+  totalCents: number;
+  /** Other job orders with parts on the same invoice. */
+  otherJobs: string[];
+  /** Null when no bill has been made. */
+  bill: { ref: string; amountCents: number; state: BillPayState } | null;
+  /** Why it needs none, "" unless someone said so. */
+  noBill: string;
+}
+
+/** What the bill form needs when it is opened from a job order. */
+export interface JobBillForm {
+  receipt: UnbilledReceipt;
+  /** Active accounts. */
+  accounts: MoneyAccountSummary[];
+  feeRules: FeeRule[];
+  /** The supplier's one document (DR, CSI or SI), by client key; null where never set. */
+  docTypes: Record<string, "dr" | "csi" | "si" | null>;
+  today: DateKey;
+  userName: string;
 }
 
 /** A supplier to pick as a bill's payee. */
@@ -1068,8 +1108,10 @@ export interface ExpenseRecord {
   state: BillPayState;
   /** The accounts that paid it, "" while unpaid. */
   paidFrom: string;
-  /** Its PCV No. or cheque number. */
+  /** Its PCV No. or cheque number: what puts it on the petty cash sheet. */
   voucher: string;
+  /** Its cheque numbers, "Check 536555", "" when none. No PCV: that belongs to the petty cash sheet. */
+  checks: string;
   /** To open its fee's account; only for a fee. */
   accountRef?: string;
 }

@@ -7,7 +7,7 @@ import { MAX_ORDER_LINES, MAX_UNITS } from "@/lib/purchasing";
 import { MAX_AMOUNT_CENTS, isDateKey, manilaDateKey } from "@/lib/quotations";
 import { requireModule } from "@/lib/dal/businesses";
 import { assignPurchase, recordJobPurchase } from "@/lib/dal/costing";
-import { saveJobLineCost, saveStockPapers, setJobDrNos } from "@/lib/dal/job-orders";
+import { saveStockPapers, setJobDrNos } from "@/lib/dal/job-orders";
 import { findDuplicateReceipt, removePurchase, savePurchaseCost, savePurchaseDetails } from "@/lib/dal/purchasing";
 import { InputError } from "@/lib/dal/refs";
 import { findSupplierByName } from "@/lib/dal/suppliers";
@@ -145,19 +145,6 @@ function readCost(value: unknown): number {
     throw new InputError("Write the cost as an amount above zero, like 1,250.00.");
   }
   return value;
-}
-
-/** Saves what a part with no invoice cost, typed on the job order. Null goes back to the quoted cost. */
-export async function saveJobLineCostAction(jobRef: string, lineId: string, listCents: number | null, less: string): Promise<Result> {
-  await requireModule("quotes");
-  try {
-    await saveJobLineCost(String(jobRef), String(lineId), listCents === null ? null : readCost(listCents), text(less, 12));
-    refresh([String(jobRef)]);
-    return { ok: true };
-  } catch (error) {
-    if (error instanceof InputError) return { ok: false, error: error.message };
-    throw error;
-  }
 }
 
 /** Corrects what a part on a supplier's invoice cost, from the job order. */

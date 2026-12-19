@@ -1,14 +1,16 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useMemo, useState, useTransition } from "react";
 import { recordJobPurchaseAction, savePurchaseDetailsAction, saveStockPapersAction } from "@/app/actions/costing";
+import { saveJobLineChecklistAction } from "@/app/actions/quotations";
 import { Field, INPUT, Modal, Notice } from "@/components/forms/form-kit";
 import { MatchList, matchKeys } from "@/components/forms/match-list";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button } from "@/components/ui";
 import { PO_NUMBER_MAX } from "@/lib/inventory";
-import { discountInput } from "@/lib/purchasing";
+import { discountInput, netCost } from "@/lib/purchasing";
 import type { JobCostingRow, JobPurchase } from "@/types";
 
 const MAX_SUPPLIER_MATCHES = 6;
@@ -16,8 +18,12 @@ const MAX_SUPPLIER_MATCHES = 6;
 /**
  * Asked when a part is ticked on the job order: who it was bought from, and
  * the PO and invoice it was bought on. Saving records the purchase and ticks
- * the part; closing leaves it unticked. Cost is not asked for here: it is the
- * one typed under the part, else the quoted cost, corrected there later.
+ * the part; closing leaves it unticked. With no supplier the part is only
+ * ticked, and finishing the job order puts its cost in Costing
+ * (`finishedRows`).
+ *
+ * The cost is never asked here: it is the quotation's. A part quoted without
+ * one is sent back there for it.
  *
  * A part ticked again shows what was entered for it, to be changed or kept.
  *
@@ -27,19 +33,25 @@ const MAX_SUPPLIER_MATCHES = 6;
  */
 export function CheckModal({
   jobRef,
+  quotationRef,
   row,
   purchase,
   suppliers,
   todayKey,
+  finishedOn,
   onClose,
 }: {
   jobRef: string;
+  /** Where its cost is written. */
+  quotationRef: string;
   row: JobCostingRow;
   /** What was entered for the part already. Null when it still has a quantity to be bought. */
   purchase: JobPurchase | null;
   /** Names of the suppliers on file. A new name is added when saved. */
   suppliers: string[];
   todayKey: string;
+  /** The day of the sale, when the job is finished already: the part was used by then, so it is costed on that day. */
+  finishedOn: string | null;
   onClose: () => void;
 }) {
   const router = useRouter();
@@ -53,8 +65,15 @@ export function CheckModal({
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
-  const listCents = row.typedListCents ?? row.quotedUnitCents ?? 0;
-  const less = row.typedListCents !== null ? row.typedDiscount : null;
+  const buying = !entered && !stock;
+  const known =
+    row.typedListCents === null
+      ? { netCents: row.quotedUnitCents, less: row.quotedDiscount }
+      : { netCents: netCost(row.typedListCents, row.typedDiscount), less: row.typedDiscount };
+  const knownCents = known.netCents;
+  const noCost = buying && knownCents === null;
+  // Already used, or partly bought: only a purchase is left to enter.
+  const supplierNeeded = !stock && (!buying || finishedOn !== null || row.suppliedQty > 0);
 
   const listId = useId();
   const [open, setOpen] = useState(false);
@@ -89,14 +108,33 @@ export function CheckModal({
     });
   };
 
+  /** No supplier to record: the part is ticked, at the cost it has. */
+  const tickOnly = () => {
+    startTransition(async () => {
+      const result = await saveJobLineChecklistAction(jobRef, row.lineId as string, { checked: true, supplierName: "", cost: "" });
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      toast({ tone: "success", title: `${row.description} checked`, key: "job-check" });
+      router.refresh();
+      onClose();
+    });
+  };
+
   const save = (confirmDuplicate = false) => {
     if (!supplier.trim()) {
-      setError("Say which supplier it was bought from.");
+      if (supplierNeeded || receiptNo.trim() || poNumber.trim() !== row.po) {
+        setError("Say which supplier it was bought from.");
+        return;
+      }
+      setError(null);
+      tickOnly();
       return;
     }
     // A purchase of nothing would read as pure profit.
-    if (!entered && listCents <= 0) {
-      setError("This part has no cost yet. Close this, type its cost under the part, then check it.");
+    if (buying && !knownCents) {
+      setError(`Its cost is zero on ${quotationRef}. Correct it there, or leave the supplier blank.`);
       return;
     }
     setError(null);
@@ -114,15 +152,17 @@ export function CheckModal({
               supplierName: supplier,
               poNumber,
               receiptNo,
-              date: todayKey,
+              date: finishedOn ?? todayKey,
               lines: [
                 {
                   jobLineId: row.lineId,
                   description: row.description,
                   unit: row.unit,
                   qty: row.outstandingQty,
-                  listCents,
-                  less: discountInput(less),
+                  // With the discount behind it, when there is one.
+                  ...(known.less
+                    ? { listCents: known.less.listCents, less: discountInput(known.less) }
+                    : { listCents: knownCents as number, less: "" }),
                 },
               ],
             },
@@ -158,19 +198,36 @@ export function CheckModal({
           <Button variant="ghost" onClick={onClose} disabled={pending}>
             Close
           </Button>
-          <Button icon="check" onClick={() => (stock ? saveStock() : save())} disabled={pending}>
+          <Button icon="check" onClick={() => (stock ? saveStock() : save())} disabled={pending || noCost}>
             {pending ? "Saving…" : "Save and check"}
           </Button>
         </>
       }
     >
       {error && <Notice tone="error">{error}</Notice>}
+      {noCost && (
+        <Notice tone="warning">
+          This part has no cost yet. Add it on{" "}
+          <Link href={`/quotations/${encodeURIComponent(quotationRef)}`} style={{ color: "var(--accent-primary)", fontWeight: 600 }}>
+            {quotationRef}
+          </Link>{" "}
+          and save, then check the part here.
+        </Notice>
+      )}
       {/* Room for the suppliers listed under the box. */}
       <div className="flex flex-col gap-3" style={{ minHeight: 250 }}>
         <Field
           label="Supplier name"
-          required={!stock}
-          hint={stock ? "From stock: its cost stays what its batch cost." : isNew ? "New: added to Suppliers when saved." : undefined}
+          required={supplierNeeded}
+          hint={
+            stock
+              ? "From stock: its cost stays what its batch cost."
+              : isNew
+                ? "New: added to Suppliers when saved."
+                : supplierNeeded
+                  ? undefined
+                  : "Leave blank if there is no supplier invoice. Its cost still goes into Costing when the job is finished."
+          }
           className="relative"
         >
           <input

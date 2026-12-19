@@ -42,6 +42,14 @@ export function isModuleEnabled(
   return business?.modules.includes(key as OptionalModuleKey) ?? false;
 }
 
+/**
+ * Costing is on for the business, even where this person's role leaves it
+ * out: what is asked for it does not depend on who is typing.
+ */
+export function keepsCosting(business: Pick<Business, "modules" | "roleHidden">): boolean {
+  return business.modules.includes("costing") || business.roleHidden.includes("costing");
+}
+
 /** Core modules always count, so the total is the core four plus whatever was granted. */
 export function activeModuleCount(business: Business) {
   return CORE_MODULES.length + business.modules.length;

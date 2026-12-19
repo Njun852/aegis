@@ -5,7 +5,7 @@ import { sendQuotationAction } from "@/app/actions/quotations";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button, Icon } from "@/components/ui";
 import { Field, INPUT, Modal, Notice } from "@/components/forms/form-kit";
-import { quoteLabel } from "@/lib/quotations";
+import { quoteLabel, uncostedText } from "@/lib/quotations";
 import type { Quotation } from "@/types";
 import type { QuoteFlow } from "./quote-workflow";
 
@@ -176,6 +176,10 @@ export interface QuoteActionsOptions {
   saveLabel: string;
   /** Lines without a price as typed, saved or not. */
   unpricedCount: number;
+  /** Every part needs its cost before the quotation is given. */
+  costsNeeded: boolean;
+  /** Parts without one as typed, saved or not. */
+  uncostedCount: number;
   mailConnected: boolean;
   /** The defaults the compose box opens with. */
   email: { subject: string; body: string } | null;
@@ -213,6 +217,8 @@ export function useQuoteActions({
   locked,
   saveLabel,
   unpricedCount,
+  costsNeeded,
+  uncostedCount,
   mailConnected,
   email,
   save,
@@ -238,7 +244,9 @@ export function useQuoteActions({
         ? `${quotation.ref} is already job order ${quotation.jobOrderRef}.`
         : quotation.totals.unpricedCount > 0 || (dirty && unpricedCount > 0)
           ? `${unpricedCount} ${unpricedCount === 1 ? "line has" : "lines have"} no price yet.`
-          : null;
+          : (costsNeeded && quotation.totals.uncostedCount > 0) || (dirty && uncostedCount > 0)
+            ? uncostedText(uncostedCount || quotation.totals.uncostedCount)
+            : null;
 
   const hint =
     primary?.blocked && !needsSave
@@ -415,33 +423,44 @@ function ComposeModal({
           <Button variant="ghost" onClick={onClose} disabled={sending}>
             Cancel
           </Button>
-          <Button icon="send" onClick={send} disabled={sending}>
+          <Button icon="send" onClick={send} busy={sending}>
             {sending ? "Sending…" : "Send"}
           </Button>
         </>
       }
     >
-      {quotation.status === "Sent" && (
+      {sending && (
+        <Notice tone="info">
+          Sending to {to.trim()} with the PDF attached. This can take a few seconds. Please keep this page open.
+        </Notice>
+      )}
+      {!sending && quotation.status === "Sent" && (
         <Notice tone="info">
           Already emailed to {quotation.sentTo} on {quotation.sent}. Sending again sends the current version.
         </Notice>
       )}
       {error && <Notice tone="error">{error}</Notice>}
-      <Field label="To" required>
-        <input style={INPUT} type="email" value={to} onChange={(event) => setTo(event.target.value)} />
-      </Field>
-      <Field label="Subject" required>
-        <input style={INPUT} value={subject} maxLength={200} onChange={(event) => setSubject(event.target.value)} />
-      </Field>
-      <Field label="Message" required>
-        <textarea
-          rows={9}
-          maxLength={4000}
-          style={{ ...INPUT, resize: "vertical", lineHeight: 1.5 }}
-          value={body}
-          onChange={(event) => setBody(event.target.value)}
-        />
-      </Field>
+      <fieldset
+        disabled={sending}
+        className="flex flex-col gap-3.5"
+        style={{ border: 0, padding: 0, margin: 0, minWidth: 0, opacity: sending ? 0.6 : 1 }}
+      >
+        <Field label="To" required>
+          <input style={INPUT} type="email" value={to} onChange={(event) => setTo(event.target.value)} />
+        </Field>
+        <Field label="Subject" required>
+          <input style={INPUT} value={subject} maxLength={200} onChange={(event) => setSubject(event.target.value)} />
+        </Field>
+        <Field label="Message" required>
+          <textarea
+            rows={9}
+            maxLength={4000}
+            style={{ ...INPUT, resize: "vertical", lineHeight: 1.5 }}
+            value={body}
+            onChange={(event) => setBody(event.target.value)}
+          />
+        </Field>
+      </fieldset>
       <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
         Sent from the business mailbox with the quotation attached as a PDF. Cost and margin are never included.
       </span>

@@ -25,6 +25,7 @@ export const billMatches = (bill: BillSummary, query: string) =>
       bill.reference,
       bill.poNumber,
       bill.receiptRef,
+      ...bill.moreReceiptRefs,
       ...bill.payments.flatMap((payment) => [payment.ref, payment.checkNo, payment.orNo]),
       expenseCategoryLabel(bill.category),
       bill.responsiblePerson,

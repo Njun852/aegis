@@ -365,10 +365,12 @@ export async function createQuotation(
 export async function updateQuotation(
   ref: string,
   input: QuotationInput,
+  /** The business keeps Costing, so a recorded job order's parts each need a cost. */
+  costsNeeded: boolean,
 ): Promise<{ revision: number; revised: boolean; jobOrderRef: string | null }> {
   const actor = await currentQuoteActor();
   const doc = await requireDocument(ref);
-  if (doc.jobOrderRef) return reviseRecordedJob(doc, input, actor);
+  if (doc.jobOrderRef) return reviseRecordedJob(doc, input, actor, costsNeeded);
 
   const collection = await quotations();
   const lines = storedLines(input.lines);
@@ -446,6 +448,7 @@ async function reviseRecordedJob(
   doc: QuotationDocument,
   input: QuotationInput,
   actor: QuoteActor,
+  costsNeeded: boolean,
 ): Promise<{ revision: number; revised: boolean; jobOrderRef: string | null }> {
   const jobRef = doc.jobOrderRef as string;
   const job = await (await jobOrders()).findOne({ ref: jobRef });
@@ -462,6 +465,10 @@ async function reviseRecordedJob(
   }
   if (lines.some((line) => line.unitPriceCents === null)) {
     throw new InputError(`Price every line: ${doc.ref} is recorded as job order ${jobRef}.`);
+  }
+  const uncosted = costsNeeded ? lines.filter((line) => line.section === "parts" && line.costCents === null) : [];
+  if (uncosted.length > 0) {
+    throw new InputError(`Add the cost of ${uncosted.map((line) => line.description).join(", ")}: ${doc.ref} is recorded as job order ${jobRef}.`);
   }
 
   const now = new Date();
@@ -906,6 +913,7 @@ export async function convertToJobOrder(ref: string): Promise<{ jobOrderRef: str
           unit: line.unit,
           unitPriceCents: line.unitPriceCents ?? 0,
           quotedCostCents: line.costCents,
+          quotedLess: line.costLess ?? null,
           po: (line.po ?? "").trim(),
           quotedSupplier: line.supplier?.trim() ?? "",
           sku: line.sku ?? null,
@@ -962,6 +970,7 @@ function toPriceItem(doc: QuotePriceItemDocument): QuotePriceItem {
     unit: doc.unit,
     unitPriceCents: doc.unitPriceCents,
     costCents: doc.costCents,
+    costLess: doc.costLess ?? null,
     useCount: doc.useCount,
     lastUsedDay: formatQuoteDay(doc.lastUsedAt.toISOString().slice(0, 10)),
   };
@@ -1008,7 +1017,7 @@ async function rememberLines(lines: QuoteLine[]): Promise<void> {
             unitPriceCents: line.unitPriceCents,
             // A typed cost replaces the remembered one; a blank keeps it, so a
             // quotation priced from the list does not erase what it cost.
-            ...(line.costCents !== null ? { costCents: line.costCents } : {}),
+            ...(line.costCents !== null ? { costCents: line.costCents, costLess: line.costLess ?? null } : {}),
             lastUsedAt: now,
           },
           $inc: { useCount: 1 },
@@ -1031,7 +1040,7 @@ export async function updatePriceItem(
   const collection = await priceItems();
   const result = await collection.updateOne(
     { section, key: descriptionKey(description) },
-    { $set: { unit: fields.unit, unitPriceCents: fields.unitPriceCents, costCents: fields.costCents } },
+    { $set: { unit: fields.unit, unitPriceCents: fields.unitPriceCents, costCents: fields.costCents, costLess: null } },
   );
   if (result.matchedCount === 0) throw new InputError(`“${description}” is no longer on the price list.`);
 }

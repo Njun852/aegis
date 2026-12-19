@@ -10,7 +10,7 @@ import type { ExpenseRecord, ExpenseSection } from "@/types";
 
 const COLUMNS: [name: string, width?: number][] = [
   ["DATE", 96],
-  ["PCV / CHECK NO.", 150],
+  ["CHECK / REF NO.", 150],
   ["REQST."],
   ["TYPE", 190],
   ["PAID FROM", 130],
@@ -30,7 +30,9 @@ function recordHref(record: ExpenseRecord): string {
  * opens with its date in red, then its expenses, then a ruled line with the
  * day's total and the total so far. These are not paid from one cash box, so
  * the account that paid and the running total stand where the sheet has its
- * balances. Takes the records oldest first; each opens its expense.
+ * balances. The PCV No. is the petty cash sheet's own, so here the number is
+ * the cheque's, else the receipt or reference. Takes the records oldest
+ * first; each opens its expense.
  */
 export function ExpenseSheet({ label, records }: { label: string; records: ExpenseRecord[] }) {
   const days: { dateKey: string; rows: ExpenseRecord[]; cents: number; toDateCents: number }[] = [];
@@ -70,10 +72,11 @@ export function ExpenseSheet({ label, records }: { label: string; records: Expen
               {day.rows.map((record, index) => (
                 <tr key={`${record.kind}-${record.ref}`}>
                   <td style={{ ...SHEET_CELL, color: SHEET_RED, fontWeight: 700 }}>{index === 0 ? sheetDay(day.dateKey) : ""}</td>
-                  <td style={{ ...SHEET_CELL, fontWeight: 700 }}>{record.voucher}</td>
+                  <td style={{ ...SHEET_CELL, fontWeight: 700, whiteSpace: "normal" }}>{record.checks || record.reference}</td>
                   <td style={SHEET_TEXT}>
                     <Link href={recordHref(record)} style={SHEET_LINK} title={`Open ${record.ref}`}>
-                      {[record.payee, record.reference, record.remarks].filter(Boolean).join(" · ").toUpperCase()}
+                      {/* The reference is in its own column unless a cheque took it. */}
+                      {[record.payee, record.checks ? record.reference : "", record.remarks].filter(Boolean).join(" · ").toUpperCase()}
                     </Link>
                   </td>
                   <td style={SHEET_TEXT}>{record.line.toUpperCase()}</td>

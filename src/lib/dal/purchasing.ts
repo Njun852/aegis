@@ -659,7 +659,7 @@ async function correctable(ref: string, lineId: string) {
   if (line.batchRef) throw new InputError(`${line.description} went into stock, so it is corrected on Inventory.`);
   if (doc.purchaseOrderRef) throw new InputError(`${line.description} is on ${doc.purchaseOrderRef}, which keeps what was ordered.`);
   const billCollection = await bills();
-  const bill = await billCollection.findOne({ $or: [{ receiptRef: ref }, { voidedReceiptRef: ref }] });
+  const bill = await billCollection.findOne({ $or: [{ receiptRef: ref }, { moreReceiptRefs: ref }, { voidedReceiptRef: ref }] });
   if (bill) throw new InputError(`${ref} is billed in Finance as ${bill.ref}, so it can no longer change here.`);
   return { collection, doc, line };
 }

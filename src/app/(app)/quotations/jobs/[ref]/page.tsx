@@ -1,11 +1,12 @@
 import { notFound, redirect } from "next/navigation";
 import { ModulePage } from "@/components/modules/module-page";
 import { JobOrderView } from "@/components/quotations/job-order-view";
-import { isModuleEnabled } from "@/lib/businesses";
+import { isModuleEnabled, keepsCosting } from "@/lib/businesses";
 import { getBooking } from "@/lib/dal/bookings";
 import { getActiveBusiness } from "@/lib/dal/businesses";
 import { costingOfJob } from "@/lib/dal/costing";
 import { listAccountSummaries } from "@/lib/dal/finance-accounts";
+import { listJobBills } from "@/lib/dal/finance-bills";
 import { listFeeRules } from "@/lib/dal/finance-fees";
 import { findJobOrder, listJobChoices, listJobOrderEvents } from "@/lib/dal/job-orders";
 import { findPhotoView, findQuotation } from "@/lib/dal/quotations";
@@ -28,10 +29,11 @@ export default async function JobOrderPage(props: PageProps<"/quotations/jobs/[r
   // The scan it was read from; job orders made before they kept it find it on their quotation.
   const photoRef = jobOrder.photoRef ?? (await findQuotation(jobOrder.quotationRef))?.photoRef ?? null;
   // Suppliers to suggest where each part was bought, when the business keeps them.
-  const costingEnabled = business.modules.includes("costing");
+  const costingEnabled = keepsCosting(business);
   // Finishing records its sale in Finance, so it is offered to those who may enter one.
-  const finishable = isModuleEnabled(business, "finance") && jobOrder.status !== "Cancelled" && !jobOrder.invoiceRef;
-  const [photo, events, suppliers, costing, jobChoices, accounts, feeRules] = await Promise.all([
+  const financeEnabled = isModuleEnabled(business, "finance");
+  const finishable = financeEnabled && jobOrder.status !== "Cancelled" && !jobOrder.invoiceRef;
+  const [photo, events, suppliers, costing, jobChoices, accounts, feeRules, bills] = await Promise.all([
     photoRef ? findPhotoView(photoRef) : Promise.resolve(null),
     listJobOrderEvents(jobOrder.ref),
     business.modules.includes("suppliers") || costingEnabled ? listSupplierSummaries() : Promise.resolve([]),
@@ -39,6 +41,8 @@ export default async function JobOrderPage(props: PageProps<"/quotations/jobs/[r
     costingEnabled ? listJobChoices() : Promise.resolve([]),
     finishable ? listAccountSummaries() : Promise.resolve([]),
     finishable ? listFeeRules() : Promise.resolve([]),
+    // A finished or cancelled job's parts are still owed for.
+    financeEnabled ? listJobBills(jobOrder.ref) : Promise.resolve([]),
   ]);
 
   return (
@@ -49,7 +53,9 @@ export default async function JobOrderPage(props: PageProps<"/quotations/jobs/[r
       photo={photo}
       events={events}
       costing={costing}
+      costingLink={business.modules.includes("costing")}
       jobChoices={jobChoices}
+      bills={bills}
       finishing={
         finishable
           ? {

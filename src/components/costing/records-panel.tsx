@@ -3,6 +3,7 @@
 import Link from "next/link";
 import type { CSSProperties, ReactNode } from "react";
 import { SOURCE_LABEL, USE_FILTERS, USE_LABEL, monthLabel, vehicleLabel, waitsForDr, type UseFilter } from "@/lib/costing";
+import { isPurchase } from "@/lib/costing-sheets";
 import { discountLabel } from "@/lib/purchasing";
 import { formatAmount, formatPeso } from "@/lib/quotations";
 import type { CostingRecord } from "@/types";
@@ -130,7 +131,7 @@ export function RecordsPanel({
                   </Td>
                   <Td>
                     {record.supplierName}
-                    {record.source !== "invoice" && record.source !== "quotation" && record.source !== "typed" && (
+                    {!isPurchase(record) && (
                       <span style={{ display: "block", fontSize: "11px", color: record.source === "stock" ? "var(--text-muted)" : "var(--status-warning)" }}>
                         {record.source === "stock" ? "From stock" : record.poNumber ? "No cost yet" : "Not bought yet"}
                       </span>
@@ -142,8 +143,8 @@ export function RecordsPanel({
                   <Td>{record.unit}</Td>
                   <Td right>
                     {record.unitCostCents === null ? "—" : formatAmount(record.unitCostCents)}
-                    {record.source === "quoted" && (
-                      <span style={{ display: "block", fontSize: "11px", color: "var(--text-muted)" }}>{SOURCE_LABEL[record.source].toLowerCase()}</span>
+                    {(record.source === "quoted" || record.source === "used") && (
+                      <span style={{ display: "block", fontSize: "11px", color: "var(--text-muted)" }}>{SOURCE_LABEL.quoted.toLowerCase()}</span>
                     )}
                     {record.discount && <span style={{ display: "block", fontSize: "11px", color: "var(--text-muted)" }}>{discountLabel(record.discount)}</span>}
                   </Td>

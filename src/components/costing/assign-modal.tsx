@@ -2,22 +2,25 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { assignPurchaseAction, removePurchaseAction } from "@/app/actions/costing";
-import { Field, Modal, Notice } from "@/components/forms/form-kit";
+import { assignPurchaseAction, removePurchaseAction, savePurchaseCostAction } from "@/app/actions/costing";
+import { Field, INPUT, Modal, Notice } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button } from "@/components/ui";
 import { matchJobLine, purposeProblem } from "@/lib/costing";
-import { formatPeso } from "@/lib/quotations";
+import { netCost } from "@/lib/purchasing";
+import { amountInput, formatPeso, parseAmount } from "@/lib/quotations";
 import { JobPicker, UseSelect } from "./purpose-picker";
 import type { JobChoice, JobPurchase, PurchasePurpose } from "@/types";
 
-/** A recorded purchase being corrected: its job, its DR line, or the whole entry. */
+/** A recorded purchase being corrected: its cost, its job, its DR line, or the whole entry. */
 export interface AssignTarget {
   receiptRef: string;
   lineId: string;
   description: string;
   /** "2 PC from Sanden · PO 37345 · ₱1,300.00" */
   detail: string;
+  /** What each cost, after any discount. */
+  unitCents: number;
   purpose: PurchasePurpose;
 }
 
@@ -33,6 +36,7 @@ export function targetOfPurchase(purchase: JobPurchase): AssignTarget {
     ]
       .filter(Boolean)
       .join(" · "),
+    unitCents: netCost(purchase.listCents, purchase.discount),
     purpose: { use: "job", jobOrderRef: purchase.jobOrderRef, jobLineId: purchase.jobLineId },
   };
 }
@@ -47,6 +51,7 @@ export function AssignModal({ target, jobs, onClose }: { target: AssignTarget; j
       ? { ...target.purpose, jobLineId: matchJobLine(job.lines, target.description) }
       : target.purpose;
   });
+  const [cost, setCost] = useState(amountInput(target.unitCents));
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -56,7 +61,19 @@ export function AssignModal({ target, jobs, onClose }: { target: AssignTarget; j
       setError(`Not saved: ${problem}`);
       return;
     }
+    const unitCents = parseAmount(cost);
+    if (!unitCents) {
+      setError("Write the cost as an amount above zero, like 1,250.00.");
+      return;
+    }
     startTransition(async () => {
+      if (unitCents !== target.unitCents) {
+        const costed = await savePurchaseCostAction(target.receiptRef, target.lineId, unitCents, "");
+        if (!costed.ok) {
+          setError(costed.error);
+          return;
+        }
+      }
       const result = await assignPurchaseAction(target.receiptRef, target.lineId, purpose);
       if (!result.ok) {
         setError(result.error);
@@ -105,6 +122,9 @@ export function AssignModal({ target, jobs, onClose }: { target: AssignTarget; j
     >
       <span style={{ fontSize: "12.5px", color: "var(--text-secondary)" }}>{target.detail}</span>
       {error && <Notice tone="error">{error}</Notice>}
+      <Field label="Cost each">
+        <input style={INPUT} inputMode="decimal" value={cost} disabled={pending} onChange={(event) => setCost(event.target.value)} />
+      </Field>
       <Field label="What it is for">
         <UseSelect
           value={purpose}

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { manilaDateKey } from "@/lib/booking-slots";
+import { jobBills, settleCosts } from "@/lib/cost-of-sales";
 import { enteredOnJobOrder } from "@/lib/costing";
 import {
   MIN_CORRECTION_REASON,
@@ -23,6 +24,8 @@ import {
   type DuplicateCandidate,
 } from "@/lib/finance";
 import { defaultSection, expenseSection, placeExpense, tidyLine } from "@/lib/expenses";
+import { billDocRecords } from "@/lib/finance-clients";
+import { receiptRecords } from "@/lib/purchase-records";
 import { lineTotal } from "@/lib/purchasing";
 import { addDaysToKey } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
@@ -40,6 +43,7 @@ import type {
   DateKey,
   ExpenseSection,
   FinanceActor,
+  JobBill,
   PayeeOption,
   PaymentDocument,
   ReceiptDocument,
@@ -66,10 +70,10 @@ function receiptTotal(doc: Pick<ReceiptDocument, "lines">): number {
 }
 
 /** Where a bill came from, for its audit line. */
-function billSource(doc: Pick<BillDocument, "receiptRef" | "voidedReceiptRef" | "opening" | "intakeRef">): string {
+function billSource(doc: Pick<BillDocument, "receiptRef" | "voidedReceiptRef" | "moreReceiptRefs" | "opening" | "intakeRef">): string {
   if (doc.intakeRef) return `Photo or PDF ${doc.intakeRef}, read by AI and confirmed in the Review Queue`;
   const receipt = doc.receiptRef ?? doc.voidedReceiptRef;
-  if (receipt) return `Supplier receipt ${receipt}`;
+  if (receipt) return `Supplier receipt ${[receipt, ...(doc.moreReceiptRefs ?? [])].join(", ")}`;
   return doc.opening ? "Opening balance at go-live" : "Entered in Finance";
 }
 
@@ -106,6 +110,7 @@ function toSummary(
     payee: doc.payee,
     supplierRef: doc.supplierRef ?? null,
     receiptRef: doc.receiptRef ?? doc.voidedReceiptRef ?? null,
+    moreReceiptRefs: doc.moreReceiptRefs ?? [],
     reference: doc.reference,
     poNumber: doc.poNumber ?? "",
     billDate: doc.billDate,
@@ -179,10 +184,13 @@ export async function listUnbilledReceipts(): Promise<UnbilledReceipt[]> {
       })
       .sort({ receivedDate: -1 })
       .toArray(),
-    billCollection.find({ receiptRef: { $type: "string" } }).project({ receiptRef: 1, _id: 0 }).toArray(),
+    billCollection
+      .find({ receiptRef: { $type: "string" } })
+      .project<Pick<BillDocument, "receiptRef" | "moreReceiptRefs">>({ receiptRef: 1, moreReceiptRefs: 1, _id: 0 })
+      .toArray(),
     supplierCollection.find().toArray(),
   ]);
-  const taken = new Set(billed.map((doc) => doc.receiptRef as string));
+  const taken = new Set(billed.flatMap((doc) => [doc.receiptRef, ...(doc.moreReceiptRefs ?? [])]));
   const byRef = new Map(supplierDocs.map((doc) => [doc.ref, doc]));
   return docs
     .filter((doc) => !taken.has(doc.ref) && !enteredOnJobOrder(doc))
@@ -225,10 +233,77 @@ export async function setReceiptNoBill(ref: string, reason: string | null, actor
     throw new InputError(`Say why it needs no bill (${NO_BILL_REASON_MIN} to ${NO_BILL_REASON_MAX} characters).`);
   }
   const billCollection = await bills();
-  const bill = await billCollection.findOne({ receiptRef: ref, status: { $ne: "void" } });
+  const bill = await billCollection.findOne({ $or: [{ receiptRef: ref }, { moreReceiptRefs: ref }], status: { $ne: "void" } });
   if (bill) throw new InputError(`${ref} already has a bill, ${bill.ref}.`);
   await receiptCollection.updateOne({ ref }, { $set: { noBill: { reason: why, by: actor.name, at: new Date() } } });
   await logFinanceEvent(actor, "receipt.noBill", ref, `No bill needed: ${why}`);
+}
+
+/**
+ * The supplier invoices a job order's parts were bought on, each with its
+ * bill. Whether one is billed is asked of `settleCosts`, so what is offered
+ * here and what the statement counts once cannot disagree. A supplier's
+ * receipts and bills are read whole, since an invoice can cover several jobs.
+ */
+export async function listJobBills(jobRef: string): Promise<JobBill[]> {
+  const [receiptCollection, billCollection, supplierCollection, paymentCollection] = await Promise.all([receipts(), bills(), suppliers(), payments()]);
+  const own = await receiptCollection.find({ "lines.purpose.jobOrderRef": jobRef, status: "Posted" }).project<{ supplierRef: string }>({ _id: 0, supplierRef: 1 }).toArray();
+  const supplierRefs = [...new Set(own.map((doc) => doc.supplierRef))];
+  if (supplierRefs.length === 0) return [];
+  const [docs, supplierDocs, billDocs] = await Promise.all([
+    receiptCollection.find({ supplierRef: { $in: supplierRefs }, status: "Posted" }).toArray(),
+    supplierCollection.find({ ref: { $in: supplierRefs } }).toArray(),
+    // One typed by hand may have only the supplier's name.
+    billCollection.find({ status: "open", $or: [{ supplierRef: { $in: supplierRefs } }, { supplierRef: { $exists: false } }] }).toArray(),
+  ]);
+  const names = new Map(supplierDocs.map((doc) => [doc.ref, doc.name]));
+  const { billedOn } = settleCosts(receiptRecords(docs, names, new Map()), docs, billDocs);
+  const groups = jobBills(jobRef, docs, names, billedOn);
+
+  const billRefs = groups.flatMap((group) => group.billRef ?? []);
+  const paid = billRefs.length ? await paymentCollection.find({ billRef: { $in: billRefs }, status: "recorded" }).toArray() : [];
+  return groups.map(({ billRef, ...group }) => {
+    const doc = billDocs.find((entry) => entry.ref === billRef);
+    const paidCents = paid.filter((payment) => payment.billRef === billRef).reduce((sum, payment) => sum + payment.amountCents, 0);
+    return { ...group, bill: doc ? { ref: doc.ref, amountCents: doc.amountCents, state: billPayState(doc.amountCents, paidCents, doc.status) } : null };
+  });
+}
+
+/**
+ * One of a job order's supplier invoices as the bill form takes it, with the
+ * kind of document the supplier gives. Read again when the form is opened, so
+ * a part added or billed meanwhile is never left out or billed twice.
+ */
+export async function jobBillDraft(
+  jobRef: string,
+  receiptRef: string,
+): Promise<{ receipt: UnbilledReceipt; records: ReturnType<typeof billDocRecords> }> {
+  const group = (await listJobBills(jobRef)).find((entry) => entry.receiptRefs.includes(receiptRef));
+  if (!group) throw new InputError("Those parts are no longer on this job order. Reload the page.");
+  if (group.bill) throw new InputError(`Those parts are already billed on ${group.bill.ref}.`);
+  const [supplierCollection, billCollection] = await Promise.all([suppliers(), bills()]);
+  const [supplier, own] = await Promise.all([
+    supplierCollection.findOne({ ref: group.supplierRef }),
+    billCollection.find({ supplierRef: group.supplierRef, status: "open" }).toArray(),
+  ]);
+  const terms = supplier?.terms ?? "";
+  const days = termsDays(terms);
+  const [ref, ...moreRefs] = group.receiptRefs;
+  return {
+    receipt: {
+      ref,
+      moreRefs,
+      supplierRef: group.supplierRef,
+      supplierName: group.supplierName,
+      terms,
+      receiptNo: group.receiptNo,
+      receivedDate: group.receivedDate,
+      totalCents: group.totalCents,
+      poNumber: group.poNumber.slice(0, 40),
+      suggestedDueDate: days === null ? null : addDaysToKey(group.receivedDate, days),
+    },
+    records: billDocRecords(own.map((doc) => ({ supplierRef: doc.supplierRef ?? null, payee: doc.payee, reference: doc.reference, billDate: doc.billDate, state: "Unpaid" }))),
+  };
 }
 
 export async function createBill(input: BillInput, actor: FinanceActor): Promise<string> {
@@ -239,10 +314,16 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
   let supplierRef = input.supplierRef;
   // The PO No. as typed, else the one on the receipt it is made from.
   let poNumber = input.poNumber?.trim() ?? "";
+  const moreReceiptRefs = input.receiptRef ? [...new Set(input.moreReceiptRefs ?? [])].filter((ref) => ref !== input.receiptRef) : [];
   if (input.receiptRef) {
-    const receiptCollection = await receipts();
-    const receipt = await receiptCollection.findOne({ ref: input.receiptRef });
-    if (!receipt || receipt.status !== "Posted") throw new InputError("That supplier receipt is not posted, or no longer on record.");
+    const from = [input.receiptRef, ...moreReceiptRefs];
+    const [receiptCollection, billCollection] = await Promise.all([receipts(), bills()]);
+    const docs = await receiptCollection.find({ ref: { $in: from }, status: "Posted" }).toArray();
+    const receipt = docs.find((doc) => doc.ref === input.receiptRef);
+    if (!receipt || docs.length !== from.length) throw new InputError("That supplier receipt is not posted, or no longer on record.");
+    if (docs.some((doc) => doc.supplierRef !== receipt.supplierRef)) throw new InputError("Those receipts are from different suppliers, so they cannot go on one bill.");
+    const billed = await billCollection.findOne({ $or: [{ receiptRef: { $in: from } }, { moreReceiptRefs: { $in: from } }], status: { $ne: "void" } });
+    if (billed) throw new InputError(`Already billed on ${billed.ref}. Reload the page to see it.`);
     supplierRef = receipt.supplierRef;
     poNumber ||= receipt.poNumber?.trim() ?? "";
   }
@@ -285,6 +366,7 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
     payee: input.payee.trim(),
     ...(supplierRef ? { supplierRef } : {}),
     ...(input.receiptRef ? { receiptRef: input.receiptRef } : {}),
+    ...(moreReceiptRefs.length ? { moreReceiptRefs } : {}),
     // Paid out of petty cash with no invoice of its own, the bill goes by its voucher.
     reference: input.reference.trim() || pcvNo || "",
     ...(poNumber ? { poNumber } : {}),

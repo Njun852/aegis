@@ -107,11 +107,12 @@ export const PURCHASE_COLUMNS = [
 
 /**
  * Only what was bought: a supplier's invoice, the PO written on a quotation,
- * or a cost typed on a job order. A part taken from stock was bought when it
- * was stocked, and one only quoted is not bought yet.
+ * a cost typed on a job order, or a part used on a finished one. A part taken
+ * from stock was bought when it was stocked, and one only quoted is not
+ * bought yet.
  */
 export function isPurchase(record: Pick<CostingRecord, "source">): boolean {
-  return record.source === "invoice" || record.source === "quotation" || record.source === "typed";
+  return record.source === "invoice" || record.source === "quotation" || record.source === "typed" || record.source === "used";
 }
 
 /** A row as the spreadsheet writes it, column by column, before amounts and dates are formatted. */

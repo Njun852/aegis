@@ -421,6 +421,9 @@ export async function updateInvoice(
     if (isDuplicateKey(error, "number")) throw new InputError(`Invoice number ${changes.number.trim()} is already used.`);
     throw error;
   }
+  // The parts used on its job order are costed on the day of the sale.
+  const jobCollection = await jobOrders();
+  await jobCollection.updateOne({ invoiceRef: ref, costedOn: { $type: "string" } }, { $set: { costedOn: changes.invoiceDate } });
   await logFinanceEvent(actor, "invoice.corrected", ref, changeSummary(changed), { changes: changed, reason: why });
 }
 

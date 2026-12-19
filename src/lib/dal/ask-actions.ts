@@ -8,6 +8,7 @@ import {
   type AskProposal,
   type AskScreen,
 } from "@/lib/ask";
+import { keepsCosting } from "@/lib/businesses";
 import { bookingMoveRefusal, finishedRefusal, saleRecorded } from "@/lib/job-orders";
 import {
   MAX_AMOUNT_CENTS,
@@ -54,7 +55,7 @@ const MAX_DRAFT_LINES = 20;
 
 const blocked = (proposal: Omit<AskProposal, "blocked">, reason: string): AskProposal => ({ ...proposal, blocked: reason });
 
-async function propose(raw: RawAskAction, id: string, allowed: AskActionKind[]): Promise<AskProposal | null> {
+async function propose(raw: RawAskAction, id: string, allowed: AskActionKind[], costsNeeded: boolean): Promise<AskProposal | null> {
   const kind = allowed.find((entry) => entry === raw.kind);
   if (!kind) return null;
   const ref = raw.ref.trim().toUpperCase();
@@ -101,6 +102,7 @@ async function propose(raw: RawAskAction, id: string, allowed: AskActionKind[]):
           return blocked(proposal, `The customer has already answered (${quote.status}).`);
         }
         if (quote.totals.unpricedCount > 0) return blocked(proposal, "Price every line first.");
+        if (costsNeeded && quote.totals.uncostedCount > 0) return blocked(proposal, "Add the cost of every part first.");
         return { ...proposal, blocked: null };
       }
 
@@ -186,7 +188,7 @@ export async function buildProposals(
   const allowed = actionsFor(business);
   const proposals: AskProposal[] = [];
   for (const [index, action] of raw.slice(0, 4).entries()) {
-    const proposal = await propose(action, `p${Date.now().toString(36)}${index}`, allowed);
+    const proposal = await propose(action, `p${Date.now().toString(36)}${index}`, allowed, keepsCosting(business));
     if (proposal) proposals.push(proposal);
   }
   return proposals;

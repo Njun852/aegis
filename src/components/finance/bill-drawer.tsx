@@ -113,9 +113,13 @@ export function BillDrawer({ bill, trail, isAdmin, today, canPay, onPay, onEdit,
             {bill.receiptRef && (
               <div className="flex items-start gap-2.5">
                 <span style={{ width: 92, flex: "0 0 auto", fontSize: "11.5px", color: "var(--text-muted)" }}>Receipt</span>
-                <Link href={`/suppliers/receipts/${encodeURIComponent(bill.receiptRef)}`} style={{ fontSize: "12.5px", color: "var(--text-accent)" }}>
-                  {bill.receiptRef}
-                </Link>
+                <span className="flex flex-wrap gap-x-2">
+                  {[bill.receiptRef, ...bill.moreReceiptRefs].map((ref) => (
+                    <Link key={ref} href={`/suppliers/receipts/${encodeURIComponent(ref)}`} style={{ fontSize: "12.5px", color: "var(--text-accent)" }}>
+                      {ref}
+                    </Link>
+                  ))}
+                </span>
               </div>
             )}
             {bill.remarks && (

@@ -56,7 +56,7 @@ import {
   statementFigures,
   type StatementBill,
 } from "@/lib/expenses";
-import { costSheetRows, settleCosts } from "@/lib/cost-of-sales";
+import { costSheetRows, jobBills, settleCosts } from "@/lib/cost-of-sales";
 import { allPurchases } from "@/lib/purchase-records";
 import { figureAt, holdRows } from "@/lib/figure-rows";
 import { inventedNumbers, parseFinanceSummary, summaryFacts } from "@/lib/finance-summary";
@@ -779,7 +779,7 @@ assert.equal(cost.netIncomeCents, incomeFigures("2026-07", julySales, settled.bi
 assert.ok(figureAddsUp(sectionFigure(costing)));
 // The sheet Finance shows adds up to that line.
 const entered = settled.bills.filter((entry) => entry.status !== "void" && !entry.opening && entry.billDate.startsWith("2026-07")).map((entry) => ({
-  kind: "bill" as const, ref: entry.ref, dateKey: entry.billDate, payee: entry.payee, reference: entry.reference, remarks: "", section: "costing" as const, line: "Purchases", amountCents: entry.amountCents, state: "Unpaid" as const, paidFrom: "", voucher: "",
+  kind: "bill" as const, ref: entry.ref, dateKey: entry.billDate, payee: entry.payee, reference: entry.reference, remarks: "", section: "costing" as const, line: "Purchases", amountCents: entry.amountCents, state: "Unpaid" as const, paidFrom: "", voucher: "", checks: "",
 }));
 const sheetRows = costSheetRows(settled.purchases, entered, "2026-07");
 assert.equal(sheetRows.reduce((sum, row) => sum + (row.totalCents ?? 0), 0), costing.cents, "the sheet's total is the statement's cost of sales");
@@ -788,6 +788,60 @@ assert.ok(sheetRows.every((row, index) => index === 0 || sheetRows[index - 1].da
 const poBought = receiptOf("GR-8", "2026-07-12", "SP-1", "4851", [], { lines: [{ ...forTheJob.lines[0], id: "y", description: "po", purpose: { use: "job", jobOrderRef: "JO-1", jobLineId: "po" } }] });
 assert.ok(!settleCosts(allPurchases([...boughtDocs, forTheJob, poBought], [jobDoc], supplierNames), [], []).purchases.some((entry) => entry.ref === "JO-1"));
 assert.equal(allPurchases([], [{ ...jobDoc, status: "Cancelled" }], supplierNames).length, 0, "a cancelled job buys nothing");
+
+// Finished with Costing on, its quoted part counts too, on the day of the sale and apart from the PO part.
+const jobCosts = (over: object, receipts = [forTheJob]) =>
+  settleCosts(allPurchases(receipts, [{ ...jobDoc, ...over } as unknown as JobOrderDocument], supplierNames), [], []).purchases
+    .filter((entry) => entry.ref.startsWith("JO-1"))
+    .map((entry) => [entry.ref, entry.dateKey, entry.amountCents]);
+const done = { status: "Completed", invoiceRef: "INV-9", costedOn: "2026-08-02" };
+const poOnly = [["JO-1", "2026-07-10", peso(300)]];
+assert.deepEqual(jobCosts(done), [...poOnly, ["JO-1 finished", "2026-08-02", peso(300)]]);
+assert.deepEqual(jobCosts({ ...done, invoiceRef: null }), poOnly, "voiding the sale takes it back out");
+assert.deepEqual(jobCosts({ ...done, costedOn: undefined }), poOnly, "one finished before this stays as it was reported");
+const lateInvoice = receiptOf("GR-9", "2026-08-02", "SP-1", "4900", [], { lines: [{ ...forTheJob.lines[0], id: "z", description: "quoted", purpose: { use: "job", jobOrderRef: "JO-1", jobLineId: "quoted" } }] });
+assert.deepEqual(jobCosts(done, [forTheJob, lateInvoice]), poOnly, "its invoice, entered later, takes its place");
+
+// Bills made from a job order: its parts are ticked one by one, a receipt each, and one supplier invoice is one bill.
+const partFor = (ref: string, day: string, supplierRef: string, receiptNo: string, pesos: number, job: string, over: object = {}) =>
+  receiptOf(ref, day, supplierRef, receiptNo, [], {
+    lines: [{ id: ref, description: ref, qty: 1, unit: "PC", unitCostCents: peso(pesos), moveRef: "MV", purpose: { use: "job", jobOrderRef: job, jobLineId: ref } }],
+    ...over,
+  });
+const jobParts = [
+  partFor("GR-21", "2026-07-11", "SP-1", "4850", 320, "JO-1"),
+  partFor("GR-22", "2026-07-12", "SP-1", "SI 4850", 180, "JO-1"), // the same invoice, another part
+  partFor("GR-23", "2026-07-12", "SP-1", "4850", 500, "JO-2"), // and another car
+  partFor("GR-24", "2026-07-13", "SP-2", "", 90, "JO-1"), // no invoice number
+  partFor("GR-25", "2026-07-13", "SP-2", "", 70, "JO-2"), // nor this, for another car
+  partFor("GR-26", "2026-07-14", "SP-2", "61", 40, "JO-1"),
+  partFor("GR-27", "2026-12-14", "SP-1", "4850", 999, "JO-3"), // the number used again months later
+  partFor("GR-28", "2026-07-15", "SP-2", "62", 15, "JO-1", { noBill: { reason: "Paid in cash" } }),
+];
+const jobRecords = allPurchases(jobParts, [], supplierNames);
+const offered = (bills: (StatementBill & BillDocument)[]) =>
+  jobBills("JO-1", jobParts, supplierNames, settleCosts(jobRecords, jobParts, bills).billedOn).map((entry) => [entry.receiptRefs.join("+"), entry.totalCents / 100, entry.billRef]);
+assert.deepEqual(offered([]), [["GR-21+GR-22+GR-23", 1_000, null], ["GR-24", 90, null], ["GR-26", 40, null], ["GR-28", 15, null]]);
+const grouped = jobBills("JO-1", jobParts, supplierNames, new Map())[0];
+assert.deepEqual([grouped.parts, grouped.otherJobs], [2, ["JO-2"]]);
+const fromJob = [
+  costBill("BL-J1", "2026-07-11", 1_000, { payee: "Sanden", supplierRef: "SP-1", receiptRef: "GR-21", moreReceiptRefs: ["GR-22", "GR-23"], reference: "" }),
+  costBill("BL-J2", "2026-07-13", 90, { payee: "Athren", supplierRef: "SP-2", receiptRef: "GR-24", reference: "" }),
+  costBill("BL-J3", "2026-07-14", 40, { payee: "Athren", reference: "SI 61" }), // typed into Payables by hand
+];
+assert.deepEqual(offered(fromJob), [["GR-21+GR-22+GR-23", 1_000, "BL-J1"], ["GR-24", 90, "BL-J2"], ["GR-26", 40, "BL-J3"], ["GR-28", 15, null]], "billed ones are not offered again");
+const julyCost = (bills: (StatementBill & BillDocument)[]) => {
+  const counted = settleCosts(jobRecords, jobParts, bills);
+  return statementFigures("2026-07", [], counted.bills, [], counted.purchases).expensesCents;
+};
+assert.equal(julyCost(fromJob), julyCost([]), "billing the parts adds no cost, with or without an invoice number");
+assert.equal(julyCost([{ ...fromJob[1], receiptRef: undefined }]), julyCost([]) + peso(90), "typed by hand with no number, it would be counted twice");
+assert.equal(julyCost([{ ...fromJob[0], amountCents: peso(1_100) }]), julyCost([]) + peso(100), "only what is beyond the parts, such as delivery, is added");
+assert.deepEqual(offered([{ ...fromJob[0], status: "void" }])[0], ["GR-21+GR-22+GR-23", 1_000, null], "a void bill frees its parts to be billed again");
+// A part ticked after its invoice was billed is not on that bill, so it is offered.
+const early = [{ ...fromJob[0], amountCents: peso(320), moreReceiptRefs: [], reference: "SI 4850" }];
+assert.deepEqual(offered(early).slice(0, 2), [["GR-21", 320, "BL-J1"], ["GR-22+GR-23", 680, null]]);
+console.log("✓ bills from a job order: one per supplier invoice across its parts and cars, never a second cost");
 console.log("✓ cost of sales: the costing sheet, each purchase once, a bill for one only what is beyond it");
 
 // The AI summary may only repeat figures the frozen report contains.

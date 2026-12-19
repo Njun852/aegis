@@ -1,5 +1,6 @@
 import { bareDocNumber, sameName } from "@/lib/finance-clients";
-import type { BillDocument, CostingRecord, DateKey, ExpenseCategory, ExpenseRecord } from "@/types";
+import { lineTotal } from "@/lib/purchasing";
+import type { BillDocument, CostingRecord, DateKey, ExpenseCategory, ExpenseRecord, JobBill, ReceiptDocument } from "@/types";
 
 /**
  * Cost of sales comes from the costing sheet: every purchase on it counts, on
@@ -13,7 +14,7 @@ import type { BillDocument, CostingRecord, DateKey, ExpenseCategory, ExpenseReco
 
 /** A supplier's receipt, or the parts of one job order that have no invoice yet. */
 export interface CountedPurchase {
-  /** GR-… or JO-…. */
+  /** GR-…, JO-…, or "JO-… finished" for the parts counted on the day it was finished. */
   ref: string;
   dateKey: DateKey;
   label: string;
@@ -30,7 +31,7 @@ export interface PurchaseNote {
   noBill?: { reason: string };
 }
 
-type CostBill = Pick<BillDocument, "ref" | "payee" | "supplierRef" | "receiptRef" | "reference" | "billDate" | "amountCents" | "category" | "status" | "opening" | "section" | "line">;
+type CostBill = Pick<BillDocument, "ref" | "payee" | "supplierRef" | "receiptRef" | "moreReceiptRefs" | "reference" | "billDate" | "amountCents" | "category" | "status" | "opening" | "section" | "line">;
 
 /** An unlinked bill is for a purchase only when their days are this close: suppliers start their numbers again. */
 const SAME_INVOICE_DAYS = 45;
@@ -44,19 +45,26 @@ const daysApart = (a: DateKey, b: DateKey) => Math.abs(Date.parse(a) - Date.pars
  * The purchases to count, and the bills with whatever part of each is not
  * already one of them. A bill is for a purchase when it was made from its
  * receipt, when the receipt was marked as billed on it, or when the supplier
- * and the invoice number are the same.
+ * and the invoice number are the same. `billedOn` says which bills each
+ * purchase was found on.
  */
-export function settleCosts<B extends CostBill>(records: CostingRecord[], notes: PurchaseNote[], bills: B[]): { purchases: CountedPurchase[]; bills: B[] } {
+export function settleCosts<B extends CostBill>(
+  records: CostingRecord[],
+  notes: PurchaseNote[],
+  bills: B[],
+): { purchases: CountedPurchase[]; bills: B[]; billedOn: Map<string, string[]> } {
   const groups = new Map<string, CountedPurchase>();
   for (const record of records) {
-    const ref = record.receiptRef || record.jobOrderRef;
+    const finished = record.source === "used";
+    // Of one job order, these are on another day than the parts with a PO No., so they are a purchase of their own.
+    const ref = record.receiptRef || (record.jobOrderRef && finished ? `${record.jobOrderRef} finished` : record.jobOrderRef);
     if (!ref || !record.totalCents) continue;
     const group = groups.get(ref) ?? {
       ref,
       dateKey: record.date,
       label: record.receiptRef
         ? [record.supplierName, record.receiptNo || record.poNumber].filter(Boolean).join(" · ")
-        : `${[record.plate, record.chargeTo].filter(Boolean).join(" · ") || ref} · parts with no supplier invoice yet`,
+        : `${[record.plate, record.chargeTo].filter(Boolean).join(" · ") || ref} · ${finished ? "parts used, no supplier invoice" : "parts with no supplier invoice yet"}`,
       amountCents: 0,
       category: "parts" as const,
       line: "",
@@ -69,11 +77,16 @@ export function settleCosts<B extends CostBill>(records: CostingRecord[], notes:
 
   // What is left of each purchase for a bill to be for.
   const open = new Map([...groups].map(([ref, group]) => [ref, group.amountCents]));
-  const billedOn = new Map<string, string[]>();
+  const named = new Map<string, string[]>();
   for (const note of notes) {
-    const named = note.noBill?.reason.match(/\bBL-\d+\b/)?.[0];
-    if (named) billedOn.set(named, [...(billedOn.get(named) ?? []), note.ref]);
+    const bill = note.noBill?.reason.match(/\bBL-\d+\b/)?.[0];
+    if (bill) named.set(bill, [...(named.get(bill) ?? []), note.ref]);
   }
+  const billedOn = new Map<string, string[]>();
+  const found = (ref: string, bill: B) => {
+    const on = billedOn.get(ref) ?? [];
+    if (!on.includes(bill.ref)) billedOn.set(ref, [...on, bill.ref]);
+  };
 
   const live = bills.filter((bill) => bill.status !== "void");
   const left = new Map(live.map((bill) => [bill.ref, bill.amountCents]));
@@ -83,22 +96,26 @@ export function settleCosts<B extends CostBill>(records: CostingRecord[], notes:
       if (part <= 0) continue;
       left.set(bill.ref, left.get(bill.ref)! - part);
       open.set(ref, open.get(ref)! - part);
+      found(ref, bill);
     }
   };
 
   // The links people made come first, so a matching number never takes their purchase.
   const linked = new Set<string>();
   for (const bill of live) {
-    const own = [...(bill.receiptRef ? [bill.receiptRef] : []), ...(billedOn.get(bill.ref) ?? [])];
+    const madeFrom = [...(bill.receiptRef ? [bill.receiptRef] : []), ...(bill.moreReceiptRefs ?? [])];
+    const own = [...madeFrom, ...(named.get(bill.ref) ?? [])];
     if (own.length === 0) continue;
-    own.forEach((ref) => linked.add(ref));
-    const group = bill.receiptRef ? groups.get(bill.receiptRef) : undefined;
+    own.forEach((ref) => {
+      linked.add(ref);
+      found(ref, bill);
+    });
     // Owed from before the books began: no cost of any month, so neither is its purchase.
     if (bill.opening) {
       own.forEach((ref) => groups.delete(ref));
       continue;
     }
-    if (group) {
+    for (const group of madeFrom.flatMap((ref) => groups.get(ref) ?? [])) {
       group.category = bill.category;
       group.line = bill.section === "costing" ? (bill.line ?? "").trim() : "";
     }
@@ -128,7 +145,66 @@ export function settleCosts<B extends CostBill>(records: CostingRecord[], notes:
       if (rest === undefined || rest === bill.amountCents) return [bill];
       return rest > ROUNDING_CENTS ? [{ ...bill, amountCents: rest }] : [];
     }),
+    billedOn,
   };
+}
+
+type JobReceipt = Pick<ReceiptDocument, "ref" | "supplierRef" | "receiptNo" | "poNumber" | "receivedDate" | "lines" | "noBill">;
+
+/**
+ * The supplier invoices behind a job order's parts, each with the bill it is
+ * on. Ticking parts one by one saves a receipt for each, so those on the same
+ * supplier invoice go together, the ones for other job orders too: one
+ * invoice is one bill. With no invoice number, only this job order's parts
+ * from the same supplier and PO go together.
+ *
+ * `receipts` are every posted one of these suppliers and `billedOn` is
+ * `settleCosts` over them, so a receipt with a bill here is exactly one the
+ * statement does not count again.
+ */
+export function jobBills(
+  jobRef: string,
+  receipts: JobReceipt[],
+  names: Map<string, string>,
+  billedOn: Map<string, string[]>,
+): (Omit<JobBill, "bill"> & { billRef: string | null })[] {
+  const jobsOf = (doc: JobReceipt) => doc.lines.flatMap((line) => (line.moveRef && line.purpose?.use === "job" ? (line.purpose.jobOrderRef ?? []) : []));
+  const total = (doc: JobReceipt) => doc.lines.reduce((sum, line) => sum + (line.moveRef ? lineTotal(line) : 0), 0);
+  const billOf = (doc: JobReceipt) => billedOn.get(doc.ref)?.[0] ?? null;
+  const dated = receipts.filter((doc) => total(doc) > 0).sort((a, b) => a.receivedDate.localeCompare(b.receivedDate) || a.ref.localeCompare(b.ref));
+
+  const seen = new Set<string>();
+  return dated.flatMap((doc) => {
+    if (seen.has(doc.ref) || !jobsOf(doc).includes(jobRef)) return [];
+    const billRef = billOf(doc);
+    const number = invoiceKey(doc.receiptNo);
+    const together = (other: JobReceipt) => {
+      if (other.ref === doc.ref) return true;
+      if (seen.has(other.ref) || other.supplierRef !== doc.supplierRef || billOf(other) !== billRef) return false;
+      if (billRef) return true;
+      if (Boolean(other.noBill) !== Boolean(doc.noBill)) return false;
+      if (number) return invoiceKey(other.receiptNo) === number && daysApart(other.receivedDate, doc.receivedDate) <= SAME_INVOICE_DAYS;
+      return !invoiceKey(other.receiptNo) && (other.poNumber ?? "") === (doc.poNumber ?? "") && jobsOf(other).includes(jobRef);
+    };
+    const group = dated.filter(together);
+    group.forEach((entry) => seen.add(entry.ref));
+    const jobs = group.flatMap(jobsOf);
+    return [
+      {
+        supplierRef: doc.supplierRef,
+        supplierName: names.get(doc.supplierRef) ?? doc.supplierRef,
+        receiptNo: doc.receiptNo,
+        poNumber: [...new Set(group.map((entry) => entry.poNumber?.trim() ?? "").filter(Boolean))].join(", "),
+        receivedDate: doc.receivedDate,
+        receiptRefs: group.map((entry) => entry.ref),
+        parts: jobs.filter((ref) => ref === jobRef).length,
+        totalCents: group.reduce((sum, entry) => sum + total(entry), 0),
+        otherJobs: [...new Set(jobs.filter((ref) => ref !== jobRef))].sort(),
+        billRef,
+        noBill: billRef ? "" : (doc.noBill?.reason ?? ""),
+      },
+    ];
+  });
 }
 
 /**
