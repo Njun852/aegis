@@ -318,7 +318,9 @@ export function netMovementCents(payment: Pick<StandingPayment, "direction" | "a
  * then every recorded payment in or out up to that day, a transfer counting
  * out of one account and into the other. A payment with a fee is one row for
  * what actually moved, the fee spelled out in its label. An account opened
- * later than `asOf` did not exist yet and has no rows.
+ * later than `asOf` did not exist yet and has no rows. One whose start was
+ * moved earlier comes to the balance it is known to have had on the day it
+ * first started: what its older records do not explain is a row of its own.
  */
 export function accountRows(account: MoneyAccount, payments: StandingPayment[], asOf: DateKey): SourceRow[] {
   if (account.openingDate > asOf) return [];
@@ -356,8 +358,26 @@ export function accountRows(account: MoneyAccount, payments: StandingPayment[], 
       accountRef: account.ref,
     });
   }
+  const known = account.knownBalance;
+  if (known && known.dateKey <= asOf) {
+    const explained = rows.reduce((sum, row) => (row.dateKey < known.dateKey ? sum + row.amountCents : sum), 0);
+    if (explained !== known.cents) {
+      // First on its day: the balance is the one at the start of it.
+      rows.unshift({
+        kind: "unentered",
+        ref: account.ref,
+        dateKey: known.dateKey,
+        label: `${account.name} · ${UNENTERED}`,
+        amountCents: known.cents - explained,
+        accountRef: account.ref,
+      });
+    }
+  }
   return rows.sort((a, b) => (a.dateKey < b.dateKey ? -1 : a.dateKey > b.dateKey ? 1 : 0));
 }
+
+/** What an account's older records do not explain yet, once its start has been moved earlier. */
+export const UNENTERED = "Older records not entered yet";
 
 /**
  * The Financial Standing Report's numbers on a day.
@@ -1144,22 +1164,6 @@ export function incomeChanges(frozen: IncomeFigures, live: IncomeFigures): Figur
   return [figureChange("Sales / Revenue", frozen.sales, live.sales), figureChange("Costs & Expenses", frozen.costs, live.costs)].filter(
     (change): change is FigureChange => change !== null,
   );
-}
-
-/**
- * The standing report's changes: the six money lines. The exceptions are left
- * out on purpose: an old count explained after the close would otherwise flag
- * the month, though no balance moved.
- */
-export function standingChanges(frozen: StandingFigures, live: StandingFigures): FigureChange[] {
-  return [
-    figureChange("Cash on hand", frozen.cash, live.cash),
-    figureChange("Bank accounts", frozen.bankAccounts, live.bankAccounts),
-    figureChange("Passbook accounts", frozen.passbooks, live.passbooks),
-    figureChange("E-wallet balances", frozen.ewallet, live.ewallet),
-    figureChange("Accounts receivable", frozen.receivable, live.receivable),
-    figureChange("Accounts payable", frozen.payable, live.payable),
-  ].filter((change): change is FigureChange => change !== null);
 }
 
 /** A correction has to say what was wrong, not just that something was. */

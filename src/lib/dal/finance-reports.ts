@@ -7,7 +7,7 @@ import { formatMoney } from "@/lib/format";
 import { figureAt } from "@/lib/figure-rows";
 import { listUnbilledReceipts } from "./finance-bills";
 import { accountNamesOf, firstMonthOf, incomeOf, readBooksFor, standingOf, statementOf, type Books } from "./finance-books";
-import { findReport, listArchive } from "./finance-close";
+import { findReport, isEarlierFormat, listArchive } from "./finance-close";
 import { listUninvoicedJobs } from "./finance-invoices";
 import { requireCapability } from "./session";
 import type {
@@ -198,11 +198,11 @@ export async function loadOverview(business: Business): Promise<FinanceOverview 
   };
 }
 
-/** One frozen revision, to view on screen with its own drill-down. */
+/** One frozen revision, to view on screen with its own drill-down. None for a standing report in the earlier format. */
 export async function loadReport(kind: FinanceReportKind, period: string, revision: number): Promise<FinanceReportView | null> {
   const { activeBusinessId } = await requireCapability("financeReports");
   const doc = await findReport(activeBusinessId, kind, period, revision);
-  if (!doc) return null;
+  if (!doc || isEarlierFormat(doc)) return null;
   const { businessId, generatedAt, ...rest } = doc;
   void businessId;
   return { ...rest, generatedAt: generatedAt.toISOString() };

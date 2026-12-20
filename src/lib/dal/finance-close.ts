@@ -1,11 +1,10 @@
 import "server-only";
 
-import { MIN_REVISION_REASON, incomeChanges, monthsToClose, reportTitle, standingChanges, yearsToClose } from "@/lib/finance";
+import { MIN_REVISION_REASON, incomeChanges, monthsToClose, reportTitle, yearsToClose } from "@/lib/finance";
 import { statementChanges } from "@/lib/expenses";
 import { renderFinanceReportPdf } from "@/lib/finance-pdf";
-import { periodEnd } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
-import { accountNamesOf, annualIncomeOf, firstMonthOf, incomeOf, readBooksFor, standingOf, statementOf, type Books } from "./finance-books";
+import { accountNamesOf, annualIncomeOf, firstMonthOf, incomeOf, readBooksFor, statementOf, type Books } from "./finance-books";
 import { getDb } from "./db";
 import { InputError, isDuplicateKey } from "./refs";
 import type {
@@ -68,10 +67,17 @@ function liveFigures(
   return { statement: statementOf(books, period) };
 }
 
+/**
+ * A standing report frozen before 14 Dec 2026, when it was balances plus
+ * receivables less payables. Kept on file and never shown: its month is
+ * offered again as sales less expenses.
+ */
+export function isEarlierFormat(doc: Pick<FinanceReportDocument, "kind" | "statement">): boolean {
+  return (doc.kind === "standing" || doc.kind === "year-end-standing") && !doc.statement;
+}
+
 /** What differs between a report's revision and the records now. */
 function changesSince(books: Books, doc: FinanceReportDocument): FigureChange[] {
-  // A standing report frozen before 14 Dec 2026 is a position, compared as one.
-  if (doc.standing) return standingChanges(doc.standing, standingOf(books, periodEnd(doc.period)).standing);
   const live = liveFigures(books, doc.kind, doc.period);
   return "income" in live ? incomeChanges(doc.income!, live.income) : statementChanges(doc.statement!, live.statement);
 }
@@ -144,12 +150,8 @@ async function revisionsOf(businessId: string, leaveOut: Record<string, 0> = {})
   return reports.find({ businessId }, { projection: { _id: 0, ...leaveOut } }).sort({ period: 1, kind: 1, revision: 1 }).toArray();
 }
 
-/**
- * What comparing a revision with the records never reads: `standing.bank`
- * repeats the bank and passbook lines, and the exceptions are left out of the
- * comparison on purpose (see `standingChanges`).
- */
-const NOT_COMPARED: Record<string, 0> = { "standing.bank": 0, attention: 0 };
+/** Figures only a report in the earlier format has, which is neither shown nor compared. */
+const EARLIER_FIGURES: Record<string, 0> = { standing: 0, attention: 0 };
 
 /**
  * Closes every month that has ended and lacks a report, oldest first, writing
@@ -193,8 +195,8 @@ export async function listFinanceBusinessIds(): Promise<string[]> {
  * An approved correction: the next revision of one report, from the records
  * as they are now, with the reason on it. Refused when nothing has changed,
  * since a revision that repeats the last one corrects nothing; a standing
- * report from before 14 Dec 2026 can always be issued again, as the sales less
- * expenses it is now.
+ * report in the earlier format can always be issued again, as sales less
+ * expenses.
  */
 export async function issueRevision(
   businessId: string,
@@ -207,11 +209,11 @@ export async function issueRevision(
   if (why.length < MIN_REVISION_REASON) {
     throw new InputError(`Say what was corrected and why (at least ${MIN_REVISION_REASON} characters).`);
   }
-  const current = (await revisionsOf(businessId, NOT_COMPARED)).filter((doc) => doc.kind === kind && doc.period === period).at(-1);
+  const current = (await revisionsOf(businessId, EARLIER_FIGURES)).filter((doc) => doc.kind === kind && doc.period === period).at(-1);
   if (!current) throw new InputError("That period has not been closed yet, so there is nothing to revise.");
 
   const books = await readBooksFor(businessId);
-  if (!current.standing && changesSince(books, current).length === 0) throw new InputError(`Nothing has changed since Revision ${current.revision}.`);
+  if (!isEarlierFormat(current) && changesSince(books, current).length === 0) throw new InputError(`Nothing has changed since Revision ${current.revision}.`);
 
   const next = current.revision + 1;
   const wrote = await freeze(businessId, books, kind, period, next, why, actor);
@@ -228,8 +230,7 @@ function toRevision(doc: FinanceReportDocument): ReportRevision {
     reason: doc.reason,
     generatedAt: doc.generatedAt.toISOString(),
     generatedBy: doc.generatedBy,
-    headlineCents: (doc.income ?? doc.statement)?.netIncomeCents ?? doc.standing!.positionCents,
-    headline: doc.standing ? "position" : "net-income",
+    netIncomeCents: (doc.income ?? doc.statement)!.netIncomeCents,
   };
 }
 
@@ -239,7 +240,7 @@ function toRevision(doc: FinanceReportDocument): ReportRevision {
  * report's current revision and the records now.
  */
 export async function listArchive(businessId: string, read?: Books): Promise<ArchiveMonth[]> {
-  const [docs, books] = await Promise.all([revisionsOf(businessId, NOT_COMPARED), read ?? readBooksFor(businessId)]);
+  const [docs, books] = await Promise.all([revisionsOf(businessId, EARLIER_FIGURES), read ?? readBooksFor(businessId)]);
   const periods = [...new Set(docs.map((doc) => doc.period))].sort((a, b) => {
     const year = b.slice(0, 4).localeCompare(a.slice(0, 4));
     if (year !== 0) return year;
@@ -250,7 +251,8 @@ export async function listArchive(businessId: string, read?: Books): Promise<Arc
     const of = (kinds: FinanceReportKind[]) => docs.filter((doc) => doc.period === period && kinds.includes(doc.kind));
     const annual = period.length === 4;
     const income = of(annual ? ["annual-income"] : ["income"]);
-    const standing = of(annual ? ["year-end-standing"] : ["standing"]);
+    const frozen = of(annual ? ["year-end-standing"] : ["standing"]);
+    const standing = frozen.filter((doc) => !isEarlierFormat(doc));
     const latestIncome = income.at(-1);
     const latestStanding = standing.at(-1);
     return {
@@ -258,6 +260,7 @@ export async function listArchive(businessId: string, read?: Books): Promise<Arc
       annual,
       income: income.map(toRevision),
       standing: standing.map(toRevision),
+      standingMissing: frozen.length > 0 && standing.length === 0,
       incomeChanges: latestIncome ? changesSince(books, latestIncome) : [],
       standingChanges: latestStanding ? changesSince(books, latestStanding) : [],
     };

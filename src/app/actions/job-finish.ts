@@ -1,11 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { keepsCosting } from "@/lib/businesses";
+import { keepsBookings, keepsCosting } from "@/lib/businesses";
+import { advanceBooking } from "@/lib/dal/booking-flow";
 import { requireModule } from "@/lib/dal/businesses";
 import { DuplicateError, financeActor } from "@/lib/dal/finance";
 import { finishJobOrder, type FinishedJob } from "@/lib/dal/job-finish";
-import { findJobOrder } from "@/lib/dal/job-orders";
+import { findJobOrder, logJobEvent } from "@/lib/dal/job-orders";
 import { recordJobService } from "@/lib/dal/job-service";
 import { notifyOwner } from "@/lib/dal/owner-alerts";
 import { InputError } from "@/lib/dal/refs";
@@ -16,7 +17,7 @@ import { isDateKey } from "@/lib/quotations";
 import type { DuplicateMatch, FinishJobInput } from "@/types";
 
 type FinishResult =
-  | ({ ok: true; serviceNote: string | null } & FinishedJob)
+  | ({ ok: true; serviceNote: string | null; bookingNote: string | null } & FinishedJob)
   | { ok: false; error: string; duplicates?: DuplicateMatch[]; takenBy?: string };
 
 const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
@@ -70,12 +71,16 @@ export async function finishJobOrderAction(rawRef: string, raw: FinishJobInput, 
       revalidatePath("/text-blast");
     }
     const job = await findJobOrder(ref);
+    // After the service history, so the visit is in it once: as the job order.
+    const bookingNote =
+      job?.bookingRef && keepsBookings(business) ? await advanceBooking(job.bookingRef, `job order ${ref} finished`) : null;
+    if (bookingNote) await logJobEvent(ref, "finished", bookingNote);
     await notifyOwner(
       "jobs",
       `job:${ref}:Completed`,
       jobText(business.name, ref, "Completed", job ? job.billTo.name || job.billTo.company : ""),
     );
-    return { ok: true, ...result.finished, serviceNote };
+    return { ok: true, ...result.finished, serviceNote, bookingNote };
   } catch (error) {
     if (error instanceof DuplicateError) return { ok: false, error: error.message, duplicates: error.matches };
     if (error instanceof InputError) return { ok: false, error: error.message };

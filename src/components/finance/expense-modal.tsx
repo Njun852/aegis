@@ -113,7 +113,7 @@ export function ExpenseModal({
       confirmedDuplicates,
     };
     const problem =
-      (place.line ? null : "Say what the expense is: pick a statement line or type one.") ??
+      (place.line ? null : "Say what the expense is, such as Salaries & wages.") ??
       billInputProblem(input, today) ??
       (paying ? (pcv.problem ?? papersProblem(papers, today) ?? (feeCharged ? fee.problem : null)) : null);
     if (problem) {
@@ -134,7 +134,7 @@ export function ExpenseModal({
         tone: "success",
         title: `Expense ${result.ref} added`,
         description:
-          `${formatMoney(amountCents)} for ${place.line}, under ${expenseSection(place.section).label} in ${monthLabel(date.slice(0, 7))}.` +
+          `${formatMoney(amountCents)} for ${place.line}, under ${expenseSection(place.section).heading} in ${monthLabel(date.slice(0, 7))}.` +
           (paying ? ` Paid from ${account?.name}.` : " Waiting on Payables to be paid.") +
           attached,
         key: "finance-expense",

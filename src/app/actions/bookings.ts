@@ -399,25 +399,22 @@ export async function linkBookingCustomerAction(
 type Result = { ok: true } | { ok: false; error: string };
 
 /**
- * Who does the job, what it is worth and how long it takes. Every booking can
- * be corrected here; online requests need it, because they arrive unassigned
- * and at zero.
+ * What the job is worth and how long it takes. Every booking can be corrected
+ * here; online requests need it, because they arrive at zero.
  */
 export async function updateBookingDetailsAction(
   ref: string,
-  input: { staff: string; value: string; durationMinutes: number },
+  input: { value: string; durationMinutes: number },
 ): Promise<Result> {
   await requireModule("bookings");
 
-  const staff = input.staff.trim();
-  if (!staff) return { ok: false, error: "Say who the booking is assigned to." };
   const valueCents = parseCents(input.value.trim());
   if (valueCents === null) return { ok: false, error: "Value must be an amount like 240 or 240.00." };
   if (!Number.isFinite(input.durationMinutes) || input.durationMinutes <= 0 || input.durationMinutes > 24 * 60) {
     return { ok: false, error: "Duration must be a positive number of minutes." };
   }
 
-  await updateBookingDetails(ref, { staff, valueCents, durationMinutes: Math.round(input.durationMinutes) });
+  await updateBookingDetails(ref, { valueCents, durationMinutes: Math.round(input.durationMinutes) });
   revalidatePath("/bookings");
   revalidatePath("/crm");
   return { ok: true };

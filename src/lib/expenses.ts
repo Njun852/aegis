@@ -11,7 +11,6 @@ import type {
   PaymentDocument,
   SourceRow,
   StatementFigures,
-  StatementSection,
 } from "@/types";
 
 /**
@@ -20,7 +19,8 @@ import type {
  * its frozen copies and `scripts/finance-check.ts` all sort and add the same.
  *
  * Every expense is a bill (or a payment's fee). Its section is the green
- * heading it sits under on the owner's sheet, its line the row it adds to.
+ * heading it sits under on the owner's sheet, or Costing, whose lines sit above
+ * them all; its line is the row it adds to.
  */
 
 export interface ExpenseSectionInfo {
@@ -36,7 +36,11 @@ export interface ExpenseSectionInfo {
   lines: { label: string; category?: ExpenseCategory }[];
 }
 
-/** In the order the sub-tabs show them: the three used daily first. */
+/**
+ * In the order the forms offer them. Payroll and Bills & Others were headings
+ * of their own until 20 Dec 2026; they stay here only to read what was saved
+ * under them, which now counts under Expenses thru check.
+ */
 export const EXPENSE_SECTIONS: ExpenseSectionInfo[] = [
   {
     key: "petty-cash",
@@ -71,23 +75,35 @@ export const EXPENSE_SECTIONS: ExpenseSectionInfo[] = [
   {
     key: "check",
     label: "Through Check",
-    heading: "Expenses through check",
-    hint: "Rent, loans and suppliers paid by cheque.",
+    heading: "Expenses thru check",
+    hint: "Rent, loans, salaries and bills.",
     category: "other",
-    lines: [{ label: "Rental fee", category: "rent" }, { label: "Loan payment" }, { label: "Purchases paid by check", category: "parts" }, { label: "Forms and booklets", category: "shop-supplies" }],
+    lines: [
+      { label: "Rental fee", category: "rent" },
+      { label: "Loan payment" },
+      { label: "Purchases paid by check", category: "parts" },
+      { label: "Forms and booklets", category: "shop-supplies" },
+      { label: "Salaries & wages", category: "payroll" },
+      { label: "Incentives", category: "payroll" },
+      { label: "Cash advance", category: "payroll" },
+      { label: "Job order pay", category: "payroll" },
+      { label: "Utility bills", category: "utilities" },
+      { label: "Advertising", category: "advertising" },
+      { label: "Repairs and maintenance", category: "equipment" },
+    ],
   },
   {
     key: "owner",
     label: "Owner",
-    heading: "Owner expenses through check, card and online",
+    heading: "Owner expenses thru check, card and online",
     hint: "The owners' costs the business pays.",
     category: "other",
-    lines: [{ label: "Credit card" }, { label: "Monthly payment" }, { label: "School" }, { label: "House allowance" }, { label: "Refund of expenses" }, { label: "Online expenses" }],
+    lines: [{ label: "Monthly payment" }, { label: "School" }, { label: "Refund of expenses" }, { label: "House allowance" }, { label: "Credit card" }, { label: "Online expenses" }],
   },
   {
     key: "taxes",
     label: "Taxes (eFPS)",
-    heading: "Payment through eFPS account",
+    heading: "Payment thru eFPS account",
     hint: "BIR payments, by form.",
     category: "other",
     lines: [{ label: "0619-E" }, { label: "1601-EQ" }, { label: "1601-C" }, { label: "2550-Q" }, { label: "1702-Q" }],
@@ -102,8 +118,16 @@ export const EXPENSE_SECTIONS: ExpenseSectionInfo[] = [
   },
 ];
 
-/** The order on the statement, as on the owner's sheet: cost of sales, then each operating section, petty cash last. */
-export const STATEMENT_ORDER: ExpenseSection[] = ["costing", "payroll", "other", "check", "owner", "taxes", "petty-cash"];
+/** The order on the statement: cost of sales on top, outside the green headings, then each of those. */
+export const STATEMENT_ORDER: ExpenseSection[] = ["costing", "check", "owner", "taxes", "petty-cash"];
+
+/** The same ones as the forms and sub-tabs offer them: the one used daily first. */
+export const OPEN_SECTIONS: ExpenseSectionInfo[] = EXPENSE_SECTIONS.filter((entry) => STATEMENT_ORDER.includes(entry.key));
+
+/** The section an expense counts under: its own, or Expenses thru check for the two no longer used. */
+export function openSection(section: ExpenseSection): ExpenseSection {
+  return STATEMENT_ORDER.includes(section) ? section : "check";
+}
 
 export const FEE_LINE = "Card, bank and e-wallet fees";
 export const EXPENSE_LINE_MAX = 80;
@@ -118,24 +142,38 @@ export function isExpenseSection(value: unknown): value is ExpenseSection {
 
 const same = (a: string, b: string) => tidyLine(a).toLowerCase() === tidyLine(b).toLowerCase();
 
+/**
+ * Other ways pay is typed: "Salary", "Salary for employee", "Employees' wages",
+ * "Salaries and wages". Only the whole line counts, so "Salary advance" and
+ * "Salary of Juan" stay lines of their own.
+ */
+const SALARY_LINE = /^(employees?'?s?'? )?(salary|salaries|wages?)( ?(and|&|\/) ?(salary|salaries|wages?))?( (for|of) (the |our )?(employees?|staff))?$/i;
+
 /** A line as typed, its spaces tidied and, when it is one of the usual ones, in the usual spelling. */
 export function tidyLine(text: string, section?: ExpenseSection): string {
   const line = text.trim().replace(/\s+/g, " ").slice(0, EXPENSE_LINE_MAX);
   if (!section) return line;
+  if (section === "payroll" && SALARY_LINE.test(line)) return "Salaries & wages";
   return expenseSection(section).lines.find((entry) => entry.label.toLowerCase() === line.toLowerCase())?.label ?? line;
 }
 
-/** The Income Report category for an expense entered by its section and line. */
-export function categoryFor(section: ExpenseSection, line: string): ExpenseCategory {
-  const info = expenseSection(section);
-  return info.lines.find((entry) => same(entry.label, line))?.category ?? info.category;
-}
+/** Pay, however it was typed: "Payroll", "Salary of Juan", "Incentive for June". */
+const PAY_LINE = /\b(payroll|salary|salaries|wages?|incentives?)\b/i;
 
 /**
- * The section of an expense nobody placed: a supplier receipt is a cost of
- * sales however it was paid, cash is petty cash, and the rest go by category.
+ * The Income Report category for an expense entered by its section and line.
+ * The line decides first, since salaries or a bill can be under any heading.
  */
-export function defaultSection(bill: { category: ExpenseCategory; receiptRef?: string | null; cash: boolean }): ExpenseSection {
+export function categoryFor(section: ExpenseSection, line: string): ExpenseCategory {
+  for (const info of [expenseSection(section), ...EXPENSE_SECTIONS]) {
+    const usual = info.lines.find((entry) => same(entry.label, line));
+    if (usual) return usual.category ?? info.category;
+  }
+  return PAY_LINE.test(line) ? "payroll" : expenseSection(section).category;
+}
+
+/** Where an expense nobody placed belongs, by the sections there were before Payroll and Bills & Others were dropped. */
+function unplacedSection(bill: { category: ExpenseCategory; receiptRef?: string | null; cash: boolean }): ExpenseSection {
   if (bill.receiptRef) return "costing";
   if (bill.cash) return "petty-cash";
   if (bill.category === "payroll") return "payroll";
@@ -143,9 +181,14 @@ export function defaultSection(bill: { category: ExpenseCategory; receiptRef?: s
   return "other";
 }
 
+/** The section of an expense nobody placed: supplier receipts, parts and work sent out are costing, cash is petty cash, the rest go thru check. */
+export function defaultSection(bill: { category: ExpenseCategory; receiptRef?: string | null; cash: boolean }): ExpenseSection {
+  return openSection(unplacedSection(bill));
+}
+
 /** The line of an expense that has none typed. */
 export function defaultLine(section: ExpenseSection, category: ExpenseCategory, payee: string): string {
-  if (section === "payroll") return "Salaries & wages";
+  if (section === "payroll" || (section === "check" && category === "payroll")) return "Salaries & wages";
   if (section === "costing") return category === "contractors" ? "Outsourced work" : "Purchases / cost of sales (mechanical)";
   if (section === "check" || section === "owner" || section === "taxes") return payee.trim() || expenseSection(section).label;
   return expenseCategoryLabel(category);
@@ -157,15 +200,30 @@ type PlacingPayment = Pick<PaymentDocument, "paidOn" | "status" | "pcvNo">;
 /**
  * Where a bill is on the statement: as it was saved, else worked out. Only a
  * voucher of the bill's own day makes an unplaced bill petty cash, so paying
- * an old bill later never moves it on a month already reported.
+ * an old bill later never moves it on a month already reported. One saved
+ * under a heading no longer used is under Expenses thru check, by its line.
  */
 export function placeExpense(bill: PlacedBill, payments: PlacingPayment[]): { section: ExpenseSection; line: string } {
   const cash = payments.some((payment) => payment.status === "recorded" && Boolean(payment.pcvNo) && payment.paidOn === bill.billDate);
-  const section = bill.section ?? defaultSection({ category: bill.category, receiptRef: bill.receiptRef, cash });
-  return { section, line: tidyLine(bill.line ?? "", section) || defaultLine(section, bill.category, bill.payee) };
+  const saved = bill.section ?? unplacedSection({ category: bill.category, receiptRef: bill.receiptRef, cash });
+  const line = printedLine(saved, tidyLine(bill.line ?? "", saved) || defaultLine(saved, bill.category, bill.payee));
+  return { section: openSection(saved), line };
 }
 
 // ---- Grouping ------------------------------------------------------------------
+
+/**
+ * The row an expense adds to. What was saved under Payroll, when that was a
+ * heading, is its four usual lines only: each person's pay is part of
+ * Salaries & wages, and the record itself keeps what was typed.
+ */
+export function printedLine(section: ExpenseSection, line: string): string {
+  if (section !== "payroll") return line;
+  if (/\bincentives?\b/i.test(line)) return "Incentives";
+  if (/\badvances?\b|\bc\/a\b/i.test(line)) return "Cash advance";
+  if (/\bjob orders?\b|\bj\.?o\b/i.test(line)) return "Job order pay";
+  return "Salaries & wages";
+}
 
 /** One section's rows, under their lines. */
 export interface ExpenseGroup<T = unknown> {
@@ -184,8 +242,9 @@ export function groupExpenses<T extends { section: ExpenseSection; line: string;
     if (own.length === 0) return [];
     const lines = new Map<string, { label: string; cents: number; rows: T[] }>();
     for (const row of own) {
-      const id = tidyLine(row.line).toLowerCase();
-      const line = lines.get(id) ?? { label: row.line, cents: 0, rows: [] };
+      const label = row.line;
+      const id = tidyLine(label).toLowerCase();
+      const line = lines.get(id) ?? { label, cents: 0, rows: [] };
       line.cents += row.amountCents;
       line.rows.push(row);
       lines.set(id, line);
@@ -239,7 +298,7 @@ export function statementFigures(
   const placed = income.costs.rows.map((row) => {
     if (row.kind === "purchase") return { section: "costing" as const, line: bought.get(row.ref)!, amountCents: row.amountCents, row };
     const bill = row.kind === "bill" ? byRef.get(row.ref) : undefined;
-    const place = bill ? placeExpense(bill, paid.get(bill.ref) ?? []) : { section: "other" as const, line: FEE_LINE };
+    const place = bill ? placeExpense(bill, paid.get(bill.ref) ?? []) : { section: "check" as const, line: FEE_LINE };
     return { ...place, amountCents: row.amountCents, row };
   });
   return {
@@ -255,35 +314,67 @@ export function statementFigures(
   };
 }
 
-/** Everything in one section, as one figure. */
-export function sectionFigure(section: StatementSection | undefined): Figure {
-  return figureOf(section?.lines.flatMap((line) => line.figure.rows) ?? []);
-}
-
 /** The parts of the total expenses, for its drill-down: every line of every section. */
 export function expenseParts(statement: StatementFigures): { label: string; figure: Figure }[] {
   return statement.sections.flatMap((section) =>
-    section.lines.map((line) => ({ label: `${expenseSection(section.key).heading}: ${line.label}`, figure: line.figure })),
+    section.lines.map((line) => ({ label: `${expenseSection(openSection(section.key)).heading}: ${line.label}`, figure: line.figure })),
   );
 }
 
-/** Sales less cost of sales, the "TOTAL" the sheet leaves between the two. */
-export function grossCents(statement: StatementFigures): number {
-  return statement.sales.cents - (statement.sections.find((section) => section.key === "costing")?.cents ?? 0);
+/** One block of the printed sheet: its heading, its lines and the one total beside them. */
+export interface StatementBlock {
+  key: ExpenseSection;
+  heading: string;
+  /** Whether the heading is printed, in green. Cost of sales prints its lines only. */
+  green: boolean;
+  /** `section` is the one the statement was made with, which an earlier frozen one may have had two more of. */
+  lines: { section: ExpenseSection; label: string; figure: Figure }[];
+  cents: number;
 }
 
-/** What differs between a frozen statement and the records now: sales, then section by section. */
+/**
+ * The expenses as the owner's sheet lays them out: cost of sales, then the
+ * green headings, every one every month. Cost of sales always has its line,
+ * 0.00 when nothing was bought. Worked out from the sections, so a report
+ * frozen with Payroll or Bills prints them under Expenses thru check.
+ */
+export function statementBlocks(statement: StatementFigures): StatementBlock[] {
+  return STATEMENT_ORDER.map((key) => {
+    const own = statement.sections.filter((section) => openSection(section.key) === key).sort((a, b) => Number(b.key === key) - Number(a.key === key));
+    const lines = own.flatMap((section) => section.lines.map((line) => ({ ...line, section: section.key })));
+    const green = key !== "costing";
+    return {
+      key,
+      heading: expenseSection(key).heading,
+      green,
+      lines: green || lines.length > 0 ? lines : [{ section: key, label: defaultLine(key, "parts", ""), figure: figureOf([]) }],
+      cents: own.reduce((sum, section) => sum + section.cents, 0),
+    };
+  });
+}
+
+/** Everything in one block, as one figure. */
+export function blockFigure(block: StatementBlock): Figure {
+  return figureOf(block.lines.flatMap((line) => line.figure.rows));
+}
+
+/** What differs between a frozen statement and the records now: sales, then heading by heading. */
 export function statementChanges(frozen: StatementFigures, live: StatementFigures): FigureChange[] {
-  const of = (statement: StatementFigures, key: ExpenseSection) => sectionFigure(statement.sections.find((section) => section.key === key));
+  const now = statementBlocks(live);
   return [
     figureChange("Sales", frozen.sales, live.sales),
-    ...STATEMENT_ORDER.map((key) => figureChange(expenseSection(key).heading, of(frozen, key), of(live, key))),
+    ...statementBlocks(frozen).map((block, index) => figureChange(block.heading, blockFigure(block), blockFigure(now[index]))),
   ].filter((change): change is FigureChange => change !== null);
+}
+
+/** "July 2026", or "2026" for a year. */
+export function statementPeriod(period: string): string {
+  return period.length === 4 ? period : monthLabel(period);
 }
 
 /** "July 2026 cash flow statement", "2026 cash flow statement". */
 export function statementTitle(period: string): string {
-  return `${period.length === 4 ? period : monthLabel(period)} cash flow statement`;
+  return `${statementPeriod(period)} cash flow statement`;
 }
 
 // ---- The Expenses tab ----------------------------------------------------------
@@ -305,7 +396,7 @@ export function expenseRecords(
       const bill = row.kind === "bill" ? byRef.get(row.ref) : undefined;
       if (!bill) {
         const account = row.accountRef ? (accountNames[row.accountRef] ?? "") : "";
-        return { kind: "payment", ref: row.ref, dateKey: row.dateKey, payee: row.label, reference: "", remarks: "", section: "other", line: FEE_LINE, amountCents: row.amountCents, state: "Paid", paidFrom: account, voucher: "", checks: "", accountRef: row.accountRef };
+        return { kind: "payment", ref: row.ref, dateKey: row.dateKey, payee: row.label, reference: "", remarks: "", section: "check", line: FEE_LINE, amountCents: row.amountCents, state: "Paid", paidFrom: account, voucher: "", checks: "", accountRef: row.accountRef };
       }
       const live = bill.payments.filter((payment) => payment.status === "recorded");
       const list = (values: (string | undefined)[]) => [...new Set(values.filter(Boolean))].join(", ");

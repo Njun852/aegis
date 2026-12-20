@@ -6,8 +6,10 @@ import { createAccountAction, updateAccountAction } from "@/app/actions/finance"
 import { Field, INPUT, Modal, Notice, SELECT } from "@/components/forms/form-kit";
 import { useToast } from "@/components/layout/toast-provider";
 import { Button } from "@/components/ui";
+import { fixedStart } from "@/lib/account-start";
 import { MIN_CORRECTION_REASON, accountInputProblem } from "@/lib/finance";
-import { amountInput, parseAmount } from "@/lib/quotations";
+import { formatMoney } from "@/lib/format";
+import { amountInput, formatQuoteDay, parseAmount } from "@/lib/quotations";
 import { locked } from "./locked";
 import type { BankAccountKind, MoneyAccountSummary, MoneyAccountType } from "@/types";
 
@@ -51,12 +53,27 @@ export function AccountModal({
   const [pending, startTransition] = useTransition();
 
   const { type, bankKind } = split(choice);
-  const openingLocked = Boolean(account?.hasActivity);
+  // Once money has moved, the balance on the day it first started is fixed; the start itself can still move earlier.
+  const fixed = account?.hasActivity ? fixedStart(account) : null;
+  const earlier = Boolean(fixed && openingDate && openingDate < fixed.dateKey);
+  const balanceLocked = Boolean(fixed) && !earlier;
+
+  const changeDate = (next: string) => {
+    setOpeningDate(next);
+    if (!fixed) return;
+    if (!next || next >= fixed.dateKey) setOpening(amountInput(fixed.cents));
+    // A balance typed for the earlier day stays; the fixed day's is not that day's.
+    else if (balanceLocked) setOpening("");
+  };
 
   const save = () => {
     const openingBalanceCents = parseAmount(opening) ?? 0;
     if (parseAmount(opening) === undefined) {
       setError("The opening balance must be an amount, such as 25000 or 25,000.00.");
+      return;
+    }
+    if (earlier && !opening.trim()) {
+      setError(`Enter the balance at the start of ${formatQuoteDay(openingDate)}. Enter 0 if it was empty or not used yet.`);
       return;
     }
     if (!account) {
@@ -166,28 +183,33 @@ export function AccountModal({
         <Field
           label="Opening balance"
           required
-          hint={openingLocked ? "Fixed: money has moved through this account or it has been counted." : undefined}
+          hint={balanceLocked ? "Fixed: money has moved through this account or it has been counted." : undefined}
         >
           <input
-            style={locked(INPUT, openingLocked)}
+            style={locked(INPUT, balanceLocked)}
             inputMode="decimal"
             value={opening}
-            disabled={openingLocked}
+            disabled={balanceLocked}
             placeholder="0.00"
             onChange={(event) => setOpening(event.target.value)}
           />
         </Field>
-        <Field label="Balance as of" required hint={openingLocked ? undefined : "The start of this day, before anything that day."}>
+        <Field label="Balance as of" required hint={balanceLocked ? "To enter older records, pick an earlier day." : "The start of this day, before anything that day."}>
           <input
-            style={locked(INPUT, openingLocked)}
+            style={INPUT}
             type="date"
             value={openingDate}
-            max={today}
-            disabled={openingLocked}
-            onChange={(event) => setOpeningDate(event.target.value)}
+            max={fixed?.dateKey ?? today}
+            onChange={(event) => changeDate(event.target.value)}
           />
         </Field>
       </div>
+      {fixed && earlier && (
+        <Notice tone="info">
+          The balance from {formatQuoteDay(fixed.dateKey)} on stays as it is: {formatMoney(fixed.cents)} at the start of that day. Then enter the older
+          records, money in first. Until they explain that balance, the difference shows as one line on {formatQuoteDay(fixed.dateKey)}.
+        </Notice>
+      )}
       {account && (
         <Field label="Reason for the change" required hint="Kept in the account's history with the old and new values.">
           <input style={INPUT} value={reason} maxLength={300} onChange={(event) => setReason(event.target.value)} />

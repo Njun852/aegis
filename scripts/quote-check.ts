@@ -34,6 +34,16 @@ import {
   stockStateOf,
   usedForLabel,
 } from "@/lib/job-orders";
+import {
+  bookingMatches,
+  bookingQuoteRefusal,
+  fillFromBooking,
+  groupByDay,
+  nextBookingStatus,
+  quoteStartFrom,
+  standingQuote,
+  statusFromWork,
+} from "@/lib/booking-flow";
 import { readNetCost } from "@/lib/purchasing";
 import { applyCostSources, checkLineCost, findCostSource, markupOf } from "@/lib/quote-costing";
 import { draftLinesFromRead, parseQuotePhotoRead } from "@/lib/quote-photo";
@@ -171,7 +181,7 @@ console.log("✓ margin %, special pricing keys and approval, validity and Expir
 // ---- Bookings and job orders --------------------------------------------------------
 
 const recordedJob = [{ ref: "JO-1001", status: "Open" as const }];
-assert.equal(bookingMoveRefusal("In progress", recordedJob), null, "a booking starts and completes itself; job orders have no progress");
+assert.equal(bookingMoveRefusal("In progress", recordedJob), null, "staff may still move a booking by hand");
 assert.equal(bookingMoveRefusal("Completed", recordedJob), null);
 assert.ok(bookingMoveRefusal("Cancelled", recordedJob)?.includes("JO-1001"), "a booking with a recorded job order cannot be cancelled");
 assert.equal(bookingMoveRefusal("Cancelled", [{ ref: "JO-1001", status: "Cancelled" }]), null, "a cancelled job order lets it go");
@@ -203,7 +213,98 @@ assert.ok(saleNumber(["A".repeat(20)], "JO-100001", ["DR " + "A".repeat(20)]).le
 assert.equal(defaultPayAccount([{ name: "GCash" }, { name: "Daily Sales Report" }])?.name, "Daily Sales Report");
 assert.equal(defaultPayAccount([{ name: "GCash" }])?.name, "GCash");
 
-console.log("✓ job orders are records: bookings move themselves, and only cancelling one under a recorded job order is refused");
+console.log("✓ job orders are records: staff may move a booking by hand, and only cancelling one under a recorded job order is refused");
+
+// ---- A booking follows its quotation and job order ------------------------------------
+
+const job = (ref: string, status: "Open" | "Completed" | "Cancelled") => ({ ref, status });
+assert.equal(statusFromWork(false, []), null, "no work yet");
+assert.equal(statusFromWork(true, []), "Confirmed", "a quotation confirms it");
+assert.equal(statusFromWork(true, [job("JO-1", "Open")]), "In progress", "a job order starts it");
+assert.equal(statusFromWork(true, [job("JO-1", "Completed")]), "Completed", "finishing the job order completes it");
+assert.equal(statusFromWork(true, [job("JO-1", "Completed"), job("JO-2", "Open")]), "In progress", "not while another is open");
+assert.equal(statusFromWork(true, [job("JO-1", "Completed"), job("JO-2", "Cancelled")]), "Completed", "a cancelled one does not count");
+assert.equal(statusFromWork(true, [job("JO-1", "Cancelled")]), "Confirmed");
+
+assert.equal(nextBookingStatus("Pending", "Confirmed"), "Confirmed");
+assert.equal(nextBookingStatus("Pending", "Completed"), "Completed", "it catches up when steps were missed");
+assert.equal(nextBookingStatus("Confirmed", "Confirmed"), null);
+assert.equal(nextBookingStatus("In progress", "Confirmed"), null, "a second quotation never moves it back");
+assert.equal(nextBookingStatus("Completed", "In progress"), null);
+for (const reached of ["Confirmed", "In progress", "Completed"] as const) {
+  assert.equal(nextBookingStatus("Cancelled", reached), null, "a cancelled booking is never overwritten");
+}
+assert.equal(nextBookingStatus("Pending", null), null);
+
+assert.ok(bookingQuoteRefusal({ ref: "BK-1", status: "Cancelled" })?.includes("cancelled"));
+assert.ok(bookingQuoteRefusal({ ref: "BK-1", status: "Completed" })?.includes("completed"));
+assert.equal(bookingQuoteRefusal({ ref: "BK-1", status: "In progress" }), null);
+
+const quoteLink = (over: object = {}) => ({ ref: "QT-1", quoteNumber: "2026-01", status: "Draft" as const, jobOrderRef: null as string | null, ...over });
+assert.equal(standingQuote([], []), null);
+assert.equal(standingQuote([quoteLink()], [])?.quoteNumber, "2026-01", "already quoted");
+assert.equal(standingQuote([quoteLink({ status: "Declined" })], []), null, "a declined one can be quoted again");
+assert.equal(standingQuote([quoteLink({ jobOrderRef: "JO-1" })], [job("JO-1", "Cancelled")]), null, "so can one whose job order was cancelled");
+assert.equal(standingQuote([quoteLink({ jobOrderRef: "JO-1" })], [job("JO-1", "Open")])?.quoteNumber, "2026-01");
+
+const bookedFor = (over: object = {}) => ({
+  ref: "BK-1", code: "AB7K3Q9P", customer: "Juan Cruz", company: "", service: "Change oil", startsAt: "2026-12-20T01:00:00.000Z", day: "Dec 20", time: "09:00 – 10:00",
+  status: "Pending" as const, customerRef: null as string | null, vehicleRef: null as string | null, email: "", phone: "09171234567",
+  plate: "ABC 1234", makeModel: "Toyota Vios 2019", notes: "", quotedAs: null, quotedRef: null, ...over,
+});
+
+// The From booking tab: by day in Manila, and searched by what staff know.
+const grouped = groupByDay(
+  [
+    bookedFor({ ref: "BK-LAST", startsAt: "2026-12-18T01:00:00.000Z" }),
+    bookedFor({ ref: "BK-NEXT", startsAt: "2026-12-22T01:00:00.000Z" }),
+    // 00:30 on the 21st in Manila, still the 20th in UTC.
+    bookedFor({ ref: "BK-SOON", startsAt: "2026-12-20T16:30:00.000Z" }),
+    bookedFor({ ref: "BK-PM", startsAt: "2026-12-20T07:00:00.000Z" }),
+    bookedFor({ ref: "BK-AM" }),
+    bookedFor({ ref: "BK-YESTERDAY", startsAt: "2026-12-19T01:00:00.000Z" }),
+  ],
+  new Date("2026-12-20T04:00:00.000Z"),
+);
+assert.deepEqual(
+  grouped.map((group) => [group.label, ...group.bookings.map((booking) => booking.ref)]),
+  [
+    ["Today", "BK-AM", "BK-PM"],
+    ["Coming up", "BK-SOON", "BK-NEXT"],
+    ["Earlier", "BK-YESTERDAY", "BK-LAST"],
+  ],
+  "today first, then soonest, then latest past",
+);
+assert.deepEqual(groupByDay([], new Date()), [], "no empty headings");
+for (const term of ["", "juan", "OIL", "abc1234", "vios", "bk-1", "AB7K-3Q9P", "0917 123 4567"]) {
+  assert.ok(bookingMatches(bookedFor(), term), `found by "${term}"`);
+}
+assert.equal(bookingMatches(bookedFor(), "maria"), false);
+const onFile = [{ ref: "CU-1", name: "Juan D. Cruz", company: "Cruz Trading", phone: "", email: "juan@example.test" }];
+const carsOnFile = [{ ref: "VH-1", plate: "XYZ 987", label: "Honda City 2020" }];
+const typedIn = quoteStartFrom(bookedFor(), onFile, carsOnFile);
+assert.deepEqual([typedIn.billTo.name, typedIn.billTo.phone, typedIn.plate, typedIn.makeModel], [
+  "Juan Cruz", "09171234567", "ABC 1234", "Toyota Vios 2019",
+]);
+assert.ok(!JSON.stringify(typedIn).includes("Change oil"), "what was asked for is never typed into the quotation");
+const fromRecords = quoteStartFrom(bookedFor({ customerRef: "CU-1", vehicleRef: "VH-1" }), onFile, carsOnFile);
+assert.deepEqual(
+  [fromRecords.billTo.customerRef, fromRecords.billTo.name, fromRecords.billTo.phone, fromRecords.vehicleRef, fromRecords.plate],
+  ["CU-1", "Juan D. Cruz", "09171234567", "VH-1", "XYZ 987"],
+  "linked records win, and the booking fills what they lack",
+);
+
+const blankForm = { billTo: { customerRef: null, name: "", company: "", address: "", phone: "", email: "" }, vehicleRef: null, plate: "", makeModel: "" };
+const filled = fillFromBooking(blankForm, typedIn, null);
+assert.equal(filled.billTo.name, "Juan Cruz");
+assert.deepEqual(fillFromBooking(filled, fromRecords, typedIn).billTo, fromRecords.billTo, "another booking replaces the first one's details");
+assert.deepEqual(fillFromBooking(filled, null, typedIn), blankForm, "taking it off leaves nothing behind");
+const edited = { ...filled, billTo: { ...filled.billTo, name: "Maria Santos" } };
+assert.equal(fillFromBooking(edited, fromRecords, typedIn).billTo.name, "Maria Santos", "what was typed by hand stays");
+assert.equal(fillFromBooking(edited, fromRecords, typedIn).plate, "XYZ 987");
+assert.ok(!("bookingRef" in fillFromBooking({ ...blankForm, bookingRef: null } as typeof blankForm, typedIn, null)), "only its own fields come back");
+
+console.log("✓ a booking follows its work: forward only, never out of Cancelled; quoted ones are marked; details fill in without overwriting");
 
 // ---- Job orders: stock out and actual cost -----------------------------------------
 

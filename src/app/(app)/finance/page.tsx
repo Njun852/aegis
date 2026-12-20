@@ -39,7 +39,7 @@ import {
 } from "@/lib/dal/finance-invoices";
 import { loadOverview, loadReport, loadStatement } from "@/lib/dal/finance-reports";
 import { loadExpenses } from "@/lib/dal/finance-expenses";
-import { isExpenseSection } from "@/lib/expenses";
+import { isExpenseSection, openSection } from "@/lib/expenses";
 import { isMonthKey, isYearKey, monthDays, monthKeyOf } from "@/lib/finance-periods";
 import type { FinanceReportKind } from "@/types";
 import { billDocRecords, clientKey, clientPath, invoiceDocRecords, resolveDocTypes } from "@/lib/finance-clients";
@@ -170,8 +170,6 @@ export default async function FinancePage(props: PageProps<"/finance">) {
         ? {
             ...openReport,
             statement: openReport.statement && holdRows(openReport.statement, source, "statement"),
-            standing: openReport.standing && holdRows(openReport.standing, source, "standing"),
-            attention: openReport.attention && holdRows(openReport.attention, source, "attention"),
           }
         : null;
     panel = (
@@ -195,7 +193,8 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     const range = rangeProblem(asked.from, asked.to) ? { from: `${currentMonth}-01`, to: today } : asked;
     panel = <DailySalesPanel days={await loadDailySales(range.from, range.to)} {...range} today={today} />;
   } else if (tab === "expenses") {
-    const section = isExpenseSection(params.section) ? params.section : null;
+    // A link to a section no longer used opens the one its expenses moved to.
+    const section = isExpenseSection(params.section) ? openSection(params.section) : null;
     const month = typeof params.month === "string" && isMonthKey(params.month) && params.month <= currentMonth ? params.month : currentMonth;
     const [expenses, feeRules, petty] = await Promise.all([
       loadExpenses(month, bills),

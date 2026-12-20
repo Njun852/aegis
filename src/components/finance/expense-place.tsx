@@ -3,11 +3,12 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { expenseLinesAction } from "@/app/actions/finance";
 import { Field, INPUT, SELECT } from "@/components/forms/form-kit";
-import { EXPENSE_LINE_MAX, EXPENSE_SECTIONS, defaultLine, expenseSection, tidyLine } from "@/lib/expenses";
+import { EXPENSE_LINE_MAX, OPEN_SECTIONS, defaultLine, expenseSection, tidyLine } from "@/lib/expenses";
 import type { ExpenseCategory, ExpenseSection } from "@/types";
 
 /**
- * Where an expense goes on the cash flow statement: its section and its line.
+ * Where an expense goes on the cash flow statement: what it is, as typed, and
+ * the green label it counts under, or Costing.
  * Every form that enters a cost uses it, so the two read the same everywhere.
  * The section follows `auto` until a person picks one; the line can be left
  * empty, and its placeholder says what it will then go by.
@@ -32,7 +33,8 @@ export function useExpensePlace({
   const list = useId();
   const [picked, setPicked] = useState<ExpenseSection | null>(initial?.section ?? null);
   const section = picked ?? auto;
-  const fallback = category ? defaultLine(section, category, payee) : null;
+  // Costing is one line on the statement unless another is typed.
+  const fallback = category ? defaultLine(section, category, payee) : section === "costing" ? defaultLine(section, "parts", payee) : null;
   const [line, setLine] = useState(() =>
     // A line nobody typed stays empty, so it keeps following the payee and category.
     initial && category && initial.line === defaultLine(initial.section, category, payee) ? "" : (initial?.line ?? ""),
@@ -54,25 +56,16 @@ export function useExpensePlace({
   const options = [...new Set([...info.lines.map((entry) => entry.label), ...(used[section] ?? [])])];
   return {
     section,
-    line: tidyLine(line, section),
+    line: tidyLine(line, section) || (category ? "" : (fallback ?? "")),
     fields: (
       <>
-        <Field label="Expense section" required hint={info.hint}>
-          <select style={SELECT} value={section} onChange={(event) => setPicked(event.target.value as ExpenseSection)}>
-            {EXPENSE_SECTIONS.map((entry) => (
-              <option key={entry.key} value={entry.key}>
-                {entry.label}
-              </option>
-            ))}
-          </select>
-        </Field>
         <Field
-          label="Statement line"
+          label="What is it?"
           required={fallback === null}
           hint={
             fallback === null
-              ? "Pick one or type your own. Expenses on the same line add up on the statement."
-              : "Pick one, type your own, or leave it as shown."
+              ? "Type it, or pick one. The same name adds up to one line."
+              : "Type it, pick one, or leave it as shown."
           }
         >
           <input
@@ -80,7 +73,7 @@ export function useExpensePlace({
             value={line}
             maxLength={EXPENSE_LINE_MAX}
             list={list}
-            placeholder={fallback ?? info.lines[0].label}
+            placeholder={fallback ?? "e.g. Salaries & wages"}
             onChange={(event) => setLine(event.target.value)}
           />
           <datalist id={list}>
@@ -88,6 +81,15 @@ export function useExpensePlace({
               <option key={option} value={option} />
             ))}
           </datalist>
+        </Field>
+        <Field label="Goes under" required hint={info.hint}>
+          <select style={SELECT} value={section} onChange={(event) => setPicked(event.target.value as ExpenseSection)}>
+            {OPEN_SECTIONS.map((entry) => (
+              <option key={entry.key} value={entry.key}>
+                {entry.key === "costing" ? "Costing (purchases / cost of sales)" : entry.heading}
+              </option>
+            ))}
+          </select>
         </Field>
       </>
     ),

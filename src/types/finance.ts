@@ -49,6 +49,12 @@ export interface MoneyAccountDocument {
   /** Balance at the start of `openingDate`. */
   openingBalanceCents: number;
   openingDate: DateKey;
+  /**
+   * The balance and day it was first started with, kept when its start was
+   * moved earlier: still its balance at the start of that day, whatever older
+   * records say (see `moveStart`).
+   */
+  knownBalance?: { cents: number; dateKey: DateKey };
   /** Set aside, never deleted, so its history stays. */
   active: boolean;
   createdBy?: string;
@@ -938,7 +944,7 @@ export interface CountRow extends Reconciliation {
 export interface AccountHistoryLine {
   /** PY-… for a payment; the account's own ref for its opening balance. */
   ref: string;
-  kind: "opening" | "in" | "out" | "transfer-in" | "transfer-out" | "adjustment";
+  kind: "opening" | "unentered" | "in" | "out" | "transfer-in" | "transfer-out" | "adjustment";
   dateKey: DateKey;
   /** "Sale", "Expense", "Collection", "Bill payment", "Transfer in", "Owner's money in"… */
   title: string;
@@ -1014,8 +1020,8 @@ export interface ReconciliationDocument {
  * make it up and add back to the same total.
  */
 export interface SourceRow {
-  /** A purchase is a line group of the costing sheet: a supplier receipt (GR-…), or a job order's parts with no invoice yet (JO-…). */
-  kind: "invoice" | "bill" | "purchase" | "payment" | "opening" | "count";
+  /** "unentered" is what an account's older records do not explain yet, on the day its balance is known from. A purchase is a line group of the costing sheet: a supplier receipt (GR-…), or a job order's parts with no invoice yet (JO-…). */
+  kind: "invoice" | "bill" | "purchase" | "payment" | "opening" | "unentered" | "count";
   ref: string;
   dateKey: DateKey;
   label: string;
@@ -1287,9 +1293,7 @@ export interface ReportRevision {
   reason: string;
   generatedAt: string;
   generatedBy: string;
-  /** Net income; the position on a standing report frozen before 14 Dec 2026. */
-  headlineCents: number;
-  headline: "net-income" | "position";
+  netIncomeCents: number;
 }
 
 /**
@@ -1303,6 +1307,8 @@ export interface ArchiveMonth {
   annual: boolean;
   income: ReportRevision[];
   standing: ReportRevision[];
+  /** Its only standing report is in the format used before 14 Dec 2026, which is not shown; it can be saved again. */
+  standingMissing: boolean;
   /** Differences between the current revision and the records now, per report. */
   incomeChanges: FigureChange[];
   standingChanges: FigureChange[];

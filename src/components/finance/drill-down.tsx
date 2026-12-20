@@ -48,6 +48,7 @@ const KIND: Record<SourceRow["kind"], string> = {
   purchase: "Purchase",
   payment: "Payment",
   opening: "Opening balance",
+  unentered: "Not entered yet",
   count: "Count",
 };
 
@@ -130,7 +131,7 @@ export function DrillModal({
               const label = (
                 <span className="flex min-w-0 flex-1 flex-col leading-tight">
                   <span style={{ fontSize: "12.5px", overflowWrap: "anywhere" }}>
-                    {account && row.kind !== "opening" ? `${account} · ` : ""}
+                    {account && row.kind !== "opening" && row.kind !== "unentered" ? `${account} · ` : ""}
                     {row.label}
                   </span>
                   <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" }}>

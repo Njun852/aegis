@@ -121,7 +121,7 @@ export function JobOrderView({
       toast({
         tone: "success",
         title: `${jobOrder.ref} cancelled`,
-        description: result.stockNote ?? undefined,
+        description: [result.stockNote, result.bookingNote].filter(Boolean).join(" ") || undefined,
         key: "job-status",
       });
       router.refresh();
@@ -404,7 +404,8 @@ export function JobOrderView({
 
       {booking && (
         <span style={{ fontSize: "11.5px", color: "var(--text-muted)", textWrap: "pretty" }}>
-          Booking {booking.ref} follows this job order, and its sale is counted once, at the approved amount.
+          Booking {booking.ref} follows this job order: In progress while the work is open, Completed once it is finished. Its sale is
+          counted once, at the approved amount.
         </span>
       )}
       <JobHistory events={events} created={`${jobOrder.created} · ${jobOrder.createdBy}`} quotationRef={jobOrder.quotationRef} />

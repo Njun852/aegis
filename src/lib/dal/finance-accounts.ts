@@ -5,6 +5,7 @@ import { manilaDateKey } from "@/lib/booking-slots";
 import {
   MIN_CORRECTION_REASON,
   MIN_RESOLUTION,
+  UNENTERED,
   accountIdentity,
   accountInputProblem,
   accountRows,
@@ -19,6 +20,7 @@ import {
   reconcile,
   transferProblem,
 } from "@/lib/finance";
+import { fixedStart, moveStart, notStartedText } from "@/lib/account-start";
 import { formatMoney, formatSignedMoney } from "@/lib/format";
 import { nextPcv, normalizePcv, pcvProblem } from "@/lib/pcv";
 import { formatQuoteDay } from "@/lib/quotations";
@@ -203,7 +205,27 @@ export async function loadAccountHistory(accountRef: string, asOf: DateKey = tod
     },
   ];
 
-  for (const payment of mine) {
+  // After a start moved earlier: the day the balance is known from, and what older records do not explain.
+  const gap = accountRows(account, mine, asOf).find((row) => row.kind === "unentered");
+  const addGap = () => {
+    if (!gap) return;
+    balance += gap.amountCents;
+    lines.push({
+      ...lines[0],
+      kind: "unentered",
+      dateKey: gap.dateKey,
+      title: UNENTERED,
+      particulars: UNENTERED,
+      note: `Brings the balance to ${formatMoney(fixedStart(account).cents)}, what it was at the start of this day. Goes as older records are entered.`,
+      amountCents: gap.amountCents,
+      balanceCents: balance,
+      attachments: [],
+    });
+  };
+  const gapBefore = gap ? mine.findIndex((payment) => payment.paidOn >= gap.dateKey) : -1;
+
+  for (const [index, payment] of mine.entries()) {
+    if (index === gapBefore) addGap();
     const arrives = payment.kind === "transfer" && payment.toAccountRef === accountRef;
     const feeCents = !arrives && payment.fee && payment.fee.cents > 0 ? payment.fee.cents : 0;
     const amountCents = arrives ? payment.amountCents : netMovementCents(payment);
@@ -270,6 +292,7 @@ export async function loadAccountHistory(accountRef: string, asOf: DateKey = tod
       voidable: payment.kind === "transfer" || payment.kind === "other",
     });
   }
+  if (gapBefore < 0) addGap();
   return lines.reverse();
 }
 
@@ -356,10 +379,11 @@ export async function createAccount(input: MoneyAccountInput, actor: FinanceActo
 }
 
 /**
- * The name can always change. The opening balance and its day can change only
- * while nothing has moved through the account and nobody has counted it,
- * since every balance and count after that was worked out from them. A
- * correction says why, and the history keeps the old and new values.
+ * The name can always change. The opening balance and its day can be corrected
+ * freely while nothing has moved through the account and nobody has counted
+ * it. After that the start can only move to an earlier day, which leaves every
+ * balance and count since as it was (`moveStart`). A correction says why, and
+ * the history keeps the old and new values.
  */
 export async function updateAccount(
   ref: string,
@@ -382,14 +406,21 @@ export async function updateAccount(
 
   const openingChanged =
     changes.openingBalanceCents !== account.openingBalanceCents || changes.openingDate !== account.openingDate;
+  let knownBalance = account.knownBalance;
   if (openingChanged) {
     if (!isAmount(changes.openingBalanceCents, true)) throw new InputError("The opening balance must be zero or more.");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(changes.openingDate) || changes.openingDate > todayKey()) {
       throw new InputError("Choose a day that has already come for the opening balance.");
     }
+    const { recorded, counts } = await readAll();
     const summary = (await listAccountSummaries()).find((entry) => entry.ref === ref);
     if (summary?.hasActivity) {
-      throw new InputError("The opening balance is fixed once money has moved through the account or it has been counted.");
+      const days = counts.filter((count) => count.accountRef === ref).map((count) => count.asOf);
+      const moved = moveStart(account, changes, recorded, days);
+      if ("problem" in moved) throw new InputError(moved.problem);
+      knownBalance = moved.account.knownBalance;
+    } else {
+      knownBalance = undefined;
     }
   }
 
@@ -401,9 +432,11 @@ export async function updateAccount(
         name,
         openingBalanceCents: changes.openingBalanceCents,
         openingDate: changes.openingDate,
+        ...(knownBalance ? { knownBalance } : {}),
         updatedBy: actor.name,
         updatedAt: new Date(),
       },
+      ...(knownBalance ? {} : { $unset: { knownBalance: "" as const } }),
     },
   );
   await logFinanceEvent(actor, "account.corrected", ref, changeSummary(changed), { changes: changed, reason: why });
@@ -430,6 +463,9 @@ export async function recordTransfer(input: TransferInput, actor: FinanceActor):
   const { accounts, recorded } = await readAll();
   const from = accounts.find((account) => account.ref === input.fromRef) ?? null;
   const to = accounts.find((account) => account.ref === input.toRef) ?? null;
+  for (const account of [from, to]) {
+    if (account && input.paidOn && input.paidOn < account.openingDate) throw new InputError(notStartedText(account));
+  }
   const problem = transferProblem(input, from, to, today);
   if (problem || !from || !to) throw new InputError(problem ?? "Choose both accounts.");
   // A fee on a transfer (InstaPay, a GCash cash-out) is paid by the account
@@ -517,9 +553,7 @@ export async function assertCanPayIn(accountRef: string, paidOn: DateKey): Promi
   const account = await findAccount(accountRef);
   if (!account) throw new InputError("Choose the account it was paid into.");
   if (!account.active) throw new InputError(`${account.name} is no longer used.`);
-  if (paidOn < account.openingDate) {
-    throw new InputError(`${account.name} has no balance on record before ${formatQuoteDay(account.openingDate)}.`);
-  }
+  if (paidOn < account.openingDate) throw new InputError(notStartedText(account));
   return account;
 }
 
@@ -533,9 +567,7 @@ export async function assertCanPayOut(accountRef: string, amountCents: number, p
   const account = accounts.find((entry) => entry.ref === accountRef);
   if (!account) throw new InputError("Choose the account it was paid from.");
   if (!account.active) throw new InputError(`${account.name} is no longer used.`);
-  if (paidOn < account.openingDate) {
-    throw new InputError(`${account.name} has no balance on record before ${formatQuoteDay(account.openingDate)}.`);
-  }
+  if (paidOn < account.openingDate) throw new InputError(notStartedText(account));
   const candidate = {
     ref: "PENDING",
     accountRef,
@@ -561,7 +593,7 @@ export async function recordCount(
   const account = accounts.find((entry) => entry.ref === accountRef);
   if (!account) throw new InputError("That account is no longer on record.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf) || asOf > todayKey()) throw new InputError("Choose a day that has already come.");
-  if (asOf < account.openingDate) throw new InputError(`${account.name} has no balance on record before ${formatQuoteDay(account.openingDate)}.`);
+  if (asOf < account.openingDate) throw new InputError(notStartedText(account));
   if (!isAmount(countedCents, true)) throw new InputError("Enter the counted or statement balance, zero or more.");
 
   const bookCents = figureOf(accountRows(account, recorded, asOf)).cents;

@@ -137,10 +137,9 @@ export function jobOrderCosting(
 }
 
 /**
- * Bookings and job orders. Since 20 Nov 2026 a job order is the record of the
- * agreed work, with no progress of its own: the booking owns the appointment
- * and moves itself from Pending to Completed. Pure, so the drawer, the
- * actions and the check script agree.
+ * Bookings and job orders. A booking follows its work (`./booking-flow.ts`),
+ * and staff may also move it by hand. Pure, so the drawer, the actions and
+ * the check script agree.
  */
 
 /** A job order as the booking side needs to see it. */
@@ -159,10 +158,8 @@ function names(jobs: BookingJob[]): string {
 
 /**
  * Why the booking side may not make this move while it has job orders, or
- * null when it may. A job order is a record of the agreed work, with no
- * progress of its own (20 Nov 2026), so the booking keeps moving itself
- * through Start and Complete. It only may not be cancelled under a recorded
- * job order, whose sale it carries.
+ * null when it may. Staff may Start and Complete a booking by hand; it only
+ * may not be cancelled under a recorded job order, whose sale it carries.
  */
 export function bookingMoveRefusal(next: BookingStatus, jobs: BookingJob[]): string | null {
   const active = activeJobs(jobs);

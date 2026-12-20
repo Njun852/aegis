@@ -64,7 +64,7 @@ export function DayBookingsModal({
               <span style={{ fontSize: "13px", fontWeight: 600, overflowWrap: "anywhere" }}>{booking.customer}</span>
               <span style={{ fontSize: "11.5px", color: "var(--text-secondary)", overflowWrap: "anywhere" }}>
                 {booking.dateKey !== dateKey ? `${booking.day} · ` : ""}
-                {booking.time} · {booking.service} · {booking.staff}
+                {booking.time} · {booking.service}
               </span>
               <span style={{ fontFamily: "var(--font-mono)", fontSize: "10.5px", color: "var(--text-muted)" }}>
                 {formatCode(booking.code)} · {booking.ref}

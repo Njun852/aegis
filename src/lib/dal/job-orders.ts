@@ -38,9 +38,8 @@ import type {
  * its sale in Finance once, as an invoice collected the same day; the
  * dashboard's revenue stays the booking's, so neither counts it twice.
  *
- * It has no other progress of its own: it is the record of the agreed work,
- * and the booking moves itself. When
- * its quotation is changed afterwards, the job order follows it and its
+ * Its booking follows it (`./booking-flow`): In progress once it is made,
+ * Completed once it is finished. When its quotation is changed afterwards, the job order follows it and its
  * history says what changed (`syncJobOrderWithQuotation`).
  *
  * Its parts do leave Inventory: each line linked to an Inventory item takes
@@ -456,7 +455,7 @@ export async function returnJobOrderStock(ref: string): Promise<{ returned: numb
  * A job order is a record of the agreed work with no progress of its own
  * (20 Nov 2026): nothing to start or complete. Cancelling is the one change:
  * final, the parts it took go back into Inventory, and new work is a new
- * quotation. The booking is left as it is, for staff to move.
+ * quotation. Its booking is left where it is, for staff to move.
  */
 export async function cancelJobOrder(ref: string): Promise<{ stockNote: string | null }> {
   const collection = await jobOrders();
@@ -595,6 +594,7 @@ export async function setJobLinesChecked(ref: string, lineIds: string[], checked
 export interface QuotationForJob {
   ref: string;
   revision: number;
+  bookingRef: string | null;
   billTo: QuoteBillTo;
   vehicle: QuoteVehicle;
   serviceAdvisor: string;
@@ -697,6 +697,10 @@ export async function syncJobOrderWithQuotation(
     changes.push(`Total ${formatPeso(doc.approvedTotalCents)} → ${formatPeso(quote.approvedTotalCents)}`);
   }
 
+  if ((doc.bookingRef ?? null) !== quote.bookingRef) {
+    changes.push(quote.bookingRef ? `Booking ${quote.bookingRef}` : `No longer for booking ${doc.bookingRef}`);
+  }
+
   // A D.R. number changed on the quotation is the job's too; one written on the job order stays otherwise.
   const drNos = quote.drNumber !== (doc.quoteDrNumber ?? "") ? parseDrNos(quote.drNumber) : [];
   if (drNos.length && drNos.join() !== (doc.drNos ?? []).join()) changes.push(`DR No. ${drNos.join(", ")}`);
@@ -722,6 +726,7 @@ export async function syncJobOrderWithQuotation(
         lines: next,
         discountCents: quote.discountCents,
         approvedTotalCents: quote.approvedTotalCents,
+        bookingRef: quote.bookingRef,
         billTo: quote.billTo,
         vehicle: quote.vehicle,
         serviceAdvisor: quote.serviceAdvisor,

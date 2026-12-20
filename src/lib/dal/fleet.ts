@@ -13,6 +13,7 @@ import { tenantScope } from "./tenant";
 import type {
   Booking,
   Customer,
+  JobOrderDocument,
   ServiceRecord,
   ServiceRecordDocument,
   Vehicle,
@@ -399,6 +400,9 @@ export async function setServiceOdometer(ref: string, km: number): Promise<void>
  *
  * A reading added to the line survives re-syncs, because only the date and the
  * work are overwritten.
+ *
+ * When its finished job order already has a line for the same car, that line
+ * is the visit, with the work really done and its day, so the booking adds none.
  */
 export async function syncBookingService(booking: Booking): Promise<void> {
   if (!booking.vehicleRef) return;
@@ -406,6 +410,22 @@ export async function syncBookingService(booking: Booking): Promise<void> {
 
   if (booking.status !== "Completed") {
     await collection.deleteOne({ bookingRef: booking.ref, source: "booking" });
+    return;
+  }
+
+  const finished = await (await tenantScope<JobOrderDocument>("jobOrders"))
+    .find({ bookingRef: booking.ref, status: "Completed" })
+    .toArray();
+  const jobLine = finished.length
+    ? await collection.findOne({ vehicleRef: booking.vehicleRef, jobOrderRef: { $in: finished.map((job) => job.ref) } })
+    : null;
+  if (jobLine) {
+    const own = await collection.findOne({ bookingRef: booking.ref, source: "booking" });
+    if (!own) return;
+    if (own.odometerKm !== null && jobLine.odometerKm === null) {
+      await collection.updateOne({ ref: jobLine.ref }, { $set: { odometerKm: own.odometerKm } });
+    }
+    await collection.deleteOne({ ref: own.ref });
     return;
   }
 

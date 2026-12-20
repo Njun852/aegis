@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { deleteQuotationAction, saveQuotationAction } from "@/app/actions/quotations";
 import { useToast } from "@/components/layout/toast-provider";
 import { Badge, Button, Icon } from "@/components/ui";
+import { bookingQuoteRefusal, fillFromBooking, quoteStartFrom, type QuoteStart } from "@/lib/booking-flow";
 import { phoneKey } from "@/lib/crm";
 import { parseWholeNumber, plateKey } from "@/lib/fleet";
 import {
@@ -30,6 +31,7 @@ import {
 import { discountInput, readNetCost } from "@/lib/purchasing";
 import { Field, INPUT, Modal, Notice, Panel, SELECT } from "@/components/forms/form-kit";
 import { LinkedNote, MatchList, matchKeys, type MatchOption } from "@/components/forms/match-list";
+import { BookingStart } from "./booking-start";
 import { QuoteLines, type EditorLine } from "./quote-lines";
 import { QuoteScanBox } from "./quote-scan";
 import { ScanBeside, SideBySideToggle, useSideBySide } from "./scan-beside";
@@ -54,15 +56,6 @@ import type {
   VehicleOption,
 } from "@/types";
 
-/** What a new quotation started from a booking is filled in with, worked out on the server. */
-export interface QuoteEditorPrefill {
-  bookingRef: string;
-  billTo: QuoteBillTo;
-  vehicleRef: string | null;
-  plate: string;
-  makeModel: string;
-}
-
 export interface QuoteEditorProps {
   /** Null for a new quotation. */
   quotation: Quotation | null;
@@ -71,7 +64,7 @@ export interface QuoteEditorProps {
   /** Whether a new quotation can be filled in from a scan. */
   aiConfigured?: boolean;
   /** Where a new quotation starts: today's date, its validity, the default notes, and a booking when started from one. */
-  defaults: { quoteDate: string; validUntil: string; notes: string; prefill?: QuoteEditorPrefill | null };
+  defaults: { quoteDate: string; validUntil: string; notes: string; prefill?: QuoteStart | null };
   settings: QuotationSettings;
   priceItems: QuotePriceItem[];
   /** What parts cost now, from Inventory and Suppliers. Empty when neither module is on. */
@@ -435,36 +428,22 @@ export function QuoteEditor({
     update(patch);
   };
 
+  /** What the booking picked last filled in, so picking another replaces it and nothing typed by hand. */
+  const [started, setStarted] = useState<QuoteStart | null>(() => (quotation ? null : (defaults.prefill ?? null)));
+
   /**
-   * Links the booking and fills in its customer and car where nothing has
-   * been typed yet, never over details already chosen.
+   * Links the booking, or unlinks it with "", and fills in its customer
+   * and car. The lines are left for staff.
    */
   const pickBooking = (ref: string) => {
-    if (!ref) {
-      update({ bookingRef: null });
-      return;
-    }
     const booking = bookings.find((entry) => entry.ref === ref);
-    if (!booking) return;
-    const patch: Partial<Draft> = { bookingRef: booking.ref };
-    if (!draft.billTo.customerRef && !draft.billTo.name.trim()) {
-      const customer = customers.find((entry) => entry.ref === booking.customerRef);
-      patch.billTo = customer
-        ? {
-            ...draft.billTo,
-            customerRef: customer.ref,
-            name: customer.name,
-            company: customer.company,
-            phone: customer.phone,
-            email: customer.email,
-          }
-        : { ...draft.billTo, name: booking.customer, phone: booking.phone, email: booking.email };
-    }
-    if (!draft.vehicleRef && !draft.plate.trim()) {
-      const car = vehicles.find((entry) => entry.ref === booking.vehicleRef);
-      if (car) Object.assign(patch, { vehicleRef: car.ref, plate: car.plate, makeModel: car.label });
-    }
-    update(patch);
+    if (ref && !booking) return;
+    const start = booking ? quoteStartFrom(booking, customers, vehicles) : null;
+    update({
+      bookingRef: start?.bookingRef ?? null,
+      ...fillFromBooking(draft, start, started),
+    });
+    setStarted(start);
   };
 
   const buildInput = (): QuotationInput | string => {
@@ -568,6 +547,7 @@ export function QuoteEditor({
               ? `${totals.unpricedCount} ${totals.unpricedCount === 1 ? "line still needs" : "lines still need"} a price.`
               : `Total ${formatPeso(totals.totalCents)}.`,
             uncostedCount ? uncostedText(uncostedCount) : "",
+            result.bookingNote ?? "",
           ]
             .filter(Boolean)
             .join(" "),
@@ -588,7 +568,7 @@ export function QuoteEditor({
         return;
       }
       setDirty(false);
-      toast({ tone: "success", title: `${quoteLabel(quotation)} deleted` });
+      toast({ tone: "success", title: `${quoteLabel(quotation)} deleted`, description: result.bookingNote ?? undefined });
       router.push("/quotations");
     });
   };
@@ -665,8 +645,9 @@ export function QuoteEditor({
         </div>
       </div>
 
+      {!quotation && linkedBooking && <BookingStart booking={linkedBooking} onRemove={() => pickBooking("")} />}
       {/* A scan makes its own draft, so it is offered on a blank quotation, not one started from a booking. */}
-      {!quotation && !defaults.prefill?.bookingRef && <QuoteScanBox aiConfigured={aiConfigured} dirty={dirty} />}
+      {!quotation && !draft.bookingRef && <QuoteScanBox aiConfigured={aiConfigured} dirty={dirty} />}
 
       {quotation && (
         <QuoteProgress steps={flow.steps} />
@@ -888,7 +869,8 @@ export function QuoteEditor({
                     Start typing a plate or model to fill this in from the customers&apos; cars in CRM.
                   </span>
                 ))}
-              {bookingsEnabled && (
+              {/* A new quotation gets its booking from the From booking tab, shown at the top. */}
+              {quotation && bookingsEnabled && (
                 <Field
                   label="Booking"
                   hint={
@@ -897,7 +879,7 @@ export function QuoteEditor({
                         href={`/bookings?booking=${encodeURIComponent(linkedBooking.ref)}`}
                         style={{ color: "var(--accent-primary)", textDecoration: "none" }}
                       >
-                        Open {linkedBooking.ref}
+                        Open {linkedBooking.ref} · {linkedBooking.status}
                       </Link>
                     ) : undefined
                   }
@@ -909,11 +891,14 @@ export function QuoteEditor({
                   >
                     <option value="">None</option>
                     {draft.bookingRef && !linkedBooking && <option value={draft.bookingRef}>{draft.bookingRef}</option>}
-                    {bookings.map((entry) => (
-                      <option key={entry.ref} value={entry.ref}>
-                        {entry.ref} · {entry.day} · {entry.customer} · {entry.service}
-                      </option>
-                    ))}
+                    {bookings
+                      .filter((entry) => entry.ref === draft.bookingRef || !bookingQuoteRefusal(entry))
+                      .map((entry) => (
+                        <option key={entry.ref} value={entry.ref} disabled={entry.quotedAs !== null && entry.ref !== draft.bookingRef}>
+                          {entry.ref} · {entry.day} · {entry.customer} · {entry.service}
+                          {entry.quotedAs ? ` (has quotation ${entry.quotedAs})` : ""}
+                        </option>
+                      ))}
                   </select>
                 </Field>
               )}

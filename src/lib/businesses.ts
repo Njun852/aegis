@@ -50,6 +50,14 @@ export function keepsCosting(business: Pick<Business, "modules" | "roleHidden">)
   return business.modules.includes("costing") || business.roleHidden.includes("costing");
 }
 
+/**
+ * Bookings is on for the business, even where this person's role leaves it
+ * out: a booking follows its quotation and job order whoever makes them.
+ */
+export function keepsBookings(business: Pick<Business, "modules" | "roleHidden">): boolean {
+  return business.modules.includes("bookings") || business.roleHidden.includes("bookings");
+}
+
 /** Core modules always count, so the total is the core four plus whatever was granted. */
 export function activeModuleCount(business: Business) {
   return CORE_MODULES.length + business.modules.length;

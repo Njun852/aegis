@@ -20,8 +20,8 @@ function recordHref(record: CostingRecord): string {
 
 /**
  * The shop's costing sheet for a month, in its own columns. Nobody fills it
- * in here: job orders and purchase orders do. Its total is the statement's
- * Less: Cost of Sales.
+ * in here: job orders and purchase orders do. Its total is
+ * the statement's Purchases / cost of sales.
  */
 export function CostSheet({ records, month, loading, costingEnabled }: { records: CostingRecord[]; month: MonthKey; loading: boolean; costingEnabled: boolean }) {
   const [search, setSearch] = useState("");

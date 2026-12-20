@@ -832,11 +832,17 @@ export async function listQuotationsByBooking(): Promise<Record<string, BookingQ
     const key = doc.bookingRef as string;
     (byBooking[key] ??= []).push({
       ref: doc.ref,
+      quoteNumber: doc.quoteNumber ?? "",
       status: effectiveStatus(doc.status, validUntilOf(doc), today),
       jobOrderRef: doc.jobOrderRef ?? null,
     });
   }
   return byBooking;
+}
+
+/** Whether a booking has any quotation. */
+export async function hasQuotationForBooking(bookingRef: string): Promise<boolean> {
+  return (await (await quotations()).findOne({ bookingRef })) !== null;
 }
 
 // ---- Job orders ------------------------------------------------------------------

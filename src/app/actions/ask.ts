@@ -125,7 +125,7 @@ async function run(proposal: AskProposal, ref: string, modules: string[]): Promi
     case "job_status": {
       const result = await cancelJobOrderAction(ref);
       return result.ok
-        ? { ok: true, message: `${ref} cancelled.${result.stockNote ? ` ${result.stockNote}` : ""}`, href: `/quotations/jobs/${encodeURIComponent(ref)}` }
+        ? { ok: true, message: [`${ref} cancelled.`, result.stockNote, result.bookingNote].filter(Boolean).join(" "), href: `/quotations/jobs/${encodeURIComponent(ref)}` }
         : result;
     }
 
@@ -203,5 +203,5 @@ async function draftQuotation(proposal: AskProposal, modules: string[]): Promise
   });
   if (!result.ok) return result;
   revalidatePath("/quotations");
-  return { ok: true, message: `${result.ref} saved as a Draft. Check it before sending.`, href: `/quotations/${encodeURIComponent(result.ref)}` };
+  return { ok: true, message: `${result.ref} saved as a Draft. Check it before sending.${result.bookingNote ? ` ${result.bookingNote}` : ""}`, href: `/quotations/${encodeURIComponent(result.ref)}` };
 }

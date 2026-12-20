@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition, type ReactNode } from "react";
 import { CARD, Chip } from "@/components/costing/records-panel";
 import { Button, Icon } from "@/components/ui";
-import { EXPENSE_SECTIONS, expenseSection, groupExpenses } from "@/lib/expenses";
+import { OPEN_SECTIONS, expenseSection, groupExpenses } from "@/lib/expenses";
 import { monthDays } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
 import { CostSheet } from "./cost-sheet";
@@ -17,7 +17,7 @@ import type { CostingRecord, ExpenseRecord, ExpenseSection, FeeRule, MoneyAccoun
 /**
  * Every expense of a month, sorted the way the cash flow statement lists
  * them. "All" is the month at a glance, each section with its lines; a
- * sub-tab is one section as a sheet. Petty Cash is the cash box's own sheet,
+ * sub-tab is one of them as a sheet. Petty Cash is the cash box's own sheet,
  * with its balances, and Costing the shop's costing sheet, filled by job
  * orders and purchase orders; the others are laid out like petty cash.
  */
@@ -84,7 +84,7 @@ export function ExpensesPanel({
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Expense sections">
           <Chip label="All" active={section === null} onClick={() => go(null)} />
-          {EXPENSE_SECTIONS.map((entry) => (
+          {OPEN_SECTIONS.map((entry) => (
             <Chip key={entry.key} label={entry.label} active={section === entry.key} onClick={() => go(entry.key)} />
           ))}
         </div>
@@ -121,7 +121,7 @@ export function ExpensesPanel({
               <ExpenseSummarySheet
                 groups={groupExpenses(
                   records,
-                  EXPENSE_SECTIONS.map((entry) => entry.key),
+                  OPEN_SECTIONS.map((entry) => entry.key),
                 )}
                 totalCents={total}
                 onOpen={go}

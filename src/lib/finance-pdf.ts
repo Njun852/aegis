@@ -3,7 +3,7 @@ import "server-only";
 import { createElement, type ComponentType, type ReactElement, type ReactNode } from "react";
 import { Document, Page, StyleSheet, Text, View, renderToBuffer } from "@react-pdf/renderer";
 import { EXPENSE_CATEGORIES, expenseCategoryLabel, reportTitle } from "@/lib/finance";
-import { STATEMENT_ORDER, expenseSection, grossCents, sectionFigure } from "@/lib/expenses";
+import { blockFigure, statementBlocks, statementPeriod, statementTitle } from "@/lib/expenses";
 import { monthLabel, periodEnd } from "@/lib/finance-periods";
 import { formatAmount, formatQuoteDay } from "@/lib/quotations";
 import type { AnnualIncomeFigures, Figure, FinanceReportDocument, FinanceReportKind, SourceRow } from "@/types";
@@ -51,6 +51,12 @@ const styles = StyleSheet.create({
   colLabel: { width: "56%", paddingRight: 6 },
   colRef: { width: "12%" },
   colAmount: { width: "16%", textAlign: "right" },
+  sheet: { marginTop: 16, borderTopWidth: 0.6, borderLeftWidth: 0.6, borderColor: "#999" },
+  sheetRow: { flexDirection: "row" },
+  sheetLabel: { width: "56%", paddingVertical: 1.9, paddingHorizontal: 5, borderRightWidth: 0.6, borderBottomWidth: 0.6, borderColor: "#999" },
+  sheetAmount: { width: "20%", paddingVertical: 1.9, paddingHorizontal: 5, borderRightWidth: 0.6, borderBottomWidth: 0.6, borderColor: "#999", textAlign: "right" },
+  sheetTotal: { width: "24%", paddingVertical: 1.9, paddingHorizontal: 5, borderRightWidth: 0.6, borderBottomWidth: 0.6, borderColor: "#999", fontFamily: "Helvetica-Bold" },
+  shade: { backgroundColor: "#e4e4e4" },
   footer: { position: "absolute", bottom: 22, left: 40, right: 40, fontSize: 7.5, color: "#555", flexDirection: "row", justifyContent: "space-between" },
 });
 
@@ -225,51 +231,62 @@ function byAccount(figure: Figure, names: Record<string, string>): { name: strin
 }
 
 /**
- * The Financial Standing Report: the shop's cash flow statement, in the order
- * of its spreadsheet. Sales, less cost of sales, less each operating section
- * with its lines, then sales less total expenses as the net income.
+ * The Financial Standing Report, row for row the owner's spreadsheet, as on
+ * screen: see `StatementSheet`. Shaded where the sheet is coloured.
  */
 function statementReport(doc: FinanceReportDocument): ReactElement {
   const statement = doc.statement!;
-  const block = (key: (typeof STATEMENT_ORDER)[number]) => {
-    const section = statement.sections.find((entry) => entry.key === key);
-    if (!section) return [];
-    const { heading } = expenseSection(key);
-    return [
-      view(
-        { key, style: { marginTop: 8 }, wrap: section.lines.length > 25 },
-        text(styles.bold, heading.toUpperCase()),
-        ...section.lines.map((entry) => line(entry.label, entry.figure.cents)),
-        line(`Total ${heading.toLowerCase().replace("efps", "eFPS")}`, section.cents, true),
-      ),
-    ];
+  const row = (key: string, label: string, amount = "", total = "", opts: { bold?: boolean; shade?: boolean; heading?: boolean } = {}) => {
+    const look = opts.bold || opts.heading ? styles.bold : {};
+    return view(
+      // A heading is never left alone at the foot of a page.
+      { key, style: styles.sheetRow, wrap: false, minPresenceAhead: opts.heading ? 40 : 0 },
+      text({ ...styles.sheetLabel, ...look, ...(opts.heading ? styles.shade : {}) }, label || " "),
+      text({ ...styles.sheetAmount, ...look, ...(opts.shade ? styles.shade : {}) }, amount),
+      text(styles.sheetTotal, total),
+    );
   };
+  const strong = { bold: true };
+  const sum = { bold: true, shade: true };
   return h(
     PdfPage,
     { size: "A4", style: styles.page },
     header(doc),
     view(
-      { style: styles.section },
-      text(styles.heading, "Cash flow statement"),
-      line("SALES", statement.sales.cents, true),
-      text({ ...styles.bold, marginTop: 8 }, "LESS: COST OF SALES"),
-      ...block("costing"),
-      line("SALES LESS COST OF SALES", grossCents(statement), true),
-      text({ ...styles.bold, marginTop: 8 }, "LESS: OPERATING EXPENSES"),
-      ...STATEMENT_ORDER.filter((key) => key !== "costing").flatMap(block),
+      { style: styles.sheet },
+      row("title", statementTitle(statement.period).toUpperCase(), "", "", strong),
+      row("sales", "SALES", formatAmount(statement.sales.cents), "", strong),
+      row("cost", "LESS: COST OF SALES", "", "", strong),
+      row("total", "TOTAL", "", "", strong),
+      row("operating", "LESS: OPERATING EXPENSES", "", "", strong),
+      row("gap-1", ""),
+      ...statementBlocks(statement).flatMap((block) => [
+        ...(block.green ? [row(block.key, block.heading.toUpperCase(), block.lines.length === 0 ? formatAmount(0) : "", "", { heading: true })] : []),
+        ...block.lines.map((entry, index) =>
+          row(
+            `${entry.section}:${entry.label}`,
+            entry.label.toUpperCase(),
+            formatAmount(entry.figure.cents),
+            index === block.lines.length - 1 ? `TOTAL=${formatAmount(block.cents)}` : "",
+          ),
+        ),
+      ]),
+      row("gap-2", ""),
+      row("expenses", "TOTAL EXPENSES", formatAmount(statement.expensesCents), "", sum),
+      row("gap-3", ""),
+      row("income", `INCOME SALES OF ${statementPeriod(statement.period).toUpperCase()}`, formatAmount(statement.sales.cents), "", strong),
+      row("less", "TOTAL EXPENSES", formatAmount(statement.expensesCents), "", strong),
+      row("net", "NET INCOME", formatAmount(statement.netIncomeCents), "", sum),
     ),
-    view(
-      { style: styles.section, wrap: false },
-      line("SALES", statement.sales.cents),
-      line("TOTAL EXPENSES", -statement.expensesCents),
-      line("NET INCOME", statement.netIncomeCents, true),
-      text(
-        styles.note,
-        "Net Income = Sales - Total Expenses. Sales and expenses are counted in the period they are dated in, paid or not. Receivables, payables and account balances are not part of this report.",
-      ),
+    text(
+      styles.note,
+      "Amounts in Philippine pesos. Net Income = Sales - Total Expenses. Sales and expenses are counted in the period they are dated in, paid or not. Receivables, payables and account balances are not part of this report.",
     ),
-    records("Sales: invoices", statement.sales, doc.accountNames),
-    ...statement.sections.map((section) => records(expenseSection(section.key).heading, sectionFigure(section), doc.accountNames)),
+    // The statement is a page of its own; the records behind it start the next.
+    view({ break: true }, records("Sales: invoices", statement.sales, doc.accountNames)),
+    ...statementBlocks(statement)
+      .filter((block) => block.lines.some((line) => line.figure.rows.length > 0))
+      .map((block) => records(block.heading, blockFigure(block), doc.accountNames)),
     footer(doc),
   );
 }

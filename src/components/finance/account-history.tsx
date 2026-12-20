@@ -17,6 +17,7 @@ import type { AccountHistoryLine, MoneyAccountType } from "@/types";
 
 const KIND_STYLE: Record<AccountHistoryLine["kind"], { icon: string; fg: string; bg: string }> = {
   opening: { icon: "wallet", fg: "var(--text-secondary)", bg: "var(--surface-inset)" },
+  unentered: { icon: "clock", fg: "var(--text-secondary)", bg: "var(--surface-inset)" },
   in: { icon: "arrow-down", fg: "var(--status-positive)", bg: "var(--status-positive-soft)" },
   "transfer-in": { icon: "arrow-left-right", fg: "var(--status-positive)", bg: "var(--status-positive-soft)" },
   out: { icon: "arrow-up", fg: "var(--status-negative)", bg: "var(--status-negative-soft)" },
@@ -343,7 +344,7 @@ function HistoryLine({
   const [reason, setReason] = useState("");
   const [pending, startTransition] = useTransition();
   const style = KIND_STYLE[line.kind];
-  const isPayment = line.kind !== "opening";
+  const isPayment = line.kind !== "opening" && line.kind !== "unentered";
   // A sale's or expense's papers belong with its invoice or bill.
   const attachTo = line.linkedRef ?? line.ref;
 
@@ -458,10 +459,12 @@ function HistoryLine({
 
         <span className="flex flex-wrap items-center gap-x-2" style={{ fontSize: "11px", color: "var(--text-muted)" }}>
           <Icon name="user" size={11} />
-          <span>
-            Recorded by <strong style={{ fontWeight: 600, color: "var(--text-secondary)" }}>{line.recordedBy || "unknown"}</strong> ·{" "}
-            {formatStamp(line.recordedAt)}
-          </span>
+          {line.kind !== "unentered" && (
+            <span>
+              Recorded by <strong style={{ fontWeight: 600, color: "var(--text-secondary)" }}>{line.recordedBy || "unknown"}</strong> ·{" "}
+              {formatStamp(line.recordedAt)}
+            </span>
+          )}
           {isPayment && (
             <button type="button" onClick={() => onOpenPayment(line.ref)} title="Open this payment: fee, full history" style={LINK}>
               {line.ref}

@@ -132,7 +132,7 @@ export function historyView(lines: AccountHistoryLine[]): AccountHistoryView {
   return {
     lines: lines.slice(0, HISTORY_PAGE),
     total: lines.length,
-    movements: lines.filter((line) => line.kind !== "opening").length,
+    movements: lines.filter((line) => line.kind !== "opening" && line.kind !== "unentered").length,
     documents: lines.reduce((sum, line) => sum + line.attachments.length, 0),
     periods: { day: totalsOf(lines, "day"), week: totalsOf(lines, "week"), month: totalsOf(lines, "month") },
   };
@@ -200,7 +200,7 @@ export function cashSheet(lines: AccountHistoryLine[], from: DateKey, to: DateKe
     }
     const outCents = line.amountCents < 0 ? -line.amountCents : 0;
     const inCents = line.amountCents > 0 ? line.amountCents : 0;
-    day.rows.push({ voucher: line.pcvNo ?? line.ref, particulars: line.particulars, paymentType: line.paymentType, outCents, inCents, linkedRef: line.linkedRef });
+    day.rows.push({ voucher: line.kind === "unentered" ? "" : (line.pcvNo ?? line.ref), particulars: line.particulars, paymentType: line.paymentType, outCents, inCents, linkedRef: line.linkedRef });
     day.outCents += outCents;
     day.inCents += inCents;
     day.endCents = line.balanceCents;

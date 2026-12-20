@@ -2,6 +2,7 @@ import "server-only";
 
 import { annualIncomeFigures, incomeFigures, standingAttention, standingFigures } from "@/lib/finance";
 import { settleCosts, type PurchaseNote } from "@/lib/cost-of-sales";
+import { fixedStart } from "@/lib/account-start";
 import { statementFigures } from "@/lib/expenses";
 import { allPurchases } from "@/lib/purchase-records";
 import { getDb } from "./db";
@@ -40,6 +41,7 @@ export function toAccount(doc: MoneyAccountDocument): MoneyAccount {
     numberLast4: doc.numberLast4,
     openingBalanceCents: doc.openingBalanceCents,
     openingDate: doc.openingDate,
+    ...(doc.knownBalance ? { knownBalance: doc.knownBalance } : {}),
     active: doc.active,
   };
 }
@@ -133,7 +135,8 @@ export function accountNamesOf(books: Books): Record<string, string> {
  */
 export function firstMonthOf(books: Books): MonthKey | null {
   const days = [
-    ...books.accounts.map((account) => account.openingDate),
+    // A start moved earlier begins no month by itself; the older records entered after it do.
+    ...books.accounts.map((account) => fixedStart(account).dateKey),
     // Opening balances are dated before the books begin; they start no month.
     ...books.invoices.filter((doc) => doc.status !== "void" && !doc.opening).map((doc) => doc.invoiceDate),
     ...books.bills.filter((doc) => doc.status !== "void" && !doc.opening).map((doc) => doc.billDate),

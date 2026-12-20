@@ -7,6 +7,7 @@ import { Badge, Button, Icon, SearchInput } from "@/components/ui";
 import { activateOnKey } from "@/lib/interaction";
 import { QUOTE_STATUSES, filterQuotations, formatPeso, manilaDateKey, needsJobOrder, quoteLabel, quoteStatusTone } from "@/lib/quotations";
 import { ColumnLabel } from "@/components/forms/form-kit";
+import { BookingsPanel } from "./bookings-panel";
 import { JobOrdersPanel } from "./job-orders-panel";
 import { PriceListPanel } from "./price-list-panel";
 import { ScansPanel } from "./scans-panel";
@@ -15,6 +16,7 @@ import type {
   PriceItemUse,
   QuotationSettings,
   QuotationSummary,
+  QuoteBookingOption,
   QuotePriceItem,
   QuoteStatusFilter,
   ScanRecord,
@@ -26,7 +28,7 @@ const QuoteSettingsModal = dynamic(() => import("./settings-modal").then((mod) =
 const GRID =
   "grid gap-3 items-center grid-cols-[92px_minmax(150px,1.3fr)_110px_20px] wide:grid-cols-[92px_minmax(170px,1.4fr)_minmax(0,1fr)_110px_130px_130px_22px]";
 
-export type QuotationsTab = "quotations" | "jobs" | "scans" | "prices";
+export type QuotationsTab = "quotations" | "bookings" | "jobs" | "scans" | "prices";
 
 export interface QuotationsWorkspaceProps {
   quotations: QuotationSummary[];
@@ -34,6 +36,10 @@ export interface QuotationsWorkspaceProps {
   priceItems: QuotePriceItem[];
   /** The scan history; loaded only for the Scans tab. */
   scans: ScanRecord[];
+  /** Open bookings to make a quotation from; loaded only for the From booking tab. */
+  bookings: QuoteBookingOption[];
+  /** The From booking tab; off without the Bookings module. */
+  showBookings: boolean;
   /** Where each price list line was used, by `priceItemKey`; loaded only for the Price list tab. */
   priceUses: Record<string, PriceItemUse[]>;
   settings: QuotationSettings;
@@ -48,6 +54,8 @@ export function QuotationsWorkspace({
   jobOrders,
   priceItems,
   scans,
+  bookings,
+  showBookings,
   priceUses,
   settings,
   tab,
@@ -59,6 +67,7 @@ export function QuotationsWorkspace({
   const [status, setStatus] = useState<QuoteStatusFilter>("All");
   // Kept apart from the quotation search, so switching tabs does not carry a filter across.
   const [jobSearch, setJobSearch] = useState("");
+  const [bookingSearch, setBookingSearch] = useState("");
   const [scanSearch, setScanSearch] = useState("");
   const [editingSettings, setEditingSettings] = useState(false);
 
@@ -127,6 +136,9 @@ export function QuotationsWorkspace({
           <div className="flex flex-wrap items-center gap-2.5">
             {tab === "quotations" && (
               <SearchInput placeholder="Search quote no, customer, plate..." value={search} onChange={setSearch} width={240} />
+            )}
+            {tab === "bookings" && (
+              <SearchInput placeholder="Search name, plate, booking no..." value={bookingSearch} onChange={setBookingSearch} width={240} />
             )}
             {tab === "jobs" && (
               <SearchInput placeholder="Search job no, customer, plate..." value={jobSearch} onChange={setJobSearch} width={240} />
@@ -209,10 +221,11 @@ export function QuotationsWorkspace({
           ))}
         </div>
 
-        <div className="flex items-center gap-1" role="tablist" aria-label="Quotations view">
+        <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Quotations view">
           {(
             [
               { id: "quotations", label: "Quotations", icon: "file-text" },
+              ...(showBookings ? [{ id: "bookings", label: "From booking", icon: "calendar" } as const] : []),
               { id: "jobs", label: `Job orders · ${jobOrders.length}`, icon: "wrench" },
               { id: "scans", label: "Scans", icon: "image" },
               ...(showPriceList ? [{ id: "prices", label: "Price list", icon: "layers" } as const] : []),
@@ -251,6 +264,8 @@ export function QuotationsWorkspace({
 
         {tab === "prices" ? (
           <PriceListPanel items={priceItems} uses={priceUses} markupPercent={settings.markupPercent} />
+        ) : tab === "bookings" ? (
+          <BookingsPanel bookings={bookings} search={bookingSearch} />
         ) : tab === "jobs" ? (
           <JobOrdersPanel jobOrders={jobOrders} search={jobSearch} />
         ) : tab === "scans" ? (

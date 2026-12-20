@@ -43,19 +43,22 @@ import { randomUUID } from "node:crypto";
 import { MongoClient } from "mongodb";
 import { FINANCE_INDEXES } from "@/lib/data/finance";
 import {
-  EXPENSE_SECTIONS,
   FEE_LINE,
+  OPEN_SECTIONS,
   STATEMENT_ORDER,
+  blockFigure,
   categoryFor,
   defaultSection,
   expenseParts,
-  grossCents,
   placeExpense,
-  sectionFigure,
+  printedLine,
+  statementBlocks,
   statementChanges,
   statementFigures,
+  tidyLine,
   type StatementBill,
 } from "@/lib/expenses";
+import { moveStart } from "@/lib/account-start";
 import { costSheetRows, jobBills, settleCosts } from "@/lib/cost-of-sales";
 import { allPurchases } from "@/lib/purchase-records";
 import { figureAt, holdRows } from "@/lib/figure-rows";
@@ -79,6 +82,8 @@ import {
   settledCents,
   accountIdentity,
   accountInputProblem,
+  accountRows,
+  figureOf,
   lowestBalance,
   transferProblem,
   apStatusGroup,
@@ -110,7 +115,6 @@ import {
   monthsToClose,
   yearsToClose,
   standingAttention,
-  standingChanges,
   standingFigures,
   type StandingBill,
   type StandingInvoice,
@@ -356,6 +360,40 @@ const backDated = [...spent, payment("PY-21", "MA-BOX", "out", 500, "2026-09-10"
 assert.deepEqual(lowestBalance(box, backDated, "2026-09-10", "2026-10-16"), { cents: peso(-300), dateKey: "2026-09-20" });
 console.log("✓ a back-dated transfer is checked against every later day, not only its own");
 
+// An account's start moved earlier for older records: every balance from its first start on stays put.
+const gcash = account("MA-GC", "ewallet", 20_000, "2026-11-26");
+const paidOut = payment("PY-30", "MA-GC", "out", 3_000, "2026-12-14");
+const balanceOn = (entry: MoneyAccount, list: StandingPayment[], day: string) => figureOf(accountRows(entry, list, day)).cents;
+const start = (pesos: number, day: string, from = gcash, list: StandingPayment[] = [paidOut], countDays: string[] = []) =>
+  moveStart(from, { openingBalanceCents: peso(pesos), openingDate: day }, list, countDays);
+const movedTo = (result: ReturnType<typeof moveStart>) => {
+  assert.ok("account" in result, "problem" in result ? result.problem : "");
+  return result.account;
+};
+const july1 = movedTo(start(5_000, "2026-07-01"));
+assert.deepEqual(july1.knownBalance, { cents: peso(20_000), dateKey: "2026-11-26" });
+assert.equal(balanceOn(july1, [paidOut], "2026-07-01"), peso(5_000));
+assert.equal(balanceOn(july1, [paidOut], "2026-11-25"), peso(5_000));
+assert.equal(balanceOn(july1, [paidOut], "2026-11-26"), peso(20_000), "the known balance holds on its day");
+assert.equal(balanceOn(july1, [paidOut], "2026-12-20"), balanceOn(gcash, [paidOut], "2026-12-20"), "today is unchanged");
+const older = [paidOut, payment("PY-31", "MA-GC", "in", 17_000, "2026-08-01"), payment("PY-32", "MA-GC", "out", 2_000, "2026-09-01")];
+assert.equal(balanceOn(july1, older, "2026-09-30"), peso(20_000));
+assert.equal(accountRows(july1, older, "2026-12-20").some((row) => row.kind === "unentered"), false, "the line goes once older records explain the balance");
+assert.equal(balanceOn(july1, older.slice(0, 2), "2026-12-20"), peso(17_000), "older records never change later balances");
+assert.equal(accountRows(july1, older.slice(0, 2), "2026-12-20").find((row) => row.kind === "unentered")!.amountCents, peso(-2_000));
+assert.deepEqual(lowestBalance(july1, [payment("PY-33", "MA-GC", "out", 6_000, "2026-08-01")], "2026-08-01", "2026-12-20"), { cents: peso(-1_000), dateKey: "2026-08-01" });
+// Moved again, or back; the first start stays the fixed one.
+assert.deepEqual(movedTo(start(0, "2026-06-01", july1, older)).knownBalance, { cents: peso(20_000), dateKey: "2026-11-26" });
+assert.equal(movedTo(start(20_000, "2026-11-26", july1)).knownBalance, undefined, "put back as it was");
+const refused = (result: ReturnType<typeof moveStart>, pattern: RegExp) => assert.match("problem" in result ? result.problem : "", pattern);
+refused(start(25_000, "2026-11-26"), /fixed/);
+refused(start(20_000, "2026-12-01"), /earlier day/);
+refused(start(20_000, "2026-11-26", july1, older), /already recorded on Aug/);
+refused(start(5_000, "2026-08-15", july1, older), /already recorded on Aug/);
+refused(start(0, "2026-07-01", july1, [payment("PY-34", "MA-GC", "out", 100, "2026-07-02")]), /below zero/);
+refused(start(0, "2026-06-01", july1, [paidOut], ["2026-08-01"]), /counted on/);
+console.log("✓ an account's start can move earlier for older records; balances since its first start never change");
+
 assert.deepEqual(reconcile(peso(100), peso(100)), { differenceCents: 0, status: "matched" });
 assert.deepEqual(reconcile(peso(100), peso(95)), { differenceCents: peso(-5), status: "open" });
 console.log("✓ a counted balance that differs from the book stays open");
@@ -594,23 +632,12 @@ assert.deepEqual(changes[0].rows.map((row) => [row.ref, row.fromCents, row.toCen
 const october = incomeFigures("2026-10", invoices, [...bills, lateBill]);
 assert.deepEqual(incomeChanges(incomeFigures("2026-10", invoices, bills), october), [], "a September bill does not touch October");
 
-const frozenStanding = standingFigures("2026-09-30", accounts, payments, invoices, bills);
-assert.deepEqual(standingChanges(frozenStanding, standingFigures("2026-09-30", accounts, payments, invoices, bills)), []);
-const latePayment = payment("PY-9", "MA-CASH", "out", 20_000, "2026-09-29", { kind: "bill", billRef: "BL-4" });
-const moved = standingChanges(frozenStanding, standingFigures("2026-09-30", accounts, [...payments, latePayment], invoices, bills));
-assert.deepEqual(moved.map((change) => change.label), ["Cash on hand", "Accounts payable"]);
-assert.deepEqual(
-  moved.find((change) => change.label === "Accounts payable")!.rows.map((row) => [row.ref, row.fromCents, row.toCents]),
-  [["BL-4", peso(150_000), peso(130_000)]],
-  "a part payment changes what is still owed on the bill",
-);
-const after = standingFigures("2026-09-30", accounts, [...payments, payment("PY-10", "MA-CASH", "out", 1_000, "2026-10-03")], invoices, bills);
-assert.deepEqual(standingChanges(frozenStanding, after), [], "a payment dated after the month-end does not touch its report");
 console.log("✓ corrections: changes since a report are found record by record, and only for that month");
 
 // ---- Part two-b: the Financial Standing Report, the cash flow statement ------
 
-// The owner's July 2026 sheet, line by line; people's names are left out.
+// The owner's July 2026 sheet, line by line; people's names are left out. Its
+// bills and payroll were saved under headings no longer used, and count thru check.
 const JULY: [ExpenseSection, string, number][] = [
   ["other", "Utility bills", 14_230.23],
   ["costing", "Purchases / cost of sales (mechanical)", 608_808.27],
@@ -649,52 +676,128 @@ const julySales = [invoice("INV-J1", "2026-07-10", 1_000_000), invoice("INV-J2",
 const july = statementFigures("2026-07", julySales, [...julyBills, { ...bill("BL-VOID", "2026-07-02", 999, "other", "2026-07-02", "void") }]);
 const sectionOf = (key: ExpenseSection) => july.sections.find((section) => section.key === key)!;
 assert.equal(july.sales.cents, peso(1_816_897.67));
-assert.equal(sectionOf("costing").cents + sectionOf("payroll").cents + sectionOf("other").cents, peso(830_771.57), "the sheet's first block");
-assert.equal(sectionOf("check").cents, peso(311_771.47));
+const COST = peso(608_808.27);
+const THRU_CHECK = peso(830_771.57) + peso(311_771.47) - COST;
+assert.equal(sectionOf("costing").cents, COST);
+assert.equal(sectionOf("check").cents, THRU_CHECK, "bills and payroll are under Expenses thru check");
 assert.equal(sectionOf("owner").cents, peso(295_420.02));
 assert.equal(sectionOf("taxes").cents, peso(500));
 assert.equal(sectionOf("petty-cash").cents, peso(62_226));
 assert.equal(july.expensesCents, peso(1_500_689.06));
 assert.equal(july.netIncomeCents, peso(316_208.61));
-assert.equal(grossCents(july), peso(1_816_897.67 - 608_808.27));
+// Cost of sales on top with no heading printed, then the green headings, each with its own total.
+const blocks = statementBlocks(july);
+assert.deepEqual(
+  blocks.map((block) => [block.heading, block.cents]),
+  [
+    ["Cost of sales", COST],
+    ["Expenses thru check", THRU_CHECK],
+    ["Owner expenses thru check, card and online", peso(295_420.02)],
+    ["Payment thru eFPS account", peso(500)],
+    ["Petty cash expenses", peso(62_226)],
+  ],
+);
+assert.deepEqual(blocks.map((block) => block.green), [false, true, true, true, true], "only cost of sales is outside the green headings");
+assert.deepEqual(blocks[0].lines.map((line) => line.label), ["Purchases / cost of sales (mechanical)"]);
+for (const label of ["Utility bills", "Incentives", "Salaries & wages", "Cash advance", "Job order pay"]) {
+  assert.equal(blocks[1].lines.filter((line) => line.label === label).length, 1, `${label} is a line under Expenses thru check`);
+}
+assert.equal(blocks.reduce((sum, block) => sum + block.lines.reduce((own, line) => own + line.figure.cents, 0), 0), july.expensesCents);
+// A report frozen with the earlier headings prints the same way with the same total, and is not flagged as changed.
+const checkLines = sectionOf("check").lines;
+const isPay = (label: string) => ["Incentives", "Salaries & wages", "Cash advance", "Job order pay"].includes(label);
+const centsOf = (lines: typeof checkLines) => lines.reduce((sum, line) => sum + line.figure.cents, 0);
+const payLines = checkLines.filter((line) => isPay(line.label));
+const restLines = checkLines.filter((line) => !isPay(line.label));
+const earlier = {
+  ...july,
+  sections: [
+    { key: "payroll" as const, lines: payLines, cents: centsOf(payLines) },
+    ...july.sections.filter((section) => section.key !== "check"),
+    { key: "check" as const, lines: restLines, cents: centsOf(restLines) },
+  ],
+};
+assert.deepEqual(statementBlocks(earlier).map((block) => [block.heading, block.cents]), blocks.map((block) => [block.heading, block.cents]));
+assert.deepEqual(statementChanges(earlier, july), []);
+// An empty month keeps the headings, and the cost of sales line.
+assert.deepEqual(statementBlocks(statementFigures("2026-07", [], []))[0].lines.map((line) => [line.label, line.figure.cents]), [["Purchases / cost of sales (mechanical)", 0]]);
+assert.deepEqual(statementBlocks(statementFigures("2026-07", [], [])).map((block) => [block.heading, block.cents]), blocks.map((block) => [block.heading, 0]));
 console.log("✓ the owner's July 2026 statement: each section, expenses 1,500,689.06, net income 316,208.61");
 
 assert.deepEqual(july.sections.map((section) => section.key), STATEMENT_ORDER, "printed in the sheet's order");
-assert.equal(sectionOf("check").lines.filter((line) => /purchases/i.test(line.label)).length, 1, "one line however it was typed");
-assert.equal(sectionOf("payroll").lines[0].label, "Salaries & wages", "the usual lines first");
+assert.equal(sectionOf("check").lines.filter((line) => /purchases paid by/i.test(line.label)).length, 1, "one line however it was typed");
+assert.equal(sectionOf("check").lines[0].label, "Rental fee", "the usual lines first");
 assert.equal(july.netIncomeCents, incomeFigures("2026-07", julySales, julyBills).netIncomeCents, "the Income Report's own net income");
-for (const section of july.sections) {
-  assert.equal(sectionFigure(section).cents, section.cents);
+for (const section of blocks) {
+  assert.equal(blockFigure(section).cents, section.cents);
   assert.ok(section.lines.every((line) => figureAddsUp(line.figure)));
 }
 assert.equal(expenseParts(july).reduce((sum, part) => sum + part.figure.cents, 0), july.expensesCents);
 assert.equal(new Set(expenseParts(july).map((part) => part.label)).size, expenseParts(july).length, "each drill-down part has its own name");
 
+// Pay typed another way is the one Salaries & wages line; a person's or an advance is not.
+for (const typed of ["Salary for employee", "SALARY  for Employees", "salary", "Wages", "Salaries and wages", "Employee salary"]) {
+  assert.equal(tidyLine(typed, "payroll"), "Salaries & wages", typed);
+}
+for (const typed of ["Salary advance", "Salary of Juan", "Incentives"]) assert.equal(tidyLine(typed, "payroll"), typed);
+assert.equal(tidyLine("Salary for employee", "owner"), "Salary for employee", "only under Payroll");
+
+// What was saved under Payroll: each person's pay adds into Salaries & wages; only the other usual payroll lines have their own row.
+const pay: [string, number][] = [["Salary for employee", 15_000], ["Payment", 3_499], ["Payment to 23929", 3_000], ["Salary of Juan", 1_000], ["Incentive for June", 500], ["Juan C/A", 200], ["Salary advance", 100], ["Juan JO# for July", 50]];
+const payroll = statementFigures("2026-07", [], pay.map(([line, pesos], index) => ({ ...bill(`BL-P${index}`, "2026-07-15", pesos, "payroll"), section: "payroll" as const, line })));
+assert.deepEqual(
+  statementBlocks(payroll)[1].lines.map((line) => [line.label, line.figure.cents, line.figure.rows.length]),
+  [["Salaries & wages", peso(22_499), 4], ["Incentives", peso(500), 1], ["Cash advance", peso(300), 2], ["Job order pay", peso(50), 1]],
+);
+assert.equal(printedLine("owner", "Payment to 23929"), "Payment to 23929", "only payroll is folded");
+
+// Typed under any green label it stays there, by its own name, and still counts as pay on the Income Report.
+const typedPay = statementFigures("2026-07", [], [
+  { ...bill("BL-T1", "2026-07-15", 900, "payroll"), section: "check" as const, line: "Salaries & wages" },
+  { ...bill("BL-T2", "2026-07-15", 100, "payroll"), section: "petty-cash" as const, line: "Salary of Juan" },
+]);
+assert.deepEqual(
+  typedPay.sections.map((section) => [section.key, section.lines.map((line) => line.label)]),
+  [["check", ["Salaries & wages"]], ["petty-cash", ["Salary of Juan"]]],
+);
+assert.deepEqual(OPEN_SECTIONS.map((section) => section.key), ["petty-cash", "costing", "check", "owner", "taxes"], "the green labels and Costing are offered");
+assert.equal(categoryFor("costing", "Purchases / cost of sales (mechanical)"), "parts");
+assert.equal(categoryFor("costing", "Outsourced work"), "contractors");
+for (const line of ["Salaries & wages", "Payroll", "Incentive for June", "Cash advance"]) {
+  for (const section of STATEMENT_ORDER) assert.equal(categoryFor(section, line), "payroll", `${line} under ${section}`);
+}
+assert.equal(categoryFor("check", "Utility bills"), "utilities");
+assert.equal(categoryFor("petty-cash", "Office expenses"), "shop-supplies");
+assert.equal(categoryFor("owner", "School"), "other");
+
 // Where an expense nobody placed goes, and that paying it later never moves it.
+const unplaced = { ...bill("BL-U", "2026-07-03", 100, "utilities"), receiptRef: undefined };
+const unplacedBill = { ...unplaced, receiptRef: undefined as string | undefined };
 assert.equal(defaultSection({ category: "other", cash: true }), "petty-cash");
 assert.equal(defaultSection({ category: "parts", receiptRef: "GR-1", cash: true }), "costing", "a supplier receipt is a cost of sales however it was paid");
-assert.equal(defaultSection({ category: "payroll", cash: false }), "payroll");
-assert.equal(defaultSection({ category: "rent", cash: false }), "other");
-const unplaced = { ...bill("BL-U", "2026-07-03", 100, "utilities"), receiptRef: undefined };
+assert.equal(defaultSection({ category: "payroll", cash: false }), "check");
+assert.equal(defaultSection({ category: "rent", cash: false }), "check");
+const forParts = placeExpense({ ...unplacedBill, category: "parts", receiptRef: "GR-1" }, []);
+assert.deepEqual(forParts, { section: "costing", line: "Purchases / cost of sales (mechanical)" });
+assert.deepEqual(placeExpense({ ...unplacedBill, category: "parts", section: "costing", line: "" }, []), forParts, "entered now or before");
 const voucher = (paidOn: string) => [{ paidOn, status: "recorded" as const, pcvNo: "PCV.N0.0000001" }];
 assert.equal(placeExpense(unplaced, voucher("2026-07-03")).section, "petty-cash");
-assert.equal(placeExpense(unplaced, voucher("2026-08-20")).section, "other", "a late payment leaves a reported month alone");
+assert.equal(placeExpense(unplaced, voucher("2026-08-20")).section, "check", "a late payment leaves a reported month alone");
 assert.deepEqual(placeExpense({ ...unplaced, section: "check", line: "" }, []), { section: "check", line: "Payee BL-U" });
-assert.equal(new Set(EXPENSE_SECTIONS.map((section) => section.key)).size, STATEMENT_ORDER.length, "every section is on the statement");
 
 // A fee is an expense of its own line, and the two reports still agree.
 const feePaid = [{ ref: "PY-F", accountRef: "MA-1", fee: { cents: peso(25), kind: "bank" as const }, paidOn: "2026-07-20", note: "", status: "recorded" as const }];
 const withFee = statementFigures("2026-07", julySales, julyBills, feePaid);
 assert.equal(withFee.netIncomeCents, july.netIncomeCents - peso(25));
-assert.equal(withFee.sections.find((section) => section.key === "other")!.lines.find((line) => line.label === FEE_LINE)!.figure.cents, peso(25));
+assert.equal(withFee.sections.find((section) => section.key === "check")!.lines.find((line) => line.label === FEE_LINE)!.figure.cents, peso(25));
 
 // Changes since a report froze it, and the year.
 assert.deepEqual(statementChanges(july, statementFigures("2026-07", julySales, julyBills)), []);
-const movedBill = julyBills.map((entry) => (entry.ref === "BL-J0" ? { ...entry, section: "check" as const } : entry));
+const movedBill = julyBills.map((entry) => (entry.ref === "BL-J0" ? { ...entry, section: "owner" as const } : entry));
 assert.deepEqual(
   statementChanges(july, statementFigures("2026-07", julySales, movedBill)).map((change) => change.label),
-  ["Bills and other expenses", "Expenses through check"],
-  "an expense moved to another section is flagged on both",
+  ["Expenses thru check", "Owner expenses thru check, card and online"],
+  "an expense moved to another label is flagged on both",
 );
 assert.equal(statementFigures("2026", julySales, julyBills).netIncomeCents, july.netIncomeCents + peso(5_000));
 
@@ -772,11 +875,11 @@ assert.deepEqual(
 assert.equal(costBills[0].amountCents, peso(1_650), "what is owed is untouched");
 
 const cost = statementFigures("2026-07", julySales, settled.bills, [], settled.purchases);
-const costing = cost.sections.find((section) => section.key === "costing")!;
+const costing = statementBlocks(cost)[0];
+assert.deepEqual([costing.key, costing.lines.map((line) => line.label)], ["costing", ["Purchases / cost of sales (mechanical)", "Outsourced work"]], "parts and work sent out count there");
 assert.equal(costing.cents, peso(1_500 + 200 + 100 + 2_000 + 320 + 300 + 150 + 75 + 100));
-assert.equal(grossCents(cost), cost.sales.cents - costing.cents, "less: cost of sales");
 assert.equal(cost.netIncomeCents, incomeFigures("2026-07", julySales, settled.bills, [], settled.purchases).netIncomeCents);
-assert.ok(figureAddsUp(sectionFigure(costing)));
+assert.ok(figureAddsUp(blockFigure(costing)));
 // The sheet Finance shows adds up to that line.
 const entered = settled.bills.filter((entry) => entry.status !== "void" && !entry.opening && entry.billDate.startsWith("2026-07")).map((entry) => ({
   kind: "bill" as const, ref: entry.ref, dateKey: entry.billDate, payee: entry.payee, reference: entry.reference, remarks: "", section: "costing" as const, line: "Purchases", amountCents: entry.amountCents, state: "Unpaid" as const, paidFrom: "", voucher: "", checks: "",

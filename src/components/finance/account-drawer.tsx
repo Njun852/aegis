@@ -120,6 +120,12 @@ export function AccountDrawer({
               Opened with {formatMoney(account.openingBalanceCents)}
               <br />
               on {formatQuoteDay(account.openingDate)}
+              {account.knownBalance && (
+                <>
+                  <br />
+                  Known to be {formatMoney(account.knownBalance.cents)} on {formatQuoteDay(account.knownBalance.dateKey)}
+                </>
+              )}
             </span>
           </div>
 

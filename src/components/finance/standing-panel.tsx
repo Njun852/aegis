@@ -65,8 +65,8 @@ export function StandingPanel({
           <h3 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "14px", fontWeight: 700 }}>Financial Standing Report</h3>
           <StatementSheet statement={statement} onDrill={setDrill} />
           <span style={{ fontSize: "11.5px", color: "var(--text-muted)", textWrap: "pretty" }}>
-            Net Income = Sales - Total Expenses dated in {monthLabel(month)}, paid or not. Cost of Sales is the costing sheet, filled by job
-            orders and purchase orders. Receivables, payables and account balances are not
+            Net Income = Sales - Total Expenses dated in {monthLabel(month)}, paid or not. Purchases / cost of sales is the costing sheet,
+            filled by job orders and purchase orders. Receivables, payables and account balances are not
             part of it. Click any amount to see its records; to move an expense to another line, open its record and choose Correct.
           </span>
         </section>

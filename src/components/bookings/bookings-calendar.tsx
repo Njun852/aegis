@@ -353,7 +353,7 @@ export function BookingsCalendar({
             </span>
             <span style={{ fontSize: "12.5px", fontWeight: 600, overflowWrap: "anywhere" }}>{booking.customer}</span>
             <span style={{ fontSize: "11.5px", color: "var(--text-secondary)", overflowWrap: "anywhere" }}>
-              {booking.service} · {booking.staff} · {formatMoney(booking.valueCents)}
+              {booking.service} · {formatMoney(booking.valueCents)}
             </span>
           </div>
         ))}

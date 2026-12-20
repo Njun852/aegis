@@ -2,7 +2,8 @@
 
 import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { keepsCosting } from "@/lib/businesses";
+import { bookingQuoteRefusal } from "@/lib/booking-flow";
+import { keepsBookings, keepsCosting } from "@/lib/businesses";
 import { AI_MONTHLY_TOKEN_BUDGET, isAiConfigured } from "@/lib/ai/client";
 import { explainFailure } from "@/lib/ai/failures";
 import { PHOTOS_PER_DAY, PHOTO_BUDGET_SHARE, isPhotoReadCached, readQuotePhoto } from "@/lib/ai/quote-photo";
@@ -12,6 +13,7 @@ import { isMailboxConfigured } from "@/lib/dal/mailbox";
 import { findCustomer, findDuplicates } from "@/lib/dal/customers";
 import { findVehicleByPlate, findVehicleOption } from "@/lib/dal/fleet";
 import { linkJobCustomer } from "@/lib/dal/job-customers";
+import { advanceBooking, bookingAfterCancel, leaveBooking } from "@/lib/dal/booking-flow";
 import { getBooking, updateBookingDetails } from "@/lib/dal/bookings";
 import {
   cancelJobOrder,
@@ -205,6 +207,8 @@ function readLines(raw: unknown): QuoteLine[] {
 async function readInput(
   raw: QuotationInput,
   modules: { crm: boolean; fleet: boolean; bookings: boolean },
+  /** The booking the stored quotation is for, kept without asking: whoever saves it may not see Bookings. */
+  storedBookingRef: string | null,
 ): Promise<QuotationInput> {
   const quoteDate = text(raw.quoteDate, 10);
   if (!isDateKey(quoteDate)) throw new InputError("The quotation needs a date.");
@@ -237,8 +241,11 @@ async function readInput(
   let vehicleRef = text(vehicle.vehicleRef, 20) || null;
   if (vehicleRef && (!modules.fleet || !(await findVehicleOption(vehicleRef)))) vehicleRef = null;
   const bookingRef = text(raw.bookingRef, 20) || null;
-  if (bookingRef && (!modules.bookings || !(await getBooking(bookingRef)))) {
-    throw new InputError(`Booking ${bookingRef} is not on file. Pick another or leave it unlinked.`);
+  if (bookingRef && bookingRef !== storedBookingRef) {
+    const booking = modules.bookings ? await getBooking(bookingRef) : null;
+    if (!booking) throw new InputError(`Booking ${bookingRef} is not on file. Pick another or leave it unlinked.`);
+    const refusal = bookingQuoteRefusal(booking);
+    if (refusal) throw new InputError(refusal);
   }
 
   const lines = readLines(raw.lines);
@@ -304,7 +311,14 @@ async function guard<T>(work: () => Promise<Result<T>>): Promise<Result<T>> {
   }
 }
 
-type SaveResult = Result<{ ref: string; revision: number; revised: boolean; jobNote: string | null }>;
+type SaveResult = Result<{
+  ref: string;
+  revision: number;
+  revised: boolean;
+  jobNote: string | null;
+  /** "Booking BK-8241 is now Confirmed." */
+  bookingNote: string | null;
+}>;
 
 /**
  * The editor's save: creates the quotation when `ref` is null, otherwise saves
@@ -329,11 +343,19 @@ async function saveQuotation(
 ): Promise<SaveResult> {
   const business = await requireModule("quotes");
   return guard(async () => {
-    const input = await readInput(raw, {
-      crm: business.modules.includes("crm"),
-      fleet: business.modules.includes("crm"),
-      bookings: business.modules.includes("bookings"),
-    });
+    const storedBookingRef = ref ? ((await findQuotation(ref))?.bookingRef ?? null) : null;
+    const input = await readInput(
+      raw,
+      {
+        crm: business.modules.includes("crm"),
+        fleet: business.modules.includes("crm"),
+        bookings: business.modules.includes("bookings"),
+      },
+      storedBookingRef,
+    );
+    /** A booking newly on the quotation is Confirmed, or as far as the job order already is. */
+    const confirmBooking = async (quotationRef: string) =>
+      input.bookingRef && input.bookingRef !== storedBookingRef ? advanceBooking(input.bookingRef, `quotation ${quotationRef}`) : null;
     if (!input.billTo.name && !input.billTo.company) {
       throw new InputError("Who is the quotation for? Add a customer or company name.");
     }
@@ -354,12 +376,14 @@ async function saveQuotation(
       const { revision, revised, jobOrderRef } = await updateQuotation(ref, input, keepsCosting(business));
       let jobNote: string | null = null;
       if (jobOrderRef) jobNote = await followQuotation(ref, jobOrderRef, business);
+      const bookingNote = await confirmBooking(ref);
       refresh(ref);
-      return { ok: true, ref, revision, revised, jobNote };
+      return { ok: true, ref, revision, revised, jobNote, bookingNote };
     }
     const created = await createQuotation(input);
+    const bookingNote = await confirmBooking(created);
     refresh(created);
-    return { ok: true, ref: created, revision: 1, revised: false, jobNote: null };
+    return { ok: true, ref: created, revision: 1, revised: false, jobNote: null, bookingNote };
   });
 }
 
@@ -377,6 +401,7 @@ async function followQuotation(ref: string, jobOrderRef: string, business: Await
     {
       ref,
       revision: quote.revision,
+      bookingRef: quote.bookingRef,
       billTo: quote.billTo,
       vehicle: quote.vehicle,
       serviceAdvisor: quote.serviceAdvisor,
@@ -392,13 +417,12 @@ async function followQuotation(ref: string, jobOrderRef: string, business: Await
   const customerNote = await customerForJob(jobOrderRef, business);
 
   let bookingNote: string | null = null;
-  if (quote.bookingRef && business.modules.includes("bookings")) {
+  if (quote.bookingRef && keepsBookings(business)) {
     const booking = await getBooking(quote.bookingRef);
     if (booking && booking.status !== "Cancelled" && booking.valueCents !== quote.response.approvedTotalCents) {
       await updateBookingDetails(
         quote.bookingRef,
         {
-          staff: booking.staff,
           durationMinutes: booking.durationMinutes,
           valueCents: quote.response.approvedTotalCents,
         },
@@ -427,12 +451,15 @@ async function alertSent(businessName: string, ref: string): Promise<void> {
   );
 }
 
-export async function deleteQuotationAction(ref: string): Promise<Result> {
-  await requireModule("quotes");
+/** Deletes a first draft. Its booking stays where it is and can be quoted again. */
+export async function deleteQuotationAction(ref: string): Promise<Result<{ bookingNote: string | null }>> {
+  const business = await requireModule("quotes");
   return guard(async () => {
+    const bookingRef = (await findQuotation(ref))?.bookingRef ?? null;
     await deleteQuotation(ref);
+    const bookingNote = bookingRef && keepsBookings(business) ? await leaveBooking(bookingRef, `Quotation ${ref} was deleted`) : null;
     refresh();
-    return { ok: true };
+    return { ok: true, bookingNote };
   });
 }
 
@@ -572,7 +599,7 @@ export async function clearQuoteApprovalAction(ref: string, reason: string): Pro
  * Turns the approved quotation into a job order. When the quotation is for a
  * booking, the booking's value becomes the approved amount: that one booking
  * is where the sale is recorded, so the ledger entry it already has is
- * updated rather than a second one added. With Inventory on, the approved
+ * updated rather than a second one added, and it becomes In progress. With Inventory on, the approved
  * parts linked to stock leave Inventory now, at the cost of their batches.
  * With CRM on, its customer is linked, or added when not on file yet.
  */
@@ -618,7 +645,8 @@ export async function convertToJobOrderAction(
 
     const bookingRef = doc.bookingRef ?? null;
     const approvedTotal = doc.response?.approvedTotalCents ?? null;
-    if (created && bookingRef && approvedTotal !== null && business.modules.includes("bookings")) {
+    // The booking follows even when the person's role leaves Bookings out.
+    if (created && bookingRef && approvedTotal !== null && keepsBookings(business)) {
       const booking = await getBooking(bookingRef);
       if (!booking) {
         bookingNote = `Booking ${bookingRef} is no longer on file, so no booking value was changed.`;
@@ -630,7 +658,6 @@ export async function convertToJobOrderAction(
         await updateBookingDetails(
           bookingRef,
           {
-            staff: booking.staff,
             durationMinutes: booking.durationMinutes,
             valueCents: approvedTotal,
           },
@@ -641,6 +668,13 @@ export async function convertToJobOrderAction(
         revalidatePath("/dashboard");
       }
       await noteOnQuotation(ref, doc.revision ?? 1, bookingNote);
+    }
+    if (created && bookingRef && keepsBookings(business)) {
+      const moved = await advanceBooking(bookingRef, `job order ${jobOrderRef}`);
+      if (moved) {
+        await noteOnQuotation(ref, doc.revision ?? 1, moved);
+        bookingNote = [bookingNote, moved].filter(Boolean).join(" ");
+      }
     }
 
     refresh(ref);
@@ -744,9 +778,10 @@ export async function saveJobLineChecklistAction(
 
 /**
  * Cancels a job order: the one change a recorded job order has. The parts it
- * took go back into Inventory; the booking is left for staff to move.
+ * took go back into Inventory. The booking stays where it is for staff to
+ * move, unless every other job order it has is finished: then it is Completed.
  */
-export async function cancelJobOrderAction(ref: string): Promise<Result<{ stockNote: string | null }>> {
+export async function cancelJobOrderAction(ref: string): Promise<Result<{ stockNote: string | null; bookingNote: string | null }>> {
   const business = await requireModule("quotes");
   return guard(async () => {
     const { stockNote } = await cancelJobOrder(ref);
@@ -759,7 +794,8 @@ export async function cancelJobOrderAction(ref: string): Promise<Result<{ stockN
       `job:${ref}:Cancelled`,
       jobText(business.name, ref, "Cancelled", job ? job.billTo.name || job.billTo.company : ""),
     );
-    return { ok: true, stockNote };
+    const bookingNote = job?.bookingRef && keepsBookings(business) ? await bookingAfterCancel(job.bookingRef, ref) : null;
+    return { ok: true, stockNote, bookingNote };
   });
 }
 

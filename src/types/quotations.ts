@@ -1,3 +1,4 @@
+import type { BookingStatus } from "./bookings";
 import type { LineDiscount } from "./purchasing";
 import type { BatchDraw } from "./inventory";
 
@@ -610,20 +611,35 @@ export interface QuoteCostSource {
 /** A booking a quotation can be made for, as the editor's picker lists it. */
 export interface QuoteBookingOption {
   ref: string;
+  /** "AB7K3Q9P", what the customer reads out. */
+  code: string;
   customer: string;
+  company: string;
   service: string;
+  startsAt: string;
   /** "Oct 15" */
   day: string;
-  status: string;
+  /** "09:00 – 10:00" */
+  time: string;
+  status: BookingStatus;
   customerRef: string | null;
   vehicleRef: string | null;
   email: string;
   phone: string;
+  /** The car as the customer typed it on the booking page. Empty otherwise. */
+  plate: string;
+  makeModel: string;
+  notes: string;
+  /** The quotation it already has, so it is not quoted twice by accident. Null when it has none standing. */
+  quotedAs: string | null;
+  /** That quotation's ref, to open it. */
+  quotedRef: string | null;
 }
 
 /** The quotations made for one booking, for its drawer. */
 export interface BookingQuoteLink {
   ref: string;
+  quoteNumber: string;
   status: QuoteStatus;
   jobOrderRef: string | null;
 }

@@ -99,7 +99,7 @@ export function useQuoteFlow({ quotation, bookingsEnabled, costsNeeded }: QuoteF
   const makeJobOrder = () => {
     const amount = formatPeso(response?.approvedTotalCents ?? quotation.totals.totalCents);
     const booking =
-      quotation.bookingRef && bookingsEnabled ? ` Booking ${quotation.bookingRef} takes ${amount} as its value.` : "";
+      quotation.bookingRef && bookingsEnabled ? ` Booking ${quotation.bookingRef} takes ${amount} as its value and becomes In progress.` : "";
     const approves = paper
       ? " It is the paper job order, so there is nothing to give or approve; parts linked to stock leave Inventory now."
       : response?.poNumber

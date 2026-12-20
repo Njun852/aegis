@@ -83,7 +83,6 @@ export function BookingDrawer({
   const [minutes, setMinutes] = useState(booking.durationMinutes);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-  const [staff, setStaff] = useState(booking.staff === "Unassigned" ? "" : booking.staff);
   const [value, setValue] = useState((booking.valueCents / 100).toFixed(2));
   const [duration, setDuration] = useState(booking.durationMinutes);
 
@@ -168,7 +167,6 @@ export function BookingDrawer({
     run(
       async () => {
         const result = await updateBookingDetailsAction(booking.ref, {
-          staff,
           value,
           durationMinutes: Number(duration),
         });
@@ -211,8 +209,8 @@ export function BookingDrawer({
     Cancelled: { label: "Reopen", icon: "refresh-cw", next: "Pending" as const },
   }[booking.status];
 
-  // Job orders are records with no progress of their own, so the booking
-  // moves itself; only cancelling it under a recorded job order is refused.
+  // The booking follows its quotation and job order by itself, and can be
+  // moved by hand too; only cancelling it under a job order is refused.
   const openJobs = activeJobs(jobs);
   const advanceRefusal = bookingMoveRefusal(advance.next, jobs);
   const cancelRefusal = bookingMoveRefusal("Cancelled", jobs);
@@ -258,7 +256,6 @@ export function BookingDrawer({
     ...(vehicle
       ? [{ icon: "car", label: "Vehicle", value: `${vehicle.plate} · ${vehicle.label}` }]
       : []),
-    { icon: "user", label: "Assigned to", value: booking.staff },
     {
       icon: "phone",
       label: "Contact",
@@ -314,7 +311,7 @@ export function BookingDrawer({
                     {quote.ref} · {quote.jobOrderRef ?? quote.status}
                   </Link>
                 ))}
-                {booking.status !== "Cancelled" && (
+                {!closed && (
                   <Link
                     href={`/quotations/new?booking=${encodeURIComponent(booking.ref)}`}
                     style={{ color: "var(--accent-primary)", textDecoration: "none", fontWeight: 600 }}
@@ -560,13 +557,6 @@ export function BookingDrawer({
             {editing && (
               <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                 <SectionLabel>Edit details</SectionLabel>
-                <input
-                  value={staff}
-                  onChange={(event) => setStaff(event.target.value)}
-                  placeholder="Assigned to"
-                  aria-label="Assigned to"
-                  style={EDITOR_INPUT}
-                />
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                   <input
                     inputMode="decimal"

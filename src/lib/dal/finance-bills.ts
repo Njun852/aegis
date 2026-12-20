@@ -23,7 +23,7 @@ import {
   termsDays,
   type DuplicateCandidate,
 } from "@/lib/finance";
-import { defaultSection, expenseSection, placeExpense, tidyLine } from "@/lib/expenses";
+import { defaultSection, expenseSection, openSection, placeExpense, printedLine, tidyLine } from "@/lib/expenses";
 import { billDocRecords } from "@/lib/finance-clients";
 import { receiptRecords } from "@/lib/purchase-records";
 import { lineTotal } from "@/lib/purchasing";
@@ -358,7 +358,7 @@ export async function createBill(input: BillInput, actor: FinanceActor): Promise
   }
 
   // Placed once, when it is entered, so it stays in its section however it is paid later.
-  const section = input.section ?? defaultSection({ category: input.category, receiptRef: input.receiptRef, cash: Boolean(pcvNo) });
+  const section = input.section ? openSection(input.section) : defaultSection({ category: input.category, receiptRef: input.receiptRef, cash: Boolean(pcvNo) });
   const line = tidyLine(input.line ?? "", section);
 
   const now = new Date();
@@ -465,8 +465,11 @@ export async function listExpenseLines(): Promise<Partial<Record<ExpenseSection,
   const docs = await collection.find({ status: "open", line: { $type: "string" } }).project<Pick<BillDocument, "section" | "line">>({ _id: 0, section: 1, line: 1 }).toArray();
   const used: Partial<Record<ExpenseSection, string[]>> = {};
   for (const doc of docs) {
-    if (!doc.section || !doc.line || used[doc.section]?.includes(doc.line)) continue;
-    used[doc.section] = [...(used[doc.section] ?? []), doc.line].sort();
+    if (!doc.section || !doc.line) continue;
+    const line = printedLine(doc.section, tidyLine(doc.line, doc.section));
+    const section = openSection(doc.section);
+    if (used[section]?.includes(line)) continue;
+    used[section] = [...(used[section] ?? []), line].sort();
   }
   return used;
 }

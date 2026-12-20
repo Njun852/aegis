@@ -93,6 +93,7 @@ export interface Booking {
   time: string;
   /** "45 min" */
   duration: string;
+  /** Who it was assigned to. Kept on file, but no longer shown or asked for (20 Dec 2026). */
   staff: string;
   /** Minor units, so totals aggregate without float drift. */
   valueCents: number;

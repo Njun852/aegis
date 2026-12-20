@@ -4,10 +4,8 @@ import { useState } from "react";
 import { Modal, Notice } from "@/components/forms/form-kit";
 import { Button } from "@/components/ui";
 import { EXPENSE_CATEGORIES, reportTitle } from "@/lib/finance";
-import { monthLabel, periodEnd } from "@/lib/finance-periods";
-import { formatMoney, formatSignedMoney } from "@/lib/format";
-import { rowCount } from "@/lib/figure-rows";
-import { formatQuoteDay } from "@/lib/quotations";
+import { monthLabel } from "@/lib/finance-periods";
+import { formatMoney } from "@/lib/format";
 import { DrillModal, FigureButton, type DrillRequest } from "./drill-down";
 import { ReportSummary } from "./report-summary";
 import { StatementSheet } from "./statement-sheet";
@@ -86,17 +84,12 @@ export function FrozenReport({
     hour: "numeric",
     minute: "2-digit",
   });
-  const open = (label: string, figure: Figure, sign: 1 | -1 = 1) =>
-    setDrill({ title: `${label} (${title})`, sections: [{ label, figure, sign }], shownCents: sign * figure.cents });
+  const open = (label: string, figure: Figure) => setDrill({ title: `${label} (${title})`, sections: [{ label, figure, sign: 1 }], shownCents: figure.cents });
 
-  const line = (label: string, figure: Figure, opts: { bold?: boolean; minus?: boolean } = {}) => (
+  const line = (label: string, figure: Figure) => (
     <div key={label} className="flex items-baseline justify-between gap-3" style={ROW}>
-      <span style={{ fontSize: "13px", fontWeight: opts.bold ? 700 : 400 }}>
-        {opts.minus ? "Less " : ""}
-        {label}
-      </span>
-      <FigureButton label={label} onClick={() => open(label, figure)} style={{ fontSize: "13.5px", fontWeight: opts.bold ? 700 : 600 }}>
-        {opts.minus ? "-" : ""}
+      <span style={{ fontSize: "13px" }}>{label}</span>
+      <FigureButton label={label} onClick={() => open(label, figure)} style={{ fontSize: "13.5px", fontWeight: 600 }}>
         {formatMoney(figure.cents)}
       </FigureButton>
     </div>
@@ -124,7 +117,6 @@ export function FrozenReport({
       >
         <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
           {report.businessName} · generated {generated} (Manila) by {report.generatedBy}
-          {report.standing ? ` · as of the end of ${formatQuoteDay(periodEnd(report.period))}` : ""}
         </span>
         {report.revision > 1 && (
           <Notice tone="info">
@@ -161,7 +153,7 @@ export function FrozenReport({
                 {report.income.netMarginPercent === null ? "No sales" : `${report.income.netMarginPercent.toFixed(1)}%`}
               </span>
             </div>
-            {"months" in report.income && <MonthTable income={report.income as AnnualIncomeFigures} onOpen={(label, month) => open(label, rowsIn(report.income!.sales, month), 1)} />}
+            {"months" in report.income && <MonthTable income={report.income as AnnualIncomeFigures} onOpen={(label, month) => open(label, rowsIn(report.income!.sales, month))} />}
             <div style={{ fontSize: "12px", fontWeight: 700, margin: "12px 0 2px" }}>
               {"months" in report.income ? "Annual expense-category totals" : "Simple expense breakdown"}
             </div>
@@ -169,61 +161,6 @@ export function FrozenReport({
           </div>
         )}
         {report.statement && <StatementSheet statement={report.statement} onDrill={setDrill} />}
-        {report.standing && report.attention && (
-          <div className="flex flex-col">
-            {line("Cash on hand", report.standing.cash)}
-            {line("Bank accounts", report.standing.bankAccounts)}
-            {line("Passbook accounts", report.standing.passbooks)}
-            {line("E-wallet balances", report.standing.ewallet)}
-            {line("Total accounts receivable", report.standing.receivable)}
-            {line("Total accounts payable", report.standing.payable, { minus: true })}
-            <div className="flex items-baseline justify-between gap-3" style={ROW}>
-              <strong style={{ fontSize: "13px" }}>Current Financial Position</strong>
-              <FigureButton
-                label="Current financial position"
-                onClick={() =>
-                  setDrill({
-                    title: `Current financial position (${title})`,
-                    sections: [
-                      { label: "Cash on hand", figure: report.standing!.cash, sign: 1 },
-                      { label: "Bank accounts", figure: report.standing!.bankAccounts, sign: 1 },
-                      { label: "Passbook accounts", figure: report.standing!.passbooks, sign: 1 },
-                      { label: "E-wallet balances", figure: report.standing!.ewallet, sign: 1 },
-                      { label: "Accounts receivable", figure: report.standing!.receivable, sign: 1 },
-                      { label: "Accounts payable", figure: report.standing!.payable, sign: -1 },
-                    ],
-                    shownCents: report.standing!.positionCents,
-                  })
-                }
-                style={{ fontSize: "15px", fontWeight: 700 }}
-              >
-                {formatMoney(report.standing.positionCents)}
-              </FigureButton>
-            </div>
-            <div style={{ fontSize: "12px", fontWeight: 700, margin: "12px 0 2px" }}>
-              Needing attention at the end of the {report.kind === "year-end-standing" ? "year" : "month"}
-            </div>
-            {[
-              { label: "AR 90+ days", figure: report.attention.ar90 },
-              { label: "Overdue AP", figure: report.attention.apOverdue },
-              { label: "AP due within 7 days", figure: report.attention.apDue7 },
-              { label: "Unreconciled cash/bank differences", figure: report.attention.differences },
-            ].map((item) => (
-              <div key={item.label} className="flex items-baseline justify-between gap-3" style={ROW}>
-                <span style={{ fontSize: "13px" }}>
-                  {item.label} <span style={{ color: "var(--text-muted)" }}>· {rowCount(item.figure)}</span>
-                </span>
-                {rowCount(item.figure) > 0 ? (
-                  <FigureButton label={item.label} onClick={() => open(item.label, item.figure)} style={{ fontSize: "13.5px", fontWeight: 600 }}>
-                    {item.figure.cents < 0 ? formatSignedMoney(item.figure.cents) : formatMoney(item.figure.cents)}
-                  </FigureButton>
-                ) : (
-                  <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>None</span>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
         <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
           This is the report as it was frozen. Each figure opens the records it was made from at the time.
         </span>

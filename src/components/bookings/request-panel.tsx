@@ -91,7 +91,7 @@ export function RequestPanel({ booking, crmEnabled, carsEnabled, matches, pendin
       ))}
 
       <p style={{ margin: 0, fontSize: "11.5px", lineHeight: "17px", color: "var(--text-secondary)" }}>
-        Sent by a customer from the booking page and not yet checked. Set who takes it and its
+        Sent by a customer from the booking page and not yet checked. Set its
         value with <strong>Edit details</strong>, then confirm the time with them.
       </p>
 

@@ -270,9 +270,9 @@ outside the frozen acceptance checklist, like Fleet and CRM.
   days ahead, two bookings per slot at most, counting bookings staff make in
   the app. Asia/Manila throughout, built with a fixed +08:00 offset. The slot is
   re-counted on submit. Rules in `src/lib/booking-slots.ts`.
-- **What arrives:** a Pending booking, "Website form", unassigned, value 0,
+- **What arrives:** a Pending booking, "Website form", value 0,
   with an **Online** badge and a request block in the booking drawer (mobile,
-  how they heard, vehicle as typed, code). Staff set who, value and duration
+  how they heard, vehicle as typed, code). Staff set value and duration
   with **Edit details** (the pen button; works on any booking), then use the
   request block to link or create the CRM customer and link or add the Fleet
   car. Matches by mobile and plate are offered first so nobody is added twice.
@@ -355,6 +355,8 @@ Check: `npm run calendar:check`.
   calendar): confirmed appointments, in progress and completed included, over
   all of the day's appointments, pending ones included. Cancelled ones are in
   neither. It opens that day's bookings, each with its history.
+- **No "Assigned to"** since 20 Dec 2026: gone from the list, calendar, drawer,
+  Edit details and search. Names already saved stay on file (`staff`), unused.
 - **Check:** `npm run calendar:check` (search), `npm run booking:check` (indexes).
 
 ## Text Blast: automatic service reminders by SMS
@@ -1459,7 +1461,8 @@ JO-1007, wiper blade taken then put back on cancel); one real AI read.
 **Job orders are records (20 Nov 2026, later).** No Start, Complete or
 Reopen: the page shows Recorded or Cancelled (`jobOrderLabel`; older stored
 statuses read as Recorded) and Cancel is the one change (`cancelJobOrder`,
-parts back to stock). Bookings move themselves again; only cancelling one
+parts back to stock). Bookings move themselves again (since 20 Dec 2026 they also follow the
+quotation and job order, see "Quotations from bookings"); only cancelling one
 under a recorded job order is refused (`bookingMoveRefusal`). Ask AEGIS can
 only cancel a job order.
 
@@ -1798,11 +1801,10 @@ on, because the 2026 sheets are far cleaner.
 Replaces what the sections above say about the Petty Cash tab and the live
 Standing report. The owner's July 2026 spreadsheet is the model.
 
-- **Expenses tab** (was Petty Cash; `?tab=petty` still lands there). Sub-tabs:
-  Petty Cash, Payroll, Costing, Through Check, Owner, Taxes (eFPS), Bills &
-  Others. Petty Cash is the cash box's sheet with its PDF; every other kind has
-  the same Excel-style sheet (`expense-sheet.tsx`, shared look in
-  `sheet-style.ts`), and "All" is the month by section and line.
+- **Expenses tab** (was Petty Cash; `?tab=petty` still lands there). Sub-tabs
+  are Petty Cash, Costing, Through Check, Owner and Taxes (eFPS). Petty Cash is the cash box's sheet with its
+  PDF; the others have the same Excel-style sheet (`expense-sheet.tsx`, shared
+  look in `sheet-style.ts`), and "All" is the month by heading and line.
 - **Parts ticked on a job order are not payables.** Ticking one still saves a
   supplier receipt, for the job's cost and the price book, but Payables no
   longer asks for a bill for it (`enteredOnJobOrder` in `src/lib/costing.ts`).
@@ -1836,8 +1838,25 @@ Standing report. The owner's July 2026 spreadsheet is the model.
   spreadsheet's layout. No receivables, payables or balances. It counts the
   Income Report's own rows (`incomeOver`), so both end on the same net income:
   by date, paid or not.
-- **Sales are listed** one by one under SALES on the statement, the first 10
-  in a busy month with "show all"; a year keeps its total, which opens them.
+- **The layout is the sheet's, row for row** (20 Dec 2026, `statementBlocks`
+  in `src/lib/expenses.ts`), on screen, in the PDF and for reports frozen
+  earlier. SALES is one amount that opens its invoices. Then
+  Purchases / cost of sales with no heading, then the green headings, Expenses
+  thru check, Owner, eFPS and Petty cash, each with its lines and one total, all
+  printed even when empty (0.00). "LESS: COST OF SALES" and "TOTAL" stay blank
+  as on the owner's sheet, since purchases are already listed with the expenses.
+  Pay saved under the old Payroll section prints as its four usual lines
+  (`printedLine`), and its record keeps the text. Saved PDFs are not
+  remade: a month already closed keeps the PDF it was made with.
+- **Only cost of sales is outside the green headings** (later on 20 Dec 2026,
+  as the owner asked): there is no Payroll or Bills & Others to pick. Add
+  expense asks "What is it?" (typed, e.g. Salaries & wages) and "Goes under", a
+  green heading or Costing, and the line prints there as typed. Costing left
+  untyped is Purchases / cost of sales (mechanical). `categoryFor` reads the
+  Income Report category from the line. Card and bank fees count under Expenses
+  thru check. Expenses saved under the two old sections are not migrated:
+  `openSection` puts them, and the same in frozen reports, under Expenses thru
+  check, so no total or net income changes.
 - **No Income tab.** Standing shows the same month and ends on the same net
   income, so `?tab=income` goes there. The Monthly Income Report is still made
   at each close and kept with the month's saved reports, with the nine
@@ -1847,9 +1866,11 @@ Standing report. The owner's July 2026 spreadsheet is the model.
   December: view, PDF, earlier revisions, and the review of records changed
   since. It opens by itself when there is something to review. The close, the
   revisions and the PDFs work as before; `?tab=reports` goes to Standing.
-- **Frozen reports** made before keep the position they froze
-  (`FinanceReportDocument.standing`); new ones freeze `statement`. Saved reports
-  offers to reissue an old one as sales less expenses, as a new revision.
+- **Standing reports frozen before** are balances and receivables
+  (`FinanceReportDocument.standing`); new ones freeze `statement`. Since 20 Dec
+  2026 the old ones are kept in the database but shown nowhere
+  (`isEarlierFormat`): Saved reports offers "Save report" for such a month
+  instead, which issues the next revision as sales less expenses.
 - **Overview and Owner Board** lead with net income. What is held, owed to and
   owed by the shop stays on Overview, marked as not part of it.
 - **Not expenses:** transfers, owner's drawing, loan repayment and other money
@@ -1884,6 +1905,51 @@ ask for a bill for parts ticked on a job order.
   were, and stays so after the bill is voided.
 
 Check: `npm run finance:check`.
+
+## Moving an account's start earlier (20 Dec 2026)
+
+An account refuses records dated before its opening day, and that day used to
+be fixed once money had moved. Now Accounts > (account) > Edit can move it to
+an earlier day, with the balance it had then, so older months can be entered
+(`moveStart`, `src/lib/account-start.ts`).
+
+- The balance it first started with is kept as `knownBalance` and stays true on
+  its own day. What older records do not explain yet is one line on that day,
+  "Older records not entered yet" (row kind `unentered`, worked out by
+  `accountRows`, never stored), which goes as they are entered. So no balance,
+  count or report from that day on changes.
+- The start can go to any day on or before its first record, and back to the
+  original one while nothing is recorded before that. Refused when it was
+  counted on an older day, or when an older day would go below zero.
+- Moving the start closes no month by itself (`firstMonthOf`); the first older
+  record does, and that month's reports then show changes to review as the rest
+  is entered.
+
+## Quotations from bookings (20 Dec 2026)
+
+Quotations > **From booking** lists the open bookings by day (today, coming up,
+earlier; the last 120 days and ahead). Picking one opens a new quotation with
+its customer, contact and car filled in. What was asked for is shown at the top
+of the form, not typed into the labor. One already quoted
+is under "Has a quotation" and opens that quotation; cancelled and completed
+bookings are not listed. The booking drawer's "+ New quotation" goes to the
+same form.
+
+- **The booking follows the work:** quotation saved → Confirmed, job order made
+  → In progress, job order finished → Completed (with several job orders, once
+  all of them are). Rules in `src/lib/booking-flow.ts`, applied by
+  `src/lib/dal/booking-flow.ts`, checked by `npm run quote:check`.
+- **Forward only:** it never moves a booking back, nor out of Cancelled.
+  Deleting the quotation, cancelling the job order or voiding the sale leaves
+  the booking where it is; the first two add a note to its history. Staff can
+  still move it by hand.
+- **Nothing is sent to the customer** on a status change, but the public
+  booking lookup shows the new status, and Ads counts it in Confirmed Bookings.
+- **Bookings off, or a role without it** (Service Advisor): no From booking tab.
+  For a role, a booking already on the quotation still follows; with the module
+  off, nothing touches bookings.
+- The service history gets one line per visit: the job order's, not the
+  booking's as well.
 
 ## Known issue
 

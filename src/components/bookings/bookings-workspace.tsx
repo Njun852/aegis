@@ -43,7 +43,7 @@ const NewBookingModal = dynamic(() => import("./new-booking-modal").then((mod) =
 
 /** Columns collapse to the essentials below the 1240px `wide` breakpoint. */
 const GRID =
-  "grid gap-3 items-center grid-cols-[minmax(150px,1.7fr)_minmax(0,1.2fr)_112px_112px_20px] wide:grid-cols-[minmax(190px,1.6fr)_minmax(0,1.25fr)_130px_130px_118px_22px]";
+  "grid gap-3 items-center grid-cols-[minmax(150px,1.7fr)_minmax(0,1.2fr)_112px_112px_20px] wide:grid-cols-[minmax(190px,1.6fr)_minmax(0,1.25fr)_130px_118px_22px]";
 
 export interface BookingsWorkspaceProps {
   bookings: Booking[];
@@ -475,7 +475,6 @@ export function BookingsWorkspace({
             <ColumnLabel>Customer</ColumnLabel>
             <ColumnLabel>Service</ColumnLabel>
             <ColumnLabel>When</ColumnLabel>
-            <ColumnLabel className="hidden wide:block">Assigned to</ColumnLabel>
             <ColumnLabel>Status</ColumnLabel>
             <span />
           </div>
@@ -545,7 +544,6 @@ export function BookingsWorkspace({
                             Online
                           </span>
                         )}
-                        <span className="wide:hidden"> · {booking.staff}</span>
                       </span>
                     </span>
                   </div>
@@ -591,29 +589,6 @@ export function BookingsWorkspace({
                       }}
                     >
                       {booking.time}
-                    </span>
-                  </span>
-
-                  <span className="hidden min-w-0 items-center gap-1.5 wide:flex">
-                    <span
-                      style={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: "var(--radius-pill)",
-                        background: "var(--gray-300)",
-                        flex: "0 0 auto",
-                      }}
-                    />
-                    <span
-                      style={{
-                        fontSize: "12px",
-                        color: "var(--text-secondary)",
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                      }}
-                    >
-                      {booking.staff}
                     </span>
                   </span>
 

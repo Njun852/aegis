@@ -263,14 +263,14 @@ function slotLabel(booking: Booking): string {
 }
 
 /**
- * Who does the work, what it is worth and how long it takes. Online requests
- * arrive unassigned at zero, so staff set these when they review one; the
+ * What the work is worth and how long it takes. Online requests arrive at
+ * zero, so staff set these when they review one; the
  * ledger entry follows the new value. `why` is added to the history line when
  * the change came from another record, such as an approved quotation.
  */
 export async function updateBookingDetails(
   ref: string,
-  details: { staff: string; valueCents: number; durationMinutes: number },
+  details: { valueCents: number; durationMinutes: number },
   why?: string,
 ): Promise<void> {
   const collection = await bookings();
@@ -283,7 +283,6 @@ export async function updateBookingDetails(
 
   const changes = before
     ? [
-        before.staff !== updated.staff && `Assigned to changed from ${before.staff} to ${updated.staff}`,
         before.valueCents !== updated.valueCents &&
           `Value changed from ${formatMoney(before.valueCents)} to ${formatMoney(updated.valueCents)}`,
         before.durationMinutes !== updated.durationMinutes &&
@@ -338,13 +337,21 @@ export async function linkBookingCustomer(
   );
 }
 
+/**
+ * Moves a booking to a status. `auto` is a move its quotation or job order
+ * makes: it goes ahead only from the status it was worked out from, so it
+ * never overwrites a change (a cancellation, say) made a moment before, and
+ * `why` is added to the history line. False when it did not go ahead.
+ */
 export async function setBookingStatus(
   ref: string,
   status: BookingStatus,
-): Promise<void> {
+  auto?: { from: BookingStatus; why: string },
+): Promise<boolean> {
   const collection = await bookings();
   const before = await getBooking(ref);
-  await collection.updateOne({ ref }, { $set: { status } });
+  const result = await collection.updateOne({ ref, ...(auto ? { status: auto.from } : {}) }, { $set: { status } });
+  if (auto && result.matchedCount === 0) return false;
 
   // Cancelling voids the sale; every other status still counts as recognised.
   await setEntryStatus(
@@ -358,8 +365,9 @@ export async function setBookingStatus(
   const changed = await getBooking(ref);
   if (changed) await syncBookingService(changed);
   if (before && before.status !== status) {
-    await logBookingEvent(ref, "status", `Status changed from ${before.status} to ${status}.`);
+    await logBookingEvent(ref, "status", `Status changed from ${before.status} to ${status}${auto ? ` (${auto.why})` : ""}.`);
   }
+  return true;
 }
 
 export async function rescheduleBooking(

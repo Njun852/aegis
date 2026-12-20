@@ -57,6 +57,18 @@ export function SavedReports({
   const [pending, startTransition] = useTransition();
   const [, startNavigation] = useTransition();
 
+  const issue = (kind: FinanceReportKind, period: string, reason: string, description: string) =>
+    startTransition(async () => {
+      const result = await issueRevisionAction(kind, period, reason);
+      if (!result.ok) {
+        toast({ tone: "error", title: "Report not saved", description: result.error, key: "finance-revise" });
+        return;
+      }
+      toast({ tone: "success", title: reportTitle(kind, period, result.revision), description, key: "finance-revise" });
+      setReviewing(null);
+      router.refresh();
+    });
+
   const needsReview = archive.some((month) => month.incomeChanges.length > 0 || month.standingChanges.length > 0);
   const view = (revision: ReportRevision | null) =>
     startNavigation(() =>
@@ -85,7 +97,26 @@ export function SavedReports({
                 {(["income", "standing"] as const).map((kind) => {
                   const revisions = month[kind];
                   const current = revisions.at(-1);
-                  if (!current) return null;
+                  if (!current) {
+                    if (kind === "income" || !month.standingMissing) return null;
+                    const missing = month.annual ? "year-end-standing" : "standing";
+                    return (
+                      <div key={kind} className="flex flex-col items-start gap-2" style={{ border: "1px solid var(--border-default)", borderRadius: 12, padding: "10px 12px" }}>
+                        <strong style={{ fontSize: "12.5px" }}>{KIND_NAME[missing]}</strong>
+                        <span style={{ fontSize: "12px", color: "var(--text-secondary)", textWrap: "pretty" }}>
+                          Not saved yet as sales less expenses. Saving makes it from the records as they are now, with its PDF.
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={pending}
+                          onClick={() => issue(missing, month.period, "Made as sales less expenses, the format used since December 14, 2026.", "Saved, with its PDF.")}
+                        >
+                          {pending ? "Saving…" : "Save report"}
+                        </Button>
+                      </div>
+                    );
+                  }
                   const changed = changes[kind].length > 0;
                   return (
                     <div key={kind} className="flex flex-col gap-2" style={{ border: `1px solid ${changed ? "var(--status-negative)" : "var(--border-default)"}`, borderRadius: 12, padding: "10px 12px" }}>
@@ -95,8 +126,8 @@ export function SavedReports({
                         {changed && <Badge tone="negative">Records changed</Badge>}
                       </div>
                       <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
-                        {current.headline === "net-income" ? "Net income" : "Financial position"}{" "}
-                        <strong style={{ color: "var(--text-primary)", fontVariantNumeric: "tabular-nums" }}>{formatMoney(current.headlineCents)}</strong>
+                        Net income{" "}
+                        <strong style={{ color: "var(--text-primary)", fontVariantNumeric: "tabular-nums" }}>{formatMoney(current.netIncomeCents)}</strong>
                       </div>
                       <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
                         {stamp(current.generatedAt)} · {current.generatedBy}
@@ -110,9 +141,9 @@ export function SavedReports({
                             PDF
                           </Button>
                         </a>
-                        {(changed || current.headline === "position") && (
-                          <Button size="sm" variant={changed ? "primary" : "secondary"} onClick={() => setReviewing({ slot: kind, month })}>
-                            {changed ? "Review changes" : "Reissue as sales less expenses"}
+                        {changed && (
+                          <Button size="sm" onClick={() => setReviewing({ slot: kind, month })}>
+                            Review changes
                           </Button>
                         )}
                       </div>
@@ -129,7 +160,7 @@ export function SavedReports({
                                 <div key={revision.revision} className="flex flex-wrap items-center gap-2" style={{ fontSize: "11.5px" }}>
                                   <span style={{ fontWeight: 600 }}>Revision {revision.revision}</span>
                                   <span style={{ color: "var(--text-muted)" }}>
-                                    {formatMoney(revision.headlineCents)} · {stamp(revision.generatedAt)}
+                                    {formatMoney(revision.netIncomeCents)} · {stamp(revision.generatedAt)}
                                   </span>
                                   <button
                                     type="button"
@@ -173,21 +204,12 @@ export function SavedReports({
           pending={pending}
           onClose={() => setReviewing(null)}
           onIssue={(reason) =>
-            startTransition(async () => {
-              const result = await issueRevisionAction(reviewing.month[reviewing.slot].at(-1)!.kind, reviewing.month.period, reason);
-              if (!result.ok) {
-                toast({ tone: "error", title: "Revision not issued", description: result.error, key: "finance-revise" });
-                return;
-              }
-              toast({
-                tone: "success",
-                title: reportTitle(reviewing.month[reviewing.slot].at(-1)!.kind, reviewing.month.period, result.revision),
-                description: "Issued, with its PDF. The earlier revision is kept as it was.",
-                key: "finance-revise",
-              });
-              setReviewing(null);
-              router.refresh();
-            })
+            issue(
+              reviewing.month[reviewing.slot].at(-1)!.kind,
+              reviewing.month.period,
+              reason,
+              "Issued, with its PDF. The earlier revision is kept as it was.",
+            )
           }
         />
       )}
@@ -228,7 +250,7 @@ function ReviewChanges({
 
   return (
     <Modal
-      title={`${periodLabel(month.period)} ${KIND_NAME[kind]}: ${changes.length > 0 ? `changes since Revision ${current.revision}` : `Revision ${current.revision + 1}`}`}
+      title={`${periodLabel(month.period)} ${KIND_NAME[kind]}: changes since Revision ${current.revision}`}
       icon="alert-triangle"
       width={720}
       onClose={onClose}
@@ -244,10 +266,8 @@ function ReviewChanges({
       }
     >
       <span style={{ fontSize: "12px", color: "var(--text-secondary)", textWrap: "pretty" }}>
-        {changes.length > 0 &&
-          `Records dated in ${month.annual ? month.period : periodLabel(month.period)} were entered, changed or voided after Revision ${current.revision} was made. Check each line. If it is a genuine correction, issue the next revision; Revision ${current.revision} stays on record unchanged. `}
-        {current.headline === "position" &&
-          `Revision ${current.revision} shows the financial position, with receivables and payables. The next revision is the cash flow statement: sales less expenses.${changes.length > 0 ? "" : ` Revision ${current.revision} stays on record unchanged.`}`}
+        Records dated in {month.annual ? month.period : periodLabel(month.period)} were entered, changed or voided after Revision {current.revision} was made. Check
+        each line. If it is a genuine correction, issue the next revision; Revision {current.revision} stays on record unchanged.
       </span>
       {changes.map((change) => (
         <section key={change.label} className="flex flex-col gap-1.5">

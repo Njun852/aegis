@@ -114,7 +114,7 @@ async function propose(raw: RawAskAction, id: string, allowed: AskActionKind[], 
           quote.response
             ? `Approved ${formatPeso(quote.response.approvedTotalCents)} by ${quote.response.customerName}`
             : "Records the customer's approval of the whole quotation",
-          quote.bookingRef ? `Booking ${quote.bookingRef} takes the approved amount as its value` : "",
+          quote.bookingRef ? `Booking ${quote.bookingRef} takes the approved amount as its value and becomes In progress` : "",
         ].filter(Boolean),
         params: { ref: quote.ref },
       };

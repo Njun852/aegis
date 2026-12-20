@@ -126,8 +126,7 @@ export function filterBookings(
       booking.customer.toLowerCase().includes(term) ||
       booking.service.toLowerCase().includes(term) ||
       booking.ref.toLowerCase().includes(term) ||
-      booking.company.toLowerCase().includes(term) ||
-      booking.staff.toLowerCase().includes(term)
+      booking.company.toLowerCase().includes(term)
     );
   });
 }

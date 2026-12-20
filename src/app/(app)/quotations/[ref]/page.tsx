@@ -14,9 +14,10 @@ export default async function QuotationPage(props: PageProps<"/quotations/[ref]"
 
   const { ref } = await props.params;
   const quoteRef = decodeURIComponent(ref);
+  const reading = findQuotation(quoteRef);
   const [quotation, data, revisions, events] = await Promise.all([
-    findQuotation(quoteRef),
-    loadEditorData(business),
+    reading,
+    loadEditorData(business, reading.then((found) => ({ bookingRef: found?.bookingRef ?? null, quotationRef: quoteRef }))),
     listRevisionSummaries(quoteRef),
     listQuoteEvents(quoteRef),
   ]);
