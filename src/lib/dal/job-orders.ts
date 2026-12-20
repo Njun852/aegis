@@ -2,9 +2,9 @@ import "server-only";
 
 import { formatStamp } from "@/lib/format";
 import { drNosProblem, parseDrNos } from "@/lib/costing";
-import { finishedRefusal, jobOrderCosting, lineCost, linesToTake, purchasesCost, saleRecorded, stockStateOf, uncheckedParts, usedForLabel, type BookingJob } from "@/lib/job-orders";
+import { finishedRefusal, jobOrderCosting, keepsStock, lineCost, linesToTake, purchasesCost, saleRecorded, stockStateOf, uncheckedParts, usedForLabel, type BookingJob } from "@/lib/job-orders";
 import { lineTotal, netCost } from "@/lib/purchasing";
-import { formatManilaStamp, formatPeso, priceItemKey } from "@/lib/quotations";
+import { formatManilaStamp, formatPeso, manilaDateKey, priceItemKey } from "@/lib/quotations";
 import { recordStockMove, returnJobStock } from "./inventory";
 import { chargeTo, withPurchases } from "@/lib/purchase-records";
 import { listJobPurchases } from "./job-purchases";
@@ -28,6 +28,7 @@ import type {
   QuoteBillTo,
   QuoteLine,
   QuoteVehicle,
+  StockPick,
 } from "@/types";
 
 /**
@@ -43,8 +44,8 @@ import type {
  * history says what changed (`syncJobOrderWithQuotation`).
  *
  * Its parts do leave Inventory: each line linked to an Inventory item takes
- * its units when the job order is made, oldest batch first, and the cost of
- * those batches becomes the line's actual cost. Cancelling puts them back.
+ * its units when the job order is made, from the batch chosen for it, and the
+ * cost of those units becomes the line's actual cost. Cancelling puts them back.
  */
 const jobOrders = () => tenantScope<JobOrderDocument>("jobOrders");
 
@@ -66,6 +67,7 @@ function lineView(line: CostedJobLine): JobOrderLineView {
     unitPriceCents: line.unitPriceCents,
     quotedCostCents: line.quotedCostCents,
     sku: line.sku,
+    batchRef: line.batchRef ?? null,
     stockState,
     actualCostCents: stock && stockState === "taken" ? stock.costCents : null,
     stockNote,
@@ -254,6 +256,7 @@ export async function listPartsUsedOnJobs(limit = 500): Promise<JobPartUse[]> {
         customer: doc.billTo.name || doc.billTo.company,
         plate: doc.vehicle.plate,
         makeModel: doc.vehicle.makeModel,
+        technician: doc.technician ?? "",
         returned: Boolean(stock.returnMoveRef),
       });
     }
@@ -281,14 +284,16 @@ export function stockTakeSummary(result: StockTakeResult): string | null {
 
 /**
  * Takes each waiting part line's units out of Inventory with a "Used on job
- * order" movement, oldest batch first, and records on the line which movement
- * and what it cost. A part short of stock stays waiting with the reason, and
- * can be taken later from the job order once the goods arrive.
+ * order" movement, and records on the line which movement and what it cost.
+ * They come from the batches picked for it (`picks`, by line), else the one
+ * chosen on the quotation. A part short of stock, or in several batches with
+ * none chosen, stays waiting with the reason, and can be taken later from the
+ * job order.
  *
  * Each line is claimed on the job order before its stock moves, so a double
  * click, a retry or two people at once never take one line twice.
  */
-export async function takeJobStock(ref: string): Promise<StockTakeResult> {
+export async function takeJobStock(ref: string, picks: Record<string, StockPick[]> = {}): Promise<StockTakeResult> {
   const collection = await jobOrders();
   const doc = await collection.findOne({ ref });
   if (!doc) throw new InputError(`${ref} is no longer on file.`);
@@ -327,6 +332,7 @@ export async function takeJobStock(ref: string): Promise<StockTakeResult> {
         poNumber: "",
         party: usedForLabel(doc),
         unitAmountCents: 0,
+        picks: picks[line.id] ?? (line.batchRef ? [{ batchRef: line.batchRef, quantity: line.qty }] : undefined),
       });
       await collection.updateOne(
         { ref, "lines.id": line.id },
@@ -493,7 +499,8 @@ export interface JobLineChecklistInput {
 /**
  * Ticks a line on the job order's checklist, and for a part records who it
  * was bought from and for what. The cost becomes the line's actual cost
- * unless the part was taken from Inventory. A change of supplier or cost goes
+ * unless the part was taken from Inventory. With Costing on, the day it is
+ * ticked is kept too: its cost counts from then. A change of supplier or cost goes
  * into the history; ticking alone does not, so the history stays readable.
  */
 export async function saveJobLineChecklist(ref: string, lineId: string, input: JobLineChecklistInput): Promise<void> {
@@ -514,11 +521,14 @@ export async function saveJobLineChecklist(ref: string, lineId: string, input: J
     throw new InputError("Write the cost as an amount in pesos, like 1,250.00.");
   }
 
+  const checkedOn = !part || !input.checked ? null : input.costingEnabled ? checkedDay(doc, line) : (line.checkedOn ?? null);
+
   await collection.updateOne(
     { ref, "lines.id": lineId },
     {
       $set: {
         "lines.$.checked": part && input.checked,
+        "lines.$.checkedOn": checkedOn,
         "lines.$.supplierName": supplierName,
         "lines.$.supplierRef": supplierRef,
         "lines.$.boughtCostCents": boughtCostCents,
@@ -536,6 +546,11 @@ export async function saveJobLineChecklist(ref: string, lineId: string, input: J
   }
 }
 
+/** The day a part being ticked counts from: its first when it is ticked already. One of a finished job goes by the day of the sale. */
+function checkedDay(doc: JobOrderDocument, line: JobOrderLine): string | null {
+  return line.checkedOn ?? (saleRecorded(doc) ? null : manilaDateKey(new Date()));
+}
+
 export interface StockPapersInput {
   supplierName: string;
   supplierRef: string | null;
@@ -546,7 +561,8 @@ export interface StockPapersInput {
 /**
  * Ticks a part taken from Inventory and keeps the supplier, PO and invoice it
  * was bought on. It was bought when it came into stock, so nothing is
- * recorded as a purchase and its cost stays what its batches cost.
+ * recorded as a purchase and its cost stays what its batches cost. The day is
+ * kept: its cost counts in Finance from then.
  */
 export async function saveStockPapers(ref: string, lineId: string, input: StockPapersInput): Promise<void> {
   const collection = await jobOrders();
@@ -562,6 +578,7 @@ export async function saveStockPapers(ref: string, lineId: string, input: StockP
     {
       $set: {
         "lines.$.checked": true,
+        "lines.$.checkedOn": checkedDay(doc, line),
         "lines.$.supplierName": input.supplierName,
         "lines.$.supplierRef": input.supplierName ? input.supplierRef : null,
         "lines.$.stockPo": input.poNumber,
@@ -583,7 +600,7 @@ export async function setJobLinesChecked(ref: string, lineIds: string[], checked
   const collection = await jobOrders();
   await collection.updateOne(
     { ref },
-    { $set: { "lines.$[l].checked": checked, updatedAt: new Date() } },
+    { $set: { "lines.$[l].checked": checked, ...(checked ? {} : { "lines.$[l].checkedOn": null }), updatedAt: new Date() } },
     { arrayFilters: [{ "l.id": { $in: lineIds }, "l.section": "parts" }] },
   );
 }
@@ -613,13 +630,14 @@ function lineChanges(before: JobOrderLine, after: JobOrderLine): string | null {
     parts.push(`price ${formatPeso(before.unitPriceCents)} → ${formatPeso(after.unitPriceCents)}`);
   }
   if ((before.sku ?? null) !== (after.sku ?? null)) parts.push(after.sku ? "linked to a different stock item" : "no longer linked to stock");
+  else if (after.batchRef && after.batchRef !== before.batchRef) parts.push("from another delivery in stock");
   return parts.length ? `${before.description}: ${parts.join(", ")}` : null;
 }
 
 /**
  * The quotation was changed after its job order was recorded: the job order
  * follows it (lines, discount, total, customer and car) and its history says
- * what changed. A part whose quantity or stock item changed, or that was
+ * what changed. A part whose quantity, stock item or chosen batch changed, or that was
  * removed, goes back into Inventory first; then every linked part not yet
  * taken is taken, so stock and the job's actual cost stay true.
  */
@@ -653,6 +671,7 @@ export async function syncJobOrderWithQuotation(
       po: (line.po ?? "").trim(),
       quotedSupplier: line.supplier?.trim() ?? "",
       sku: line.sku ?? null,
+      ...(line.batchRef ? { batchRef: line.batchRef } : {}),
       stock: null,
     };
     const old = oldById.get(line.id);
@@ -663,6 +682,7 @@ export async function syncJobOrderWithQuotation(
       if (changed) changes.push(changed);
       // The checklist stays with the line: ticked, and where the part was bought and for what.
       built.checked = old.checked ?? false;
+      built.checkedOn = old.checkedOn ?? null;
       built.supplierName = old.supplierName ?? "";
       built.supplierRef = old.supplierRef ?? null;
       built.stockPo = old.stockPo ?? "";
@@ -677,8 +697,7 @@ export async function syncJobOrderWithQuotation(
           ? null
           : (old.boughtCostCents ?? null);
       const holding = old.stock && !old.stock.returnMoveRef;
-      // The stock stays with the line while it still names the same units.
-      if (holding && old.sku === built.sku && old.qty === built.qty) built.stock = old.stock;
+      if (holding && keepsStock(old, built)) built.stock = old.stock;
       else if (holding) toReturn.push(old);
     }
     next.push(built);

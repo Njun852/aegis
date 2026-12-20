@@ -19,7 +19,8 @@ export interface PoLinesListProps {
   lines: PoLine[];
   openSku: string | null;
   onOpen: (sku: string) => void;
-  onMove: (kind: StockMoveKind, sku: string) => void;
+  /** A stock out starts on the row's own delivery. */
+  onMove: (kind: StockMoveKind, sku: string, batchRef?: string) => void;
 }
 
 /**
@@ -152,7 +153,7 @@ export function PoLinesList({ lines, openSku, onOpen, onMove }: PoLinesListProps
                 disabled={item.onHand <= 0}
                 onClick={(event) => {
                   event.stopPropagation();
-                  onMove("out", item.sku);
+                  onMove("out", item.sku, line.batchRef ?? undefined);
                 }}
               />
             </span>

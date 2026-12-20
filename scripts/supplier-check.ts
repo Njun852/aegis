@@ -3,7 +3,7 @@
  *
  *   npm run supplier:check
  *
- * Part one proves the batch arithmetic: stock is drawn oldest batch first, a
+ * Part one proves the batch arithmetic: stock is drawn from the batch chosen, a
  * draw that spans batches costs each part at its own batch's price, stock on
  * hand is valued batch by batch, and a stock in opens its batch at the right
  * cost.
@@ -50,27 +50,31 @@ import {
   batchSourceFor,
   batchValue,
   drawCost,
-  fifoOrder,
   incomingUnitCost,
   planDraw,
+  repick,
+  startingPicks,
+  stockChoices,
+  togglePick,
 } from "@/lib/inventory-batches";
 
 // ---- Part one: batch arithmetic ------------------------------------------------
 
-const day = (n: number) => new Date(2026, 8, n, 9);
 const batches = [
-  { ref: "BT-1003", remaining: 10, unitCostCents: 54_000, receivedAt: day(20) },
-  { ref: "BT-1001", remaining: 4, unitCostCents: 50_000, receivedAt: day(2) },
-  { ref: "BT-1002", remaining: 0, unitCostCents: 47_000, receivedAt: day(10) },
+  { ref: "BT-1003", remaining: 10, unitCostCents: 54_000, label: "PO 37415" },
+  { ref: "BT-1001", remaining: 4, unitCostCents: 50_000, label: "PO 37321" },
+  { ref: "BT-1002", remaining: 0, unitCostCents: 47_000, label: "PO 37400" },
 ];
+const take = (batchRef: string, quantity: number) => ({ batchRef, quantity });
 
+assert.match(planDraw(batches, 1).problem ?? "", /from 2 deliveries\. Choose/, "with two on hand, none is chosen for the person");
 assert.deepEqual(
-  fifoOrder(batches).map((batch) => batch.ref),
-  ["BT-1001", "BT-1003"],
-  "oldest first, and an empty batch is skipped",
+  planDraw(batches, 2, [take("BT-1003", 2)]).draws,
+  [{ batchRef: "BT-1003", quantity: 2, unitCostCents: 54_000 }],
+  "the newer one, when it is the one chosen",
 );
 
-const draw = planDraw(batches, 6);
+const draw = planDraw(batches, 6, [take("BT-1001", 4), take("BT-1003", 2)]);
 assert.deepEqual(draw.draws, [
   { batchRef: "BT-1001", quantity: 4, unitCostCents: 50_000 },
   { batchRef: "BT-1003", quantity: 2, unitCostCents: 54_000 },
@@ -78,14 +82,50 @@ assert.deepEqual(draw.draws, [
 assert.equal(draw.short, 0);
 assert.equal(drawCost(draw.draws), 4 * 50_000 + 2 * 54_000, "a draw across batches costs each part at its own price");
 
-assert.equal(planDraw(batches, 3).draws.length, 1, "a small draw stays in the oldest batch");
-assert.equal(planDraw(batches, 20).short, 6, "what the batches cannot cover is reported, not invented");
+for (const [why, quantity, picks] of [
+  ["more than it has left is refused, never topped up from another", 5, [take("BT-1001", 5)]],
+  ["the same batch twice counts together", 6, [take("BT-1001", 3), take("BT-1001", 3)]],
+  ["a used-up batch is refused", 1, [take("BT-1002", 1)]],
+  ["so is one of another part", 1, [take("BT-2000", 1)]],
+  ["fewer chosen than needed", 3, [take("BT-1003", 2)]],
+  ["more chosen than needed", 1, [take("BT-1003", 2)]],
+  ["a part of a unit", 1, [take("BT-1003", 0.5), take("BT-1001", 0.5)]],
+  ["a negative pick cannot put units in", 2, [take("BT-1003", 3), take("BT-1001", -1)]],
+] as const) {
+  const plan = planDraw(batches, quantity, [...picks]);
+  assert.ok(plan.problem, why);
+  assert.deepEqual(plan.draws, [], why);
+}
 
-const sameDay = [
-  { ref: "BT-1010", remaining: 1, unitCostCents: 1, receivedAt: day(5) },
-  { ref: "BT-999", remaining: 1, unitCostCents: 1, receivedAt: day(5) },
-];
-assert.equal(fifoOrder(sameDay)[0].ref, "BT-999", "a tie on time falls back to ref order, numerically");
+const one = batches.slice(1);
+assert.deepEqual(planDraw(one, 3).draws, [{ batchRef: "BT-1001", quantity: 3, unitCostCents: 50_000 }], "the only batch on hand needs no choosing");
+assert.equal(planDraw(one, 6).short, 2, "what it cannot cover is reported, not invented");
+assert.deepEqual(planDraw([], 2), { draws: [], short: 2, problem: null });
+
+const delivery = (ref: string, poNumber: string, receivedAt: string, remaining: number, supplier = "Sanden"): StockBatch => ({
+  ref, sku: "SKU-1", source: poNumber ? "goods-received" : "opening", receivedDay: receivedAt, receivedAt, quantityReceived: 9,
+  remaining, unitCostCents: 100, supplier, documentRef: "", poNumber,
+});
+const choices = stockChoices([
+  delivery("BT-1", "", "2026-09-01", 2, "Not recorded"),
+  delivery("BT-2", "37321", "2026-09-02", 5),
+  delivery("BT-3", "37415", "2026-09-03", 0),
+]);
+assert.deepEqual(
+  choices.map((choice) => choice.label),
+  ["PO 37321 · Sanden · 2026-09-02", "Opening stock · 2026-09-01"],
+  "newest first, by PO, without used-up ones",
+);
+const [newer, older] = choices;
+assert.deepEqual(startingPicks(choices, 1, null), [], "nothing is ticked for the person");
+assert.deepEqual(startingPicks(choices, 1, "BT-1"), [take("BT-1", 1)], "but what was chosen when quoted is");
+assert.deepEqual(startingPicks([newer], 3, null), [take("BT-2", 3)], "and the only one there is");
+assert.deepEqual(startingPicks([newer], 3, "BT-1"), [], "never one in place of the one chosen");
+assert.deepEqual(togglePick([take("BT-1", 1)], newer, 1), [take("BT-2", 1)], "covered already, so ticking another changes to it");
+assert.deepEqual(togglePick([take("BT-1", 2)], newer, 4), [take("BT-1", 2), take("BT-2", 2)], "not covered yet, so it gives the rest");
+assert.deepEqual(togglePick([take("BT-1", 2)], older, 4), [], "ticked again, it is let go");
+assert.deepEqual(repick([take("BT-1", 0)], choices, 4), [take("BT-1", 2)], "a new quantity takes what the batch has");
+assert.deepEqual(repick([take("BT-1", 2), take("BT-2", 2)], choices, 1), [take("BT-1", 1)], "and lets go what is no longer needed");
 
 const value = batchValue(batches);
 assert.equal(value.onHand, 14);
@@ -128,13 +168,13 @@ assert.equal(column.label, "No PO", "stock bought without a PO is named as such,
 assert.equal(column.missing, true);
 assert.equal(column.more, 2);
 assert.equal(column.detail, "No PO · 2 pcs left\nPO 37321 · 4 pcs left\nPO 37415 · 5 pcs left");
-assert.equal(poColumn({ poStock: poStock.slice(1), unit: "pcs" }).label, "37321", "the PO used next comes first");
+assert.equal(poColumn({ poStock: poStock.slice(1), unit: "pcs" }).label, "37321", "the earliest PO comes first");
 assert.equal(poColumn({ poStock: [], unit: "pcs" }).label, "—", "nothing on hand, no PO");
 
 {
   const item = (sku: string, name: string, status: InventoryItem["status"]): InventoryItem => ({
     sku, businessId: "B", name, category: "Filters", icon: "layers", onHand: 0, target: 0, reorder: 0, unit: "pcs",
-    location: "", supplier: "Sanden", unitCostCents: 15_500, valueCents: 0, openBatches: 0, nextCostCents: null,
+    location: "", supplier: "Sanden", unitCostCents: 15_500, valueCents: 0, openBatches: 0,
     poStock: [], status, updated: "", updatedAt: "",
   });
   const lot = (ref: string, sku: string, poNumber: string, remaining: number, day: string): StockBatch => ({
@@ -185,7 +225,7 @@ assert.equal(poColumn({ poStock: [], unit: "pcs" }).label, "—", "nothing on ha
   assert.equal(isSameDay(new Date("2026-10-16T00:00:00").toISOString(), day), false, "midnight starts the next day");
 }
 
-console.log("✓ oldest batch first; costs per batch; value batch by batch; incoming cost by reason; PO No. on goods bought");
+console.log("✓ stock comes from the batch chosen, never one picked for the person; costs per batch; value batch by batch; incoming cost by reason; PO No. on goods bought");
 
 // ---- Part one, continued: supplier costs ------------------------------------------
 

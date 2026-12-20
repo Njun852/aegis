@@ -923,6 +923,7 @@ export async function convertToJobOrder(ref: string): Promise<{ jobOrderRef: str
           po: (line.po ?? "").trim(),
           quotedSupplier: line.supplier?.trim() ?? "",
           sku: line.sku ?? null,
+          ...(line.batchRef ? { batchRef: line.batchRef } : {}),
           stock: null,
         })),
         // The quotation's D.R. number is the job's from the start.

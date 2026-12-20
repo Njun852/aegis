@@ -35,10 +35,13 @@ import type {
   JobPayAccount,
   JobPurchase,
   QuotePhotoView,
+  StockChoice,
+  StockPick,
 } from "@/types";
 
 // Opened on demand: loaded the first time, not with the page.
 const FinishModal = dynamic(() => import("./finish-modal").then((mod) => mod.FinishModal));
+const TakeStockModal = dynamic(() => import("./take-stock-modal").then((mod) => mod.TakeStockModal));
 
 const CARD = {
   background: "var(--surface-card)",
@@ -51,6 +54,7 @@ export function JobOrderView({
   jobOrder,
   booking,
   inventoryEnabled,
+  stockChoices,
   photo,
   events,
   suppliers,
@@ -66,6 +70,8 @@ export function JobOrderView({
   booking: { ref: string; status: BookingStatus } | null;
   /** The business keeps Inventory, so linked parts can be taken from stock. */
   inventoryEnabled: boolean;
+  /** The batches on hand of the parts waiting for stock, by SKU. */
+  stockChoices: Record<string, StockChoice[]>;
   /** The scanned paper job order (or photo) the work was read from. */
   photo: QuotePhotoView | null;
   /** The job order's history, newest first. */
@@ -128,9 +134,17 @@ export function JobOrderView({
     });
   };
 
-  const takeStock = () => {
+  const [choosing, setChoosing] = useState(false);
+  const waiting = jobOrder.lines.filter((line) => line.stockState === "waiting");
+  // Stock from several deliveries, or the one chosen when quoted is used up: a person says which to use.
+  const toChoose = waiting.some((line) => {
+    const choices = (line.sku && stockChoices[line.sku]) || [];
+    return choices.length > 1 || (choices.length === 1 && line.batchRef !== null && line.batchRef !== choices[0].batchRef);
+  });
+
+  const takeStock = (picks: Record<string, StockPick[]> = {}) => {
     startTransition(async () => {
-      const result = await takeJobStockAction(jobOrder.ref);
+      const result = await takeJobStockAction(jobOrder.ref, picks);
       if (!result.ok) {
         toast({ tone: "error", title: "No stock taken", description: result.error, key: "job-stock" });
         return;
@@ -141,6 +155,7 @@ export function JobOrderView({
         description: result.stockNote ?? "Nothing was waiting for stock.",
         key: "job-stock",
       });
+      setChoosing(false);
       router.refresh();
     });
   };
@@ -233,10 +248,10 @@ export function JobOrderView({
             <span style={{ flex: "1 1 260px" }}>
               {jobOrder.waitingLines === 1 ? "1 part has" : `${jobOrder.waitingLines} parts have`} not been taken from
               Inventory yet, so {jobOrder.waitingLines === 1 ? "its" : "their"} quoted cost stands in for the actual
-              one. Take them once the stock is in.
+              one. {toChoose ? "Choose which stock to use." : "Take them once the stock is in."}
             </span>
-            <Button variant="secondary" icon="package" disabled={pending} onClick={takeStock}>
-              Take from stock
+            <Button variant="secondary" icon="package" disabled={pending} onClick={() => (toChoose ? setChoosing(true) : takeStock())}>
+              {toChoose ? "Choose stock" : "Take from stock"}
             </Button>
           </span>
         </Notice>
@@ -298,6 +313,10 @@ export function JobOrderView({
                 <th style={{ padding: "8px 0 8px 8px", fontWeight: 600, textAlign: "right", width: 96 }} title="Internal, never printed">
                   Cost
                 </th>
+                {/* On a phone it is under the amount instead. */}
+                <th className="hidden sm:table-cell" style={{ padding: "8px 0 8px 8px", fontWeight: 600, textAlign: "right", width: 96 }} title="Charged to the customer for each">
+                  Unit price
+                </th>
                 <th style={{ padding: "8px 14px 8px 8px", fontWeight: 600, textAlign: "right", width: 106 }}>Amount</th>
                 <th
                   style={{ padding: "8px 0", fontWeight: 600, textAlign: "center", width: 60, borderLeft: "1px solid var(--border-default)" }}
@@ -319,6 +338,7 @@ export function JobOrderView({
                     <td colSpan={4} style={{ padding: "10px 0 4px", fontSize: "11.5px", fontWeight: 700, letterSpacing: ".04em", textTransform: "uppercase", color: "var(--text-secondary)" }}>
                       {label}
                     </td>
+                    <td className="hidden sm:table-cell" />
                     <td style={{ padding: "10px 0 4px", textAlign: "center", fontSize: "11px", color: done === lines.length ? "var(--status-positive)" : "var(--text-muted)", fontWeight: 600, borderLeft: "1px solid var(--border-default)" }}>
                       {checkable ? `${done}/${lines.length}` : null}
                     </td>
@@ -345,6 +365,7 @@ export function JobOrderView({
                   <td colSpan={5} style={{ padding: "10px 0 4px", fontSize: "11.5px", fontWeight: 700, letterSpacing: ".04em", textTransform: "uppercase", color: "var(--status-warning)" }}>
                     Bought, not on the DR
                   </td>
+                  <td className="hidden sm:table-cell" />
                 </tr>
                 {jobOrder.unmatchedPurchases.map((purchase) => (
                   <tr key={`${purchase.receiptRef}:${purchase.receiptLineId}`} style={{ borderTop: "1px solid var(--border-subtle)", verticalAlign: "top" }}>
@@ -354,6 +375,7 @@ export function JobOrderView({
                     </td>
                     <td style={{ padding: "8px 0", textAlign: "right" }}>{purchase.qty}</td>
                     <td style={{ padding: "8px 0 8px 8px", textAlign: "right", fontWeight: 600 }}>{formatPeso(purchase.costCents)}</td>
+                    <td className="hidden sm:table-cell" style={{ padding: "8px 0 8px 8px", textAlign: "right", color: "var(--text-muted)" }}>—</td>
                     <td style={{ padding: "8px 14px 8px 8px", textAlign: "right", color: "var(--text-muted)" }}>—</td>
                     <td style={{ borderLeft: "1px solid var(--border-default)" }} />
                   </tr>
@@ -435,6 +457,9 @@ export function JobOrderView({
           costingEnabled={costingEnabled}
           onClose={() => setFinishOpen(false)}
         />
+      )}
+      {choosing && (
+        <TakeStockModal lines={waiting} choices={stockChoices} pending={pending} onTake={takeStock} onClose={() => setChoosing(false)} />
       )}
       {target && <AssignModal target={target} jobs={jobChoices} onClose={() => setTarget(null)} />}
     </div>
@@ -648,8 +673,16 @@ function ChecklistRow({
       <td style={{ padding: part ? "10px 0 10px 8px" : "8px 0 8px 8px", textAlign: "right" }}>
         <LineCost line={line} />
       </td>
+      <td className="hidden sm:table-cell" style={{ padding: part ? "10px 0 10px 8px" : "8px 0 8px 8px", textAlign: "right", color: "var(--text-secondary)" }}>
+        {formatPeso(line.unitPriceCents)}
+      </td>
       <td style={{ padding: part ? "10px 14px 10px 8px" : "8px 14px 8px 8px", textAlign: "right" }}>
         {formatPeso(Math.round(line.qty * line.unitPriceCents))}
+        {line.qty !== 1 && (
+          <span className="block sm:hidden" style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+            {formatPeso(line.unitPriceCents)} each
+          </span>
+        )}
       </td>
       <td style={{ padding: part ? "10px 0" : "8px 0", textAlign: "center", borderLeft: "1px solid var(--border-default)" }}>
         {part && (

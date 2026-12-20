@@ -4,7 +4,9 @@ import type { BillDocument, CostingRecord, DateKey, ExpenseCategory, ExpenseReco
 
 /**
  * Cost of sales comes from the costing sheet: every purchase on it counts, on
- * its own day, whether or not it was ever billed or paid.
+ * its own day, whether or not it was ever billed or paid. What went into
+ * Inventory is the exception: it is on the shelf until a job order uses it, and
+ * counts then.
  *
  * A bill for one of those purchases is what the shop owes for it, not a second
  * cost. It stays on Payables in full, but here only what it says beyond the
@@ -14,7 +16,7 @@ import type { BillDocument, CostingRecord, DateKey, ExpenseCategory, ExpenseReco
 
 /** A supplier's receipt, or the parts of one job order that have no invoice yet. */
 export interface CountedPurchase {
-  /** GR-…, JO-…, or "JO-… finished" for the parts counted on the day it was finished. */
+  /** GR-…, JO-…, or for its parts counted on another day "JO-… finished" and "JO-… checked 2026-12-20". */
   ref: string;
   dateKey: DateKey;
   label: string;
@@ -43,7 +45,8 @@ const daysApart = (a: DateKey, b: DateKey) => Math.abs(Date.parse(a) - Date.pars
 
 /**
  * The purchases to count, and the bills with whatever part of each is not
- * already one of them. A bill is for a purchase when it was made from its
+ * already one of them. A bill for what went into Inventory is no cost either:
+ * its parts count as they are used. A bill is for a purchase when it was made from its
  * receipt, when the receipt was marked as billed on it, or when the supplier
  * and the invoice number are the same. `billedOn` says which bills each
  * purchase was found on.
@@ -55,16 +58,16 @@ export function settleCosts<B extends CostBill>(
 ): { purchases: CountedPurchase[]; bills: B[]; billedOn: Map<string, string[]> } {
   const groups = new Map<string, CountedPurchase>();
   for (const record of records) {
-    const finished = record.source === "used";
-    // Of one job order, these are on another day than the parts with a PO No., so they are a purchase of their own.
-    const ref = record.receiptRef || (record.jobOrderRef && finished ? `${record.jobOrderRef} finished` : record.jobOrderRef);
+    const counted = record.source === "used" ? "finished" : record.source === "checked" ? `checked ${record.date}` : "";
+    // Of one job order, these are on other days than the parts with a PO No., so each day is a purchase of its own.
+    const ref = record.receiptRef || (record.jobOrderRef && counted ? `${record.jobOrderRef} ${counted}` : record.jobOrderRef);
     if (!ref || !record.totalCents) continue;
     const group = groups.get(ref) ?? {
       ref,
       dateKey: record.date,
       label: record.receiptRef
         ? [record.supplierName, record.receiptNo || record.poNumber].filter(Boolean).join(" · ")
-        : `${[record.plate, record.chargeTo].filter(Boolean).join(" · ") || ref} · ${finished ? "parts used, no supplier invoice" : "parts with no supplier invoice yet"}`,
+        : `${[record.plate, record.chargeTo].filter(Boolean).join(" · ") || ref} · ${record.source === "used" ? "parts used, no supplier invoice" : "parts with no supplier invoice yet"}`,
       amountCents: 0,
       category: "parts" as const,
       line: "",
@@ -124,7 +127,10 @@ export function settleCosts<B extends CostBill>(
 
   const byInvoice = new Map<string, CountedPurchase[]>();
   for (const group of groups.values()) {
-    const key = linked.has(group.ref) ? "" : invoiceKey(group.records[0].receiptNo);
+    const [first] = group.records;
+    // A part used from Inventory may carry its delivery's number: the bill is for the delivery, never for the part again.
+    const used = first.source === "checked" || first.source === "used";
+    const key = linked.has(group.ref) || used ? "" : invoiceKey(first.receiptNo);
     if (key) byInvoice.set(key, [...(byInvoice.get(key) ?? []), group]);
   }
   for (const bill of live) {
@@ -138,7 +144,11 @@ export function settleCosts<B extends CostBill>(
   }
 
   return {
-    purchases: [...groups.values()],
+    purchases: [...groups.values()].flatMap((group) => {
+      const records = group.records.filter((record) => !record.onShelf);
+      if (records.length === group.records.length) return [group];
+      return records.length ? [{ ...group, records, amountCents: records.reduce((sum, record) => sum + (record.totalCents ?? 0), 0) }] : [];
+    }),
     bills: bills.flatMap((bill) => {
       const rest = left.get(bill.ref);
       // Void, or for nothing on the sheet: as it is.

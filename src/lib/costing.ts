@@ -191,6 +191,7 @@ export const SOURCE_LABEL: Record<CostingRecord["source"], string> = {
   stock: "From stock",
   quotation: "Quotation",
   typed: "Job order",
+  checked: "Checked",
   used: "Job finished",
   quoted: "Quoted",
   none: "No cost yet",
@@ -200,8 +201,8 @@ export const SOURCE_LABEL: Record<CostingRecord["source"], string> = {
 /**
  * A job order's parts that have no supplier invoice of their own: taken from
  * stock, at what the batches cost, or not bought yet, at the quoted cost.
- * These are what puts a job order in Records the moment it is made. Once the
- * job is finished, one at the quoted cost was used, on the day of the sale.
+ * These are what puts a job order in Records the moment it is made. One at the
+ * quoted cost moves to the day it was ticked, or the day the job was finished.
  */
 export function recordsOfJob(job: JobCosting): CostingRecord[] {
   if (job.cancelled) return [];
@@ -240,12 +241,12 @@ export function recordsOfJob(job: JobCosting): CostingRecord[] {
     if (row.outstandingQty > 0) {
       // Part of it was bought: the cost known is that part's, so the rest has none yet.
       const cost = row.suppliedQty === 0 ? row.cost : null;
-      const usedOn = row.used ? job.finishedOn : null;
+      const counted = row.counted;
       out.push({
         ...line,
-        ...(usedOn ? { date: usedOn, day: formatQuoteDay(usedOn) } : {}),
+        ...(counted ? { date: counted.on, day: formatQuoteDay(counted.on) } : {}),
         key: `${job.jobOrderRef}:${row.key}:open`,
-        source: !cost ? "none" : usedOn ? "used" : cost.source !== "quoted" ? "typed" : row.po ? "quotation" : "quoted",
+        source: !cost ? "none" : counted ? counted.by : cost.source !== "quoted" ? "typed" : row.po ? "quotation" : "quoted",
         poNumber: row.suppliedQty === 0 ? row.po : "",
         supplierName: row.typedSupplier,
         qty: row.outstandingQty,
@@ -346,13 +347,14 @@ export function jobCostingRows(
           ? "matched"
           : costingStatus(line.qty, suppliedQty),
       // At its quoted cost, not one waiting for the shelf: that stock was counted when it was bought.
-      atFinish:
+      uncounted:
         line.section === "parts" &&
         suppliedQty === 0 &&
         !line.po &&
         cost?.source === "quoted" &&
         stockStateOf(line) !== "waiting",
-      used: false,
+      checkedOn: line.checked ? (line.checkedOn ?? null) : null,
+      counted: null,
     });
   }
   for (const purchase of unmatched) {
@@ -375,19 +377,31 @@ export function jobCostingRows(
       po: "",
       stock: null,
       status: "not-on-dr",
-      atFinish: false,
-      used: false,
+      uncounted: false,
+      checkedOn: null,
+      counted: null,
     });
   }
   return rows;
 }
 
 /**
- * The rows of a finished job order: the work is done, so a part nobody
- * entered a purchase for was still used, and counts.
+ * The rows with the parts nobody entered a purchase for counted as well: from
+ * the day each was ticked, since the part is in hand even when the car is not
+ * here yet, else from the day the job was finished, since it was used by then.
+ * One ticked after the day of the sale was still used on that day.
  */
-export function finishedRows(rows: JobCostingRow[]): JobCostingRow[] {
-  return rows.map((row) => (row.atFinish ? { ...row, used: true, status: "matched" } : row));
+export function countedRows(rows: JobCostingRow[], finishedOn: string | null): JobCostingRow[] {
+  return rows.map((row) => {
+    const counted = row.uncounted ? countedDay(row.checkedOn, finishedOn) : null;
+    return counted ? { ...row, counted, status: "matched" } : row;
+  });
+}
+
+/** The day a part counts on and what made it count: ticked, else the job finished. Null while it is neither. */
+export function countedDay(checkedOn: string | null, finishedOn: string | null): JobCostingRow["counted"] {
+  if (checkedOn && (!finishedOn || checkedOn <= finishedOn)) return { on: checkedOn, by: "checked" };
+  return finishedOn ? { on: finishedOn, by: "used" } : null;
 }
 
 export type JobStage = "fill" | "check" | "done";
@@ -407,7 +421,7 @@ export function jobCostingTotals(rows: JobCostingRow[]) {
     chargedCents,
     // A part with no known cost would read as pure profit.
     profitCents: rows.length === 0 || rows.some((row) => !row.cost) ? null : chargedCents - costCents,
-    estimated: rows.some((row) => row.cost?.source === "quoted" && !row.po && !row.used),
+    estimated: rows.some((row) => row.cost?.source === "quoted" && !row.po && !row.counted),
   };
 }
 

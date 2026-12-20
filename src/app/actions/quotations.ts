@@ -88,6 +88,7 @@ import type {
   QuotePdfColors,
   QuoteSection,
   QuoteVehicle,
+  StockPick,
 } from "@/types";
 
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -170,6 +171,9 @@ function readLines(raw: unknown): QuoteLine[] {
       costNote: text(entry.costNote, 120),
       supplier: section === "parts" ? text(entry.supplier, 120) : "",
     };
+    // Written only when chosen, so saving an older quotation untouched is still no change.
+    const batchRef = line.sku ? text(entry.batchRef, 60) : "";
+    if (batchRef) line.batchRef = batchRef;
 
     const price = cents(entry.unitPriceCents);
     const cost = cents(entry.costCents);
@@ -712,14 +716,18 @@ export async function recordPaperJobOrderAction(
  * when it was made (once the goods are in), or a job order made before parts
  * were taken automatically.
  */
-export async function takeJobStockAction(ref: string): Promise<Result<{ stockNote: string | null; taken: number }>> {
+export async function takeJobStockAction(
+  ref: string,
+  /** Which batches each part is taken from, by line. */
+  picks: Record<string, StockPick[]> = {},
+): Promise<Result<{ stockNote: string | null; taken: number }>> {
   // Like making the job order, which takes the same parts, this is part of the
   // quotation's work, so it needs the business to keep Inventory, not the
   // person's role to show it.
   const business = await requireModule("quotes");
   return guard(async () => {
     if (!business.modules.includes("inventory")) throw new InputError(`${business.name} does not keep Inventory in AEGIS.`);
-    const result = await takeJobStock(ref);
+    const result = await takeJobStock(ref, readPicks(picks));
     const job = await findJobOrder(ref);
     const stockNote = stockTakeSummary(result);
     if (job && stockNote) await noteOnQuotation(job.quotationRef, job.quotationRevision, `${ref}: ${stockNote}`);
@@ -727,6 +735,19 @@ export async function takeJobStockAction(ref: string): Promise<Result<{ stockNot
     revalidatePath("/inventory");
     return { ok: true, stockNote, taken: result.taken.length };
   });
+}
+
+/** The batches chosen on the screen, checked like everything else it sends. What each can give is checked as it is taken. */
+function readPicks(raw: unknown): Record<string, StockPick[]> {
+  const picks: Record<string, StockPick[]> = {};
+  for (const [lineId, list] of Object.entries((raw ?? {}) as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue;
+    picks[lineId] = list.slice(0, 100).map((entry: Partial<StockPick> | null) => ({
+      batchRef: text(entry?.batchRef, 60),
+      quantity: typeof entry?.quantity === "number" ? entry.quantity : Number.NaN,
+    }));
+  }
+  return picks;
 }
 
 /** Puts back parts a cancelled job order still holds, if putting them back failed when it was cancelled. */

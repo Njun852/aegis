@@ -2,16 +2,16 @@ import "server-only";
 
 import { descriptionKey } from "@/lib/quotations";
 import { compareParts, planningCost } from "@/lib/suppliers";
-import { listInventory } from "./inventory";
+import { listInventory, listStockChoices } from "./inventory";
 import { listSupplierItems } from "./suppliers";
-import type { Business, QuoteCostSource } from "@/types";
+import type { Business, QuoteCostSource, StockChoice } from "@/types";
 
 /**
  * What every known part costs right now, for the quotation editor and photo
  * drafts. Built from the modules the business has:
  *
- *  - **Inventory**: a part with stock on hand costs what its oldest batch
- *    cost, because stock is used oldest first and that is what the job takes.
+ *  - **Inventory**: a part with stock on hand costs what the batch chosen for
+ *    the line cost, so every batch is offered (`costNow`).
  *  - **Suppliers**: otherwise, the supplier planning cost (the preferred
  *    supplier's, else the most recently confirmed), never simply the cheapest.
  *
@@ -25,8 +25,9 @@ export async function listCostSources(business: Business): Promise<QuoteCostSour
   const suppliersOn = business.modules.includes("suppliers");
   if (!inventoryOn && !suppliersOn) return [];
 
-  const [stock, supplierItems] = await Promise.all([
+  const [stock, choices, supplierItems] = await Promise.all([
     inventoryOn ? listInventory() : Promise.resolve([]),
+    inventoryOn ? listStockChoices() : Promise.resolve<Record<string, StockChoice[]>>({}),
     suppliersOn ? listSupplierItems() : Promise.resolve([]),
   ]);
   const groups = compareParts(supplierItems);
@@ -34,7 +35,8 @@ export async function listCostSources(business: Business): Promise<QuoteCostSour
   const stockSkus = new Set<string>();
 
   for (const item of stock) {
-    if (item.onHand <= 0 || item.nextCostCents === null) continue;
+    const batches = choices[item.sku] ?? [];
+    if (item.onHand <= 0 || batches.length === 0) continue;
     stockSkus.add(item.sku);
     const supplierWordings = groups
       .filter((group) => group.sku === item.sku)
@@ -44,9 +46,10 @@ export async function listCostSources(business: Business): Promise<QuoteCostSour
       label: item.name,
       sku: item.sku,
       unit: item.unit,
-      costCents: item.nextCostCents,
+      costCents: batches[0].unitCostCents,
       kind: "stock",
-      note: `Oldest batch in stock (${item.onHand} on hand)`,
+      note: `Stock: ${batches[0].label}`,
+      batches,
       supplierName: "",
     });
   }
@@ -66,6 +69,7 @@ export async function listCostSources(business: Business): Promise<QuoteCostSour
       costCents: planning.costCents,
       kind: "supplier",
       note: `${planning.supplierName} · ${planning.costDay}`,
+      batches: [],
       supplierName: planning.supplierName,
     });
   }

@@ -1,6 +1,6 @@
 import type { BookingStatus } from "./bookings";
 import type { LineDiscount } from "./purchasing";
-import type { BatchDraw } from "./inventory";
+import type { BatchDraw, StockChoice } from "./inventory";
 
 /** The two halves of a quotation, in the order the printed form lists them. */
 export type QuoteSection = "parts" | "labor";
@@ -48,7 +48,9 @@ export interface QuoteLine {
   origin: QuoteLineOrigin;
   /** The Inventory item a part line was costed from. Absent on lines saved before costing. */
   sku?: string | null;
-  /** Where the cost came from, as staff read it: "Oldest batch in stock", "Supplier A · Oct 02, 2026". */
+  /** Which of its batches a part from stock is to come from, as chosen. Absent until one is. */
+  batchRef?: string | null;
+  /** Where the cost came from, as staff read it: "Stock: PO 37321 · Sanden · Oct 02, 2026", "Supplier A · Oct 02, 2026". */
   costNote?: string;
   /** Who a part is bought from. Internal: never printed, never emailed. Costing takes it. */
   supplier?: string;
@@ -592,7 +594,8 @@ export interface QuotePhotoView {
 /**
  * What a part costs right now, from Inventory or the supplier price book,
  * worked out on the server for the editor. Stock on hand wins, because the job
- * will use those units; otherwise the supplier's planning cost.
+ * will use those units, at the cost of the batch chosen; otherwise the
+ * supplier's planning cost.
  */
 export interface QuoteCostSource {
   /** Every wording the part is known by, as match keys: the Inventory name and each supplier's. */
@@ -600,11 +603,14 @@ export interface QuoteCostSource {
   label: string;
   sku: string | null;
   unit: string;
+  /** With more than one batch on hand it is the newest's, and the line takes the one chosen (`costNow`). */
   costCents: number;
   kind: "stock" | "supplier";
-  /** "Oldest batch in stock (4 on hand)", "Supplier A · Oct 02, 2026". */
+  /** "Stock: PO 37321 · Sanden · Oct 02, 2026", "Supplier A · Oct 02, 2026". */
   note: string;
-  /** The supplier it is bought from. Empty for a part with stock on hand. */
+  /** The batches to choose from, newest first. Empty for a supplier's cost. */
+  batches: StockChoice[];
+  /** The supplier it is bought from. Empty for a part with stock on hand: that is the chosen batch's (`costNow`). */
   supplierName: string;
 }
 
@@ -650,7 +656,7 @@ export type JobOrderStatus = "Open" | "In progress" | "Completed" | "Cancelled";
 
 /**
  * The Inventory stock one job order line took: the "Used on job order"
- * movement, the batches it drew oldest first, and what those units cost.
+ * movement, the batches it was taken from, and what those units cost.
  * That cost is the line's actual cost, set against the quoted one.
  */
 export interface JobLineStock {
@@ -684,12 +690,20 @@ export interface JobOrderLine {
   po?: string;
   quotedSupplier?: string;
   sku: string | null;
+  /** The batch chosen on the quotation. Absent when none was. */
+  batchRef?: string | null;
   /** Absent or null until the stock is taken. */
   stock?: JobLineStock | null;
   /** Set while a request is taking this line's stock, so two cannot take it twice. */
   stockClaimAt?: Date | null;
   /** Ticked on the job order's checklist: the part is in hand. Parts only. Absent before 25 Nov 2026. */
   checked?: boolean;
+  /**
+   * The day it was ticked with Costing on ("2026-12-20"): from then its cost
+   * counts, with the job order still open. Null once unticked. Absent on parts
+   * ticked before 20 Dec 2026, which count when the job order is finished.
+   */
+  checkedOn?: string | null;
   /** Who the part was bought from, as typed; matched to a supplier when the name is one. */
   supplierName?: string;
   supplierRef?: string | null;
@@ -773,6 +787,8 @@ export interface JobPartUse {
   customer: string;
   plate: string;
   makeModel: string;
+  /** Assigned on the job order. Empty when nobody is. */
+  technician: string;
   /** Put back in stock when the job order was cancelled. */
   returned: boolean;
 }
@@ -796,6 +812,8 @@ export interface JobOrderLineView {
   unitPriceCents: number;
   quotedCostCents: number | null;
   sku: string | null;
+  /** The batch chosen on the quotation, for a part still waiting. */
+  batchRef: string | null;
   stockState: JobLineStockState;
   /** What the stock taken cost, for the whole line. Null unless taken. */
   actualCostCents: number | null;
@@ -850,7 +868,7 @@ export interface JobOrderDocument {
   finishClaimAt?: Date | null;
   /**
    * The day of the sale when it was finished with Costing on ("2026-12-19"):
-   * from then its parts with no purchase entered count as used. Read with
+   * from then its parts not counted yet count as used. Read with
    * `invoiceRef`, so voiding the sale takes them back out. Absent on job
    * orders finished before 19 Dec 2026.
    */

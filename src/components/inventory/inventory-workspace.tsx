@@ -34,8 +34,9 @@ import {
   INVENTORY_STATUSES,
 } from "@/lib/data/inventory";
 import { activateOnKey } from "@/lib/interaction";
+import { manilaDateKey } from "@/lib/quotations";
 import { PO_GRID, PoLinesList } from "./po-lines-list";
-import { JobUsesList, filterJobUses } from "./job-uses-list";
+import { JobUsesPanel } from "./job-uses-list";
 import type {
   InventoryItem,
   InventoryPeriod,
@@ -55,8 +56,8 @@ const GRID =
   "grid gap-3 items-center grid-cols-[minmax(120px,1.35fr)_minmax(0,1fr)_104px_64px] wide:grid-cols-[minmax(180px,1.6fr)_minmax(0,1.1fr)_minmax(96px,0.8fr)_92px_96px_118px_64px]";
 
 /**
- * The PO the next unit used was bought on, and how many other POs still have
- * stock on the shelf. Hovering lists every one with what is left of it.
+ * The earliest PO still on the shelf, and how many other POs have stock there
+ * too. Hovering lists every one with what is left of it.
  */
 function PoCell({ item }: { item: InventoryItem }) {
   const po = poColumn(item);
@@ -134,6 +135,7 @@ export function InventoryWorkspace({
   const [move, setMove] = useState<{
     kind: StockMoveKind;
     sku?: string;
+    batchRef?: string;
   } | null>(null);
 
   /** Narrows the list to today: deliveries received today (by PO), or items that moved today (by item). */
@@ -158,12 +160,6 @@ export function InventoryWorkspace({
   const windowMoves = useMemo(
     () => movesInPeriod(moves, period, today),
     [moves, period, today],
-  );
-
-  /** Used on jobs: the parts taken for job orders in the period, matching the search. */
-  const visibleUses = useMemo(
-    () => filterJobUses(movesInPeriod(jobUses, period, today), search),
-    [jobUses, period, today, search],
   );
 
   const selected = items.find((item) => item.sku === openSku) ?? null;
@@ -405,13 +401,13 @@ export function InventoryWorkspace({
             </button>
             )}
             <span className="ml-auto flex flex-wrap items-center gap-2.5">
-              <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-                {view === "jobs"
-                  ? `${visibleUses.length} ${visibleUses.length === 1 ? "part" : "parts"} used`
-                  : view === "po"
-                  ? `${visibleLines.length} of ${lines.length} lines`
-                  : `${visible.length} of ${items.length} shown`}
-              </span>
+              {view !== "jobs" && (
+                <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                  {view === "po"
+                    ? `${visibleLines.length} of ${lines.length} lines`
+                    : `${visible.length} of ${items.length} shown`}
+                </span>
+              )}
               <span
                 role="group"
                 aria-label="List the stock"
@@ -467,7 +463,7 @@ export function InventoryWorkspace({
           </div>
 
           {view === "jobs" ? (
-            <JobUsesList uses={visibleUses} total={jobUses.length} />
+            <JobUsesPanel uses={jobUses} today={manilaDateKey(today)} search={search} />
           ) : view === "po" ? (
             <>
               <div
@@ -494,7 +490,7 @@ export function InventoryWorkspace({
                 lines={visibleLines}
                 openSku={openSku}
                 onOpen={setOpenSku}
-                onMove={(kind, sku) => setMove({ kind, sku })}
+                onMove={(kind, sku, batchRef) => setMove({ kind, sku, batchRef })}
               />
               {visibleLines.length === 0 && (
                 <div
@@ -755,7 +751,9 @@ export function InventoryWorkspace({
           kind={move.kind}
           items={items}
           moves={moves}
+          batches={batches}
           startSku={move.sku}
+          startBatch={move.batchRef}
           onClose={() => setMove(null)}
           onRecorded={(sku, summary) => {
             toast({

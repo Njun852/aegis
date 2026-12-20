@@ -1,9 +1,9 @@
-import { finishedRows, jobCostingRows, jobCostingTotals, purposeOf, recordsOfJob } from "@/lib/costing";
+import { countedDay, countedRows, jobCostingRows, jobCostingTotals, purposeOf, recordsOfJob } from "@/lib/costing";
 import { isPurchase } from "@/lib/costing-sheets";
 import { saleRecorded } from "@/lib/job-orders";
 import { lineTotal } from "@/lib/purchasing";
 import { formatQuoteDay, manilaDateKey } from "@/lib/quotations";
-import type { CostedJobLine, CostingRecord, JobCosting, JobOrderDocument, JobPurchase, QuoteBillTo, ReceiptDocument } from "@/types";
+import type { CostedJobLine, CostingRecord, JobCosting, JobOrderDocument, JobPurchase, QuoteBillTo, ReceiptDocument, StockBatchDocument } from "@/types";
 
 /**
  * What was bought, worked out from the stored receipts and job orders. Pure
@@ -84,9 +84,7 @@ export function jobCostingOf(
   // A cancelled job charges nothing and waits for nothing: only what was bought for it is left to settle.
   const rows = cancelled
     ? all.filter((row) => row.purchases.length > 0).map((row) => ({ ...row, chargedCents: null, outstandingQty: 0 }))
-    : finishedOn
-      ? finishedRows(all)
-      : all;
+    : countedRows(all, finishedOn);
   const madeOn = manilaDateKey(doc.createdAt);
   return {
     jobOrderRef: doc.ref,
@@ -150,6 +148,7 @@ export function receiptRecords(
           makeModel: job?.vehicle.makeModel ?? sheet?.vehicle ?? "",
           chargeTo: job ? chargeTo(job.billTo) : (sheet?.chargeTo ?? ""),
           drNos: job?.drNos ?? sheet?.drNos ?? [],
+          onShelf: Boolean(line.batchRef),
         };
       }),
   );
@@ -158,20 +157,103 @@ export function receiptRecords(
 /**
  * Everything bought, ever: each supplier invoice's lines on the day received,
  * and the parts of a job order with a PO No. or a cost typed on it but no
- * invoice yet, on the day it was made, and the rest of a finished one's, at
- * the quoted cost, on the day of its sale. Once such a part's invoice is
- * entered its receipt takes its place, so nothing is in twice. Parts taken
- * from stock were bought when they were stocked, and ones only quoted on a
- * job not finished are not bought yet.
+ * invoice yet, on the day it was made, and its other parts, at the quoted
+ * cost, on the day each was ticked or else the day of the job's sale. Once such
+ * a part's invoice is entered its receipt takes its place, so nothing is in
+ * twice. Ones only quoted, not ticked on a job not finished, are not bought
+ * yet. What went into Inventory is marked `onShelf`: it is no cost until it is
+ * used on a job order (`usedFromShelf`), and is here only so that its bill is
+ * not taken for a cost either.
  */
 export function allPurchases(
   receipts: Pick<ReceiptDocument, "ref" | "supplierRef" | "poNumber" | "receiptNo" | "receivedDate" | "lines">[],
   jobs: JobOrderDocument[],
   names: Map<string, string>,
+  batches: ShelfBatch[] = [],
 ): CostingRecord[] {
   const byJob = jobPurchasesOf(receipts, names);
+  const batchOf = new Map(batches.map((batch) => [batch.ref, { poNumber: batch.poNumber ?? "", supplier: batch.supplier }]));
+  // Units a customer brought back were counted on the job they were first used on.
+  const countedBefore = new Set(batches.filter((batch) => batch.source === "customer-return").map((batch) => batch.ref));
   return [
     ...receiptRecords(receipts, names, new Map(jobs.map((job) => [job.ref, job]))),
-    ...jobs.flatMap((job) => recordsOfJob(jobCostingOf(job, byJob.get(job.ref)))),
+    ...deliveredRecords(batches, receipts),
+    ...jobs.flatMap((job) => {
+      const records = recordsOfJob(jobCostingOf(job, byJob.get(job.ref), (ref) => batchOf.get(ref)));
+      return [...records, ...usedFromShelf(job, records, countedBefore)];
+    }),
   ].filter(isPurchase);
+}
+
+export type ShelfBatch = Pick<
+  StockBatchDocument,
+  "ref" | "sku" | "source" | "supplier" | "poNumber" | "documentRef" | "receivedAt" | "quantityReceived" | "unitCostCents"
+>;
+
+/** Goods put in on Inventory with no supplier receipt: on the shelf as a receipt's are, for a bill typed for the delivery to be matched to. */
+function deliveredRecords(batches: ShelfBatch[], receipts: Pick<ReceiptDocument, "lines">[]): CostingRecord[] {
+  const received = new Set(receipts.flatMap((doc) => doc.lines.map((line) => line.batchRef)));
+  return batches
+    .filter((batch) => batch.source === "goods-received" && !received.has(batch.ref))
+    .map((batch): CostingRecord => {
+      const date = manilaDateKey(batch.receivedAt);
+      return {
+        key: batch.ref,
+        receiptRef: batch.ref,
+        source: "invoice",
+        date,
+        day: formatQuoteDay(date),
+        poNumber: batch.poNumber ?? "",
+        supplierRef: "",
+        supplierName: batch.supplier,
+        receiptNo: batch.documentRef,
+        description: batch.sku,
+        qty: batch.quantityReceived,
+        unit: "",
+        unitCostCents: batch.unitCostCents,
+        discount: null,
+        totalCents: batch.quantityReceived * batch.unitCostCents,
+        use: "stock",
+        jobOrderRef: null,
+        jobLineId: null,
+        jobCancelled: false,
+        plate: "",
+        makeModel: "",
+        chargeTo: "",
+        drNos: [],
+        onShelf: true,
+      };
+    });
+}
+
+/**
+ * A job's parts from Inventory, each counted as it is used, however it came
+ * into stock: at what its batches cost, on the day it was ticked, else the day
+ * the job was finished. Where that day was not kept, on the day it left the shelf.
+ */
+function usedFromShelf(job: JobOrderDocument, records: CostingRecord[], countedBefore: Set<string>): CostingRecord[] {
+  const lines = new Map(job.lines.map((line) => [line.id, line]));
+  return records.flatMap((record): CostingRecord[] => {
+    const line = record.source === "stock" && record.jobLineId ? lines.get(record.jobLineId) : undefined;
+    if (!line?.stock) return [];
+    const drawn = line.stock.batches.filter((batch) => !countedBefore.has(batch.batchRef));
+    const qty = drawn.reduce((sum, batch) => sum + batch.quantity, 0);
+    if (qty === 0) return [];
+    const takenOn = manilaDateKey(line.stock.takenAt);
+    const counted = countedDay(line.checked ? (line.checkedOn ?? takenOn) : null, saleRecorded(job) ? (job.costedOn ?? takenOn) : null);
+    if (!counted) return [];
+    const totalCents = drawn.reduce((sum, batch) => sum + batch.quantity * batch.unitCostCents, 0);
+    return [
+      {
+        ...record,
+        key: `${record.key}:used`,
+        source: counted.by,
+        date: counted.on,
+        day: formatQuoteDay(counted.on),
+        qty,
+        unitCostCents: Math.round(totalCents / qty),
+        totalCents,
+      },
+    ];
+  });
 }

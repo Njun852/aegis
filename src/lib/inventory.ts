@@ -79,7 +79,7 @@ export function groupPoStock(lots: PoStock[]): PoStock[] {
 }
 
 /**
- * What the PO No. column says. `label` is the PO used next; `more` counts
+ * What the PO No. column says. `label` is the earliest PO on the shelf; `more` counts
  * the other POs (and stock with none) still on the shelf; `detail` lists them
  * all with what is left of each, for the tooltip.
  */

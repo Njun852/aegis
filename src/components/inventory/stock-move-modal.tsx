@@ -20,11 +20,15 @@ import {
   requiresPoNumber,
   suggestedUnitAmountCents,
 } from "@/lib/inventory";
+import { drawCost, pickedUnits, repick, startingPicks, stockChoices } from "@/lib/inventory-batches";
+import { StockPicker } from "./stock-picker";
 import type {
   InventoryItem,
+  StockBatch,
   StockMove,
   StockMoveKind,
   StockMoveReason,
+  StockPick,
 } from "@/types";
 
 const INITIAL: StockMoveFormState = { error: null };
@@ -34,8 +38,12 @@ export interface StockMoveModalProps {
   items: InventoryItem[];
   /** Movement history, newest first. Only used to suggest recent parties. */
   moves: StockMove[];
+  /** Every batch, for choosing which one a stock out comes from. */
+  batches: StockBatch[];
   /** Pre-selects an item when the dialog was opened from a row or the drawer. */
   startSku?: string;
+  /** The delivery whose row it was opened from. */
+  startBatch?: string;
   onClose: () => void;
   /** Fired once the server confirms the write, with the SKU that moved. */
   onRecorded: (sku: string, summary: string) => void;
@@ -51,7 +59,9 @@ export function StockMoveModal({
   kind,
   items,
   moves,
+  batches,
   startSku,
+  startBatch,
   onClose,
   onRecorded,
 }: StockMoveModalProps) {
@@ -84,12 +94,31 @@ export function StockMoveModal({
   const isNew = !match && typed.length > 0;
   const suggestions = nearMatches(items, name);
 
-  const suggestedCents = suggestedUnitAmountCents(match, reason);
+  const quantityNumber = Number.parseInt(quantity, 10) || 0;
+  // Stock from more than one delivery: the person says which it comes from.
+  const choices = kind === "out" && match ? stockChoices(batches.filter((batch) => batch.sku === match.sku)) : [];
+  const choosing = choices.length > 1;
+  const [chosen, setChosen] = useState<{ sku: string; picks: StockPick[] }>({
+    sku: startSku ?? "",
+    picks: startBatch ? [{ batchRef: startBatch, quantity: 0 }] : [],
+  });
+  const picks = choosing
+    ? repick(chosen.sku === match?.sku ? chosen.picks : [], choices, quantityNumber)
+    : startingPicks(choices, quantityNumber, null);
+  const picked = pickedUnits(picks);
+
+  // Priced from what the units chosen cost, else the item's average.
+  const costOf = (batchRef: string) => choices.find((choice) => choice.batchRef === batchRef)?.unitCostCents ?? 0;
+  const pickedCostCents =
+    picked > 0 ? Math.round(drawCost(picks.map((pick) => ({ ...pick, unitCostCents: costOf(pick.batchRef) }))) / picked) : null;
+  const suggestedCents = suggestedUnitAmountCents(
+    match && pickedCostCents !== null ? { unitCostCents: pickedCostCents } : match,
+    reason,
+  );
   const unitAmount =
     amountDraft ?? (suggestedCents > 0 ? (suggestedCents / 100).toFixed(2) : "");
   const unitAmountCents = parseCents(unitAmount) ?? 0;
 
-  const quantityNumber = Number.parseInt(quantity, 10) || 0;
   const onHand = match?.onHand ?? 0;
   const reorder = match?.reorder ?? 0;
   const target = match?.target ?? 0;
@@ -117,6 +146,7 @@ export function StockMoveModal({
     quantityNumber < 1 ||
     after < 0 ||
     (isNew && kind === "out") ||
+    (choosing && picked !== quantityNumber) ||
     poProblem !== null ||
     (meta.transaction && (unitAmountCents <= 0 || !party.trim()));
 
@@ -213,6 +243,7 @@ export function StockMoveModal({
       >
         <input type="hidden" name="kind" value={kind} />
         <input type="hidden" name="reason" value={reason} />
+        {choosing && <input type="hidden" name="picks" value={JSON.stringify(picks)} />}
 
         <div
           className="flex flex-none items-center gap-3"
@@ -463,6 +494,24 @@ export function StockMoveModal({
               />
             </label>
           </div>
+          {choosing && match && (
+            <div className="flex flex-col gap-1.5">
+              <FieldLabel>Which stock to use</FieldLabel>
+              <StockPicker
+                label={match.name}
+                choices={choices}
+                picks={picks}
+                quantity={quantityNumber}
+                unit={match.unit}
+                onChange={(next) => setChosen({ sku: match.sku, picks: next })}
+              />
+              {quantityNumber > 0 && after >= 0 && picked < quantityNumber && (
+                <span role="status" style={{ fontSize: "11.5px", color: "var(--status-warning)" }}>
+                  {picked === 0 ? "Choose which delivery it comes from." : `${quantityNumber - picked} more needed. Tick another delivery.`}
+                </span>
+              )}
+            </div>
+          )}
           {needsPo && !poNumber.trim() && (
             <span
               className="flex items-center gap-2"

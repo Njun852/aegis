@@ -544,15 +544,21 @@ quotation costing and low stock to draft POs.
   quantity left, unit cost, supplier, delivery note, the movement that opened
   it. Goods received carries the cost paid; a customer return (whose amount is
   a credit, a price) and internal moves come in at the item's average.
-- **Every stock out draws oldest batch first** and stores which batches and at
-  what cost on the movement (`batches`, `costCents`). The item's guarded
+- **A person chooses which batch a stock out uses (20 Dec 2026).** The owner
+  did not want the oldest used by itself. With one batch on hand it is used;
+  with more, `planDraw` refuses until they are picked (`StockPick[]`), and
+  never tops up from a batch nobody chose. Chosen in three places: the
+  quotation line (`batchRef`), **Choose stock** on the job order
+  (`take-stock-modal.tsx`, which can mix batches), and the Stock Out dialog,
+  which starts on the By PO row it was opened from. All use
+  `stockChoices` / `StockPicker`, newest first. The movement stores which
+  batches and at what cost (`batches`, `costCents`). The item's guarded
   `onHand` is still what stops two picks taking the last unit; the batches
-  are decremented with their own guards and re-planned on a lost race, and a
-  failure puts back what was taken.
+  have their own guards, and a lost race puts back what was taken and asks
+  again.
 - **The item is the total:** on hand is the level, value is summed batch by
   batch, `unitCostCents` is now the weighted average (refreshed after every
-  movement), and `nextCostCents` is the oldest open batch's cost. The drawer
-  shows the batches, oldest (next used) first.
+  movement). The drawer shows the batches, newest first.
 - **Existing stock converts itself:** the first read or write of a
   business's Inventory gives each stocked item without batches one opening
   batch (ref `OPEN-<sku>`, insert-only, so repeating it is harmless). Re-seeding
@@ -574,7 +580,7 @@ quotation costing and low stock to draft POs.
 - **PO No. column on the Inventory list:** each item shows where its stock
   on hand was bought (`poStock`, units left per PO, oldest first, built in
   `batchStats` from the open batches; `groupPoStock` and `poColumn` in
-  `src/lib/inventory.ts`). The column shows the PO the next unit comes from,
+  `src/lib/inventory.ts`). The column shows the earliest PO on the shelf,
   "+N" for other POs still on the shelf, and the full list with units left on
   hover. Stock with no PO reads "No PO" rather than being hidden. On a phone
   the PO goes on the line under the item name. Search matches PO numbers.
@@ -650,7 +656,10 @@ Quotation part lines now take their cost from what the part costs today.
 
 - **Sources** (`listCostSources`, `src/lib/dal/quote-costing.ts`), built per
   editor load from the modules the business has: a part with stock on hand
-  costs its **oldest batch** (what the job will use); otherwise the supplier
+  costs the **batch chosen on the line** (`costNow`; empty until one is
+  chosen when there are several), and its supplier fills the line's supplier
+  box. The P.O. box is left to the person: a PO there means it was bought for
+  the job, which Costing counts; otherwise the supplier
   **planning cost** (preferred, else most recently confirmed). Each source
   carries every wording the part is known by, Inventory name and supplier
   wordings, so a receipt's "Inj. washer" finds Inventory's "Injector washer".
@@ -1396,8 +1405,10 @@ left unanswered.
   `takeJobStock` (`src/lib/dal/job-orders.ts`). Every approved part line
   linked to an Inventory item (`sku`, set when the editor fills the cost from
   stock or a linked supplier entry) is taken through `recordStockMove` with
-  the new reason **Used on job order** (`documentRef` the JO), oldest batch
-  first. It posts nothing to the ledger: the sale is the booking's.
+  the new reason **Used on job order** (`documentRef` the JO), from the batch
+  chosen on the quotation. With several on hand and none chosen, or too few
+  left of it, the part waits and the job order asks. Choosing another batch on
+  the quotation later swaps the stock (`keepsStock`). It posts nothing to the ledger: the sale is the booking's.
 - **On the line:** `stock` (movement, quantity, batches drawn, their cost,
   when). That cost is the line's actual cost. The old empty
   `actualCostCents` is gone (old documents still carry `null`, unread).
@@ -1505,8 +1516,8 @@ lines. Finance is unchanged (one bill per receipt).
   for there**: it is the quotation's, with its discount. A part quoted without
   one cannot be ticked; the dialog links to the quotation to add it, and the
   job order follows. A purchase that cost something else is corrected by
-  clicking it afterwards. **The supplier may be left blank**: nothing is recorded as bought, and the part is costed when the job is
-  finished. "Add supplier invoice" under the part enters it later. Ticked again,
+  clicking it afterwards. **The supplier may be left blank**: nothing is recorded as bought, and the part is costed on the day it is
+  ticked. "Add supplier invoice" under the part enters it later. Ticked again,
   it shows what was entered, to be kept or changed (`savePurchaseDetails`:
   refused once billed, and a part sharing a receipt moves to one of its own).
   A part from stock asks too, starting on what its batch says
@@ -1517,7 +1528,29 @@ lines. Finance is unchanged (one bill per receipt).
   no stock), so the price book and Finance's unbilled receipts follow. A new
   supplier name is added; a part already entered is refused; a repeated invoice
   number is asked about. These actions need Quotations, not Costing.
-- **Finishing the job costs its parts** (Dec 2026). Finishing sets
+- **Ticking a part costs it** (20 Dec 2026): parts are often ordered before the
+  car arrives, so a ticked part with no supplier entered counts in Costing and
+  Finance from the day it was ticked (`JobOrderLine.checkedOn`, source
+  `checked`, "Checked"), at its quoted cost, with the job order still open.
+  Unticking takes it out; its invoice entered later replaces it on the same day;
+  finishing does not move it, unless the sale is dated earlier. Parts waiting
+  for stock are still left out. Parts ticked before this have no `checkedOn` and
+  count when the job is finished; ticking them again counts them that day. The
+  DR No. is still only asked for when finishing.
+- **Parts from Inventory count when used** (20 Dec 2026, the owner's choice): in
+  Finance, stock is no cost while it is on the shelf, however it came in
+  (received on Suppliers, put in on Inventory, opening stock). Each part counts
+  in cost of sales as it is checked on a job order (or the job finished), at its
+  batch's cost (`usedFromShelf`). What was stocked is marked `onShelf`:
+  `settleCosts` counts neither it nor its bill, only what the bill says beyond
+  it. A bill typed for a delivery put in on Inventory needs the same supplier
+  and number to be matched, else it counts as well. Receipt lines with no batch
+  (cost-only, and everything imported on 8 Dec) still count the day received; the
+  same goods added to Inventory later would count again as used. Parts checked
+  before the day was kept go by the day they left the shelf. **Not counted:**
+  stock taken out with no job order (Picked for booking, Damaged / write-off).
+  `/costing` still lists stock bought and used.
+- **Finishing the job costs its other parts** (Dec 2026). Finishing sets
   `costedOn`, the sale's date, when the business has Costing. Every part with no
   purchase entered then counts in Costing and Finance as bought on that day
   (source `used`, "Job finished"), at its quoted cost. Voiding the
@@ -1557,7 +1590,10 @@ lines. Finance is unchanged (one bill per receipt).
   the paper Inventory form. Columns, filters and rows are in one pure file
   (`src/lib/costing-sheets.ts`) read by the screen, the Excel files
   (`costing-sheets-xlsx.ts`) and the PDFs (`costing-sheets-pdf.tsx`), served by
-  `/api/costing/sheet`. Purchases are what was bought: receipts, a PO No. on
+  `/api/costing/sheet`. Since 20 Dec 2026 Inventory's **Used on jobs** is on the
+  same paper form (`InventoryForm`, `jobUsesShown`), over any days, with Print
+  (a preview, then the printer; `/api/inventory/used`). Parts put back in stock
+  are left off, and the cost is under the form, never printed. Purchases are what was bought: receipts, a PO No. on
   the quotation (dated when the job order was made), or a part used on a
   finished job (dated when finished); stock taken and parts only quoted are left out. The
   Inventory form is every stock movement; its plate and in-charge come from the
@@ -1812,8 +1848,9 @@ Standing report. The owner's July 2026 spreadsheet is the model.
 - **Cost of sales is the costing sheet.** The owner asked for Costing to fill
   it by itself, so every purchase counts on the day bought, billed or not:
   supplier receipts' lines, a job order's parts with a PO No. but no invoice
-  yet, and a finished job's other parts on the day it was finished (`allPurchases`, `src/lib/purchase-records.ts`).
-  Parts from stock were counted when stocked; quoted ones are not bought.
+  yet, its other parts on the day each was ticked, and the rest on the day the job was finished (`allPurchases`, `src/lib/purchase-records.ts`).
+  Parts from Inventory count when checked, not when stocked; quoted ones are
+  not bought.
   A bill for one of those purchases is what is owed, not a second cost:
   `settleCosts` (`src/lib/cost-of-sales.ts`) counts only what it says beyond
   the sheet. A bill is for a purchase when made from its receipt, when the

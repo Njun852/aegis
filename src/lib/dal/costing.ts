@@ -91,7 +91,7 @@ function monthDays(month: string): { from: DateKey; to: DateKey } {
 }
 
 /**
- * One month of costing: its purchases, and the job orders made or finished in
+ * One month of costing: its purchases, and the job orders made, ticked or finished in
  * it, or bought for in it, each with everything bought for it in any month.
  */
 export async function loadCosting(wanted: string | null, now = new Date()): Promise<CostingData> {
@@ -101,12 +101,20 @@ export async function loadCosting(wanted: string | null, now = new Date()): Prom
   return { month, months: months.includes(month) ? months : [...months, month].sort().reverse(), records, jobs };
 }
 
-/** Every part bought, or on a job order made or finished, over a range of days, and those jobs. */
+/** Every part bought, or on a job order made, ticked or finished, over a range of days, and those jobs. */
 async function loadParts(from: DateKey, to: DateKey): Promise<{ records: CostingRecord[]; jobs: JobCosting[] }> {
   const jobCollection = await jobOrders();
   const [{ records: bought, jobs: boughtFor }, made] = await Promise.all([
     loadRecords(from, to),
-    jobCollection.find({ $or: [{ createdAt: dayBounds(from, to) }, { costedOn: { $gte: from, $lte: to } }] }).toArray(),
+    jobCollection
+      .find({
+        $or: [
+          { createdAt: dayBounds(from, to) },
+          { costedOn: { $gte: from, $lte: to } },
+          { lines: { $elemMatch: { checkedOn: { $gte: from, $lte: to } } } },
+        ],
+      })
+      .toArray(),
   ]);
 
   const docs = new Map([...boughtFor, ...made.map((doc) => [doc.ref, doc] as const)]);
@@ -114,7 +122,7 @@ async function loadParts(from: DateKey, to: DateKey): Promise<{ records: Costing
     // A job of labor alone has no parts to check, and a cancelled one only matters if something was bought for it.
     .filter((job) => job.rows.length > 0 && (!job.cancelled || job.rows.some((row) => row.purchases.length > 0)));
 
-  // A job's parts with no invoice of their own sit on the day it was made, or finished; its purchases on the day of each.
+  // A job's parts with no invoice of their own sit on the day it was made, or each was ticked, or it was finished; its purchases on the day of each.
   const open = jobs.flatMap(recordsOfJob).filter((record) => record.date >= from && record.date <= to);
   return { records: [...open, ...bought].sort((a, b) => b.date.localeCompare(a.date)), jobs };
 }

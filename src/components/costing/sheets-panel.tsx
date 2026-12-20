@@ -6,16 +6,15 @@ import { INPUT } from "@/components/forms/form-kit";
 import { Button, Icon } from "@/components/ui";
 import { quickRanges } from "@/lib/account-periods";
 import {
-  INVENTORY_COLUMNS,
   MOVE_FILTERS,
   filterStockRows,
-  inventoryCells,
   rangeHeading,
   rangeProblem,
   type MoveFilter,
 } from "@/lib/costing-sheets";
+import { InventoryForm } from "./inventory-form";
 import { CARD, Chip } from "./records-panel";
-import type { DateKey, InventorySheet, StockSheetRow } from "@/types";
+import type { DateKey, InventorySheet } from "@/types";
 
 export interface SheetQuery {
   from: DateKey;
@@ -114,7 +113,7 @@ export function SheetsPanel({
       </div>
 
       <div style={{ opacity: loading ? 0.6 : 1 }}>
-        <InventoryTable rows={stock} range={rangeHeading(from, to)} empty={total === 0 ? "No stock moved in these days." : "No rows match."} />
+        <InventoryForm rows={stock} range={rangeHeading(from, to)} empty={total === 0 ? "No stock moved in these days." : "No rows match."} />
       </div>
 
       <span className="flex items-start gap-1.5" style={{ fontSize: "11px", color: "var(--text-muted)", textWrap: "pretty" }}>
@@ -126,59 +125,4 @@ export function SheetsPanel({
   );
 }
 
-/** The paper form on the screen. */
-function InventoryTable({ rows, range, empty }: { rows: StockSheetRow[]; range: string; empty: string }) {
-  return (
-    <div className="overflow-x-auto">
-      <div style={{ ...PAPER, maxWidth: 860, minWidth: 760, margin: "0 auto", padding: "18px 22px 24px" }}>
-        <div style={{ textAlign: "center", fontSize: "13px", lineHeight: 1.5, marginBottom: 12 }}>
-          {range}
-          <div style={{ fontSize: "15px" }}>Inventory</div>
-        </div>
-        <table style={TABLE}>
-          <colgroup>
-            {["13%", "31%", "10%", "11%", "17%", "18%"].map((width, i) => (
-              <col key={i} style={{ width }} />
-            ))}
-          </colgroup>
-          <thead>
-            <tr>
-              {INVENTORY_COLUMNS.map((header, i) => (
-                <th key={header} scope="col" style={{ ...FORM_CELL, height: 58, verticalAlign: "top", fontWeight: 400, textAlign: i < 2 ? "center" : "left" }}>
-                  {header}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.ref}>
-                {inventoryCells(row).map((cell, i) => (
-                  <td key={i} style={{ ...FORM_CELL, height: 32, textAlign: i === 1 ? "left" : "center" }}>
-                    {cell}
-                  </td>
-                ))}
-              </tr>
-            ))}
-            {rows.length === 0 && (
-              <tr>
-                <td colSpan={INVENTORY_COLUMNS.length} style={{ ...FORM_CELL, height: 60, textAlign: "center", color: "#666" }}>
-                  {empty}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
 const LABEL: CSSProperties = { fontSize: "11px", color: "var(--text-muted)" };
-
-/** A sheet of paper, the same in either theme, since it is what prints. */
-const PAPER: CSSProperties = { background: "#fff", color: "#111" };
-
-const TABLE: CSSProperties = { width: "100%", borderCollapse: "collapse", tableLayout: "fixed", fontSize: "12.5px", fontVariantNumeric: "tabular-nums" };
-
-const FORM_CELL: CSSProperties = { border: "1px solid #111", padding: "4px 8px", overflowWrap: "anywhere" };

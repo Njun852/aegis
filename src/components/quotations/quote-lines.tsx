@@ -14,9 +14,9 @@ import {
   parseQty,
   priceFromCost,
 } from "@/lib/quotations";
-import { CELL, ColumnLabel, NUMBER_CELL, Panel } from "@/components/forms/form-kit";
+import { CELL, ColumnLabel, NUMBER_CELL, Panel, SELECT } from "@/components/forms/form-kit";
 import { discountInput, readNetCost } from "@/lib/purchasing";
-import { checkLineCost, findCostSource, markupOf, type CostCheck } from "@/lib/quote-costing";
+import { checkLineCost, costNow, findCostSource, markupOf, supplierOnChoice, type CostCheck } from "@/lib/quote-costing";
 import type { QuoteCostSource, QuoteLine, QuoteLineOrigin, QuotePriceItem, QuoteSection } from "@/types";
 
 /** A line as the editor holds it: the numbers kept as typed until the save reads them. */
@@ -52,6 +52,8 @@ export interface QuoteLinesProps {
   markupPercent: number;
   /** A line with no cost says so, as one with no price does. */
   costNeeded: boolean;
+  /** Its job order, which has taken the parts already. */
+  jobOrderRef: string | null;
   onChange: (lines: EditorLine[]) => void;
 }
 
@@ -64,6 +66,7 @@ export function QuoteLines({
   costSources,
   markupPercent,
   costNeeded,
+  jobOrderRef,
   onChange,
 }: QuoteLinesProps) {
   const known = priceItems.filter((item) => item.section === section);
@@ -78,7 +81,7 @@ export function QuoteLines({
       key: `cost-${source.label}`,
       icon,
       title: source.label,
-      detail: `Cost ${formatAmount(source.costCents)}`,
+      detail: costRange(source),
       tag: source.sku ?? undefined,
     })),
   ];
@@ -98,42 +101,73 @@ export function QuoteLines({
         change.lessText = discountInput(match.costLess);
       }
     }
-    // The cost comes from what the part costs now when it is on record:
-    // stock on hand, else the supplier. It replaces a remembered cost, which
-    // may be months old, but never one the person typed by hand.
+    // The cost comes from what the part costs now when it is on record: the
+    // stock chosen, else the supplier. It replaces a remembered cost, which
+    // may be months old, but never one the person typed by hand. With stock
+    // from several deliveries it stays empty until one is chosen.
     const source = findCostSource(description, costSources);
     const typedByHand = line.costText.trim() !== "" && !line.costNote;
     if (source && !typedByHand) {
-      change.costText = amountInput(source.costCents);
+      const kept = line.sku === source.sku ? (line.batchRef ?? null) : null;
+      const now = costNow(source, kept);
+      change.costText = now ? amountInput(now.costCents) : "";
       // The same cost filled again as the wording is finished keeps its discount.
       if (change.costText !== line.costText) change.lessText = "";
-      change.costNote = source.note;
+      change.costNote = now?.note ?? "";
       change.sku = source.sku;
-      change.supplier = source.supplierName;
+      change.batchRef = now ? now.batchRef : kept;
+      // Still the same stock, so a supplier corrected by hand stays.
+      const same = now !== null && now.batchRef !== null && now.batchRef === kept;
+      change.supplier = (same && line.supplier) || (now?.supplierName ?? "");
       if ((change.unit ?? line.unit).trim() === "") change.unit = source.unit;
-    } else if (!source && line.costNote && change.costText === undefined) {
+    } else if (!source && (line.costNote || (line.sku && !typedByHand)) && change.costText === undefined) {
       // The wording no longer names the part the cost was filled from.
       change.costText = "";
       change.lessText = "";
       change.costNote = "";
       change.sku = null;
+      change.batchRef = null;
       change.supplier = "";
     }
     patch(line.id, change);
   };
 
   /** Takes the cost on record, and with `reprice` the price at the markup over it. */
-  const takeCurrentCost = (line: EditorLine, source: QuoteCostSource, reprice: boolean) =>
+  const takeCurrentCost = (line: EditorLine, { source, batchRef }: CostCheck, reprice: boolean) =>
     patch(line.id, {
       costText: amountInput(source.costCents),
       lessText: "",
       costNote: source.note,
       sku: source.sku,
+      batchRef,
       ...(source.supplierName ? { supplier: source.supplierName } : {}),
       ...(reprice
         ? { priceText: amountInput(priceFromCost(source.costCents, markupPercent)), origin: "typed" as const }
         : {}),
     });
+
+  /** Takes the line from the delivery chosen, with its cost and supplier, or from none: then both are the person's to write. */
+  const chooseStock = (line: EditorLine, source: QuoteCostSource, batchRef: string | null) => {
+    const now = batchRef ? costNow(source, batchRef) : null;
+    if (now) {
+      patch(line.id, {
+        costText: amountInput(now.costCents),
+        lessText: "",
+        costNote: now.note,
+        sku: source.sku,
+        batchRef,
+        supplier: supplierOnChoice(line, source, now.supplierName),
+        ...(line.unit.trim() === "" ? { unit: source.unit } : {}),
+      });
+    } else {
+      patch(line.id, {
+        sku: null,
+        batchRef: null,
+        supplier: supplierOnChoice(line, source, ""),
+        ...(line.costNote ? { costText: "", lessText: "", costNote: "" } : {}),
+      });
+    }
+  };
 
   const add = () => {
     const line = emptyLine(section);
@@ -199,10 +233,12 @@ export function QuoteLines({
             const loss =
               typeof price === "number" && typeof cost === "number" && price < cost;
             const markup = typeof price === "number" && typeof cost === "number" ? markupOf(price, cost) : null;
+            const onRecord = section === "parts" && described ? findCostSource(line.description, costSources) : null;
+            const stock = onRecord && onRecord.batches.length > 0 ? onRecord : null;
             const check =
               described && price !== undefined && cost !== undefined
                 ? checkLineCost(
-                    { section, description: line.description, unitPriceCents: price, costCents: cost, costLess: read?.less },
+                    { section, description: line.description, unitPriceCents: price, costCents: cost, costLess: read?.less, batchRef: line.batchRef },
                     costSources,
                   )
                 : null;
@@ -227,7 +263,16 @@ export function QuoteLines({
                   {note && described && (
                     <span style={{ fontSize: "10.5px", color: note.color, paddingLeft: 2 }}>{note.text}</span>
                   )}
-                  {line.costNote && described && typeof cost === "number" && (
+                  {stock && (
+                    <StockSelect
+                      line={line}
+                      source={stock}
+                      qty={qty}
+                      jobOrderRef={jobOrderRef}
+                      onChoose={(batchRef) => chooseStock(line, stock, batchRef)}
+                    />
+                  )}
+                  {!stock && line.costNote && described && typeof cost === "number" && (
                     <span style={{ fontSize: "10.5px", color: "var(--text-muted)", paddingLeft: 2 }}>
                       Cost: {line.costNote}
                     </span>
@@ -363,8 +408,8 @@ export function QuoteLines({
                     check={check}
                     markupPercent={markupPercent}
                     priceCents={typeof price === "number" ? price : null}
-                    onUseCost={() => takeCurrentCost(line, check.source, false)}
-                    onReprice={() => takeCurrentCost(line, check.source, true)}
+                    onUseCost={() => takeCurrentCost(line, check, false)}
+                    onReprice={() => takeCurrentCost(line, check, true)}
                   />
                 )}
               </div>
@@ -379,6 +424,84 @@ export function QuoteLines({
         </Button>
       </div>
     </Panel>
+  );
+}
+
+/** "Cost 500.00", or "Cost 500.00 to 540.00" when the deliveries on hand differ. */
+function costRange(source: QuoteCostSource): string {
+  const costs = source.batches.length ? source.batches.map((batch) => batch.unitCostCents) : [source.costCents];
+  const [low, high] = [Math.min(...costs), Math.max(...costs)];
+  return low === high ? `Cost ${formatAmount(low)}` : `Cost ${formatAmount(low)} to ${formatAmount(high)}`;
+}
+
+const NO_STOCK = "none";
+
+/**
+ * Which delivery in stock the part is to come from, under its description.
+ * Never chosen for the person when there is more than one. Internal, like the
+ * cost it sets.
+ */
+function StockSelect({
+  line,
+  source,
+  qty,
+  jobOrderRef,
+  onChoose,
+}: {
+  line: EditorLine;
+  source: QuoteCostSource;
+  qty: number | undefined;
+  jobOrderRef: string | null;
+  /** Null for a part that is not to come from stock. */
+  onChoose: (batchRef: string | null) => void;
+}) {
+  const linked = line.sku === source.sku;
+  const only = source.batches.length === 1 ? source.batches[0].batchRef : "";
+  const value = !line.sku ? NO_STOCK : linked ? line.batchRef || only : "";
+  const chosen = source.batches.find((batch) => batch.batchRef === value);
+  // Chosen, but nothing is left of it: used by another job, or by this one's own job order.
+  const usedUp = linked && Boolean(line.batchRef) && !chosen;
+  const asking = !jobOrderRef && (value === "" || usedUp);
+  let hint: string | null = null;
+  if (usedUp && !jobOrderRef) hint = "None left of the stock chosen. Choose another.";
+  else if (chosen && !jobOrderRef && qty !== undefined && qty > chosen.left) {
+    hint = `Only ${chosen.left} left of it. Choose stock with enough, or choose the rest on the job order.`;
+  }
+  return (
+    <>
+      <select
+        aria-label={`Stock to use for ${line.description}`}
+        title="Which delivery in stock it comes from. Never printed for the customer."
+        style={{
+          ...SELECT,
+          fontSize: "11.5px",
+          padding: "4px 28px 4px 8px",
+          textOverflow: "ellipsis",
+          border: `1px dashed ${asking ? "var(--status-warning)" : "var(--border-default)"}`,
+          backgroundColor: asking ? "var(--status-warning-soft)" : "var(--gray-25)",
+        }}
+        value={value}
+        onChange={(event) => onChoose(event.target.value === NO_STOCK ? null : event.target.value)}
+      >
+        {value === "" && (
+          <option value="" disabled>
+            {jobOrderRef ? `Stock as taken on ${jobOrderRef}` : "Choose which stock to use"}
+          </option>
+        )}
+        {usedUp && (
+          <option value={value} disabled>
+            {line.costNote?.replace(/^Stock: /, "") || "The stock chosen before"} · none left
+          </option>
+        )}
+        {source.batches.map((batch) => (
+          <option key={batch.batchRef} value={batch.batchRef}>
+            {batch.label} · {batch.left} left · {formatAmount(batch.unitCostCents)}
+          </option>
+        ))}
+        <option value={NO_STOCK}>Not from stock</option>
+      </select>
+      {hint && <span style={{ fontSize: "10.5px", color: "var(--status-warning)", paddingLeft: 2, textWrap: "pretty" }}>{hint}</span>}
+    </>
   );
 }
 

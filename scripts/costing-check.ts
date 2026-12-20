@@ -31,7 +31,7 @@ import {
   parseDrNos,
   purposeProblem,
   recordTotals,
-  finishedRows,
+  countedRows,
   recordsOfJob,
   searchJobs,
   tidyPurpose,
@@ -43,6 +43,8 @@ import {
   PURCHASE_COLUMNS,
   filterStockRows,
   inventoryCells,
+  jobUseRow,
+  jobUsesShown,
   isPurchase,
   layOutForm,
   purchaseValues,
@@ -58,7 +60,7 @@ import { jobOrderCosting, lineCost, linesToTake, stockStateOf, uncheckedParts } 
 import { discountInput, discountLabel, lineTotal, netCost, readDiscount } from "@/lib/purchasing";
 import { readPurpose } from "@/lib/purchase-purpose";
 import { buildXlsx } from "@/lib/xlsx";
-import type { CostedJobLine, CostingRecord, JobChoice, JobCosting, JobPurchase, StockSheetRow } from "@/types";
+import type { CostedJobLine, CostingRecord, JobChoice, JobCosting, JobPartUse, JobPurchase, StockSheetRow } from "@/types";
 
 // ---- DR numbers, as the old sheet wrote them ---------------------------------------
 
@@ -304,7 +306,7 @@ console.log("  ok    a new job order's parts are in Costing at once: from stock,
 
 // ---- Finishing costs every part used ---------------------------------------------------------
 
-const usedRows = finishedRows(
+const usedRows = countedRows(
   jobCostingRows(
     [
       jobLine({ id: "quoted" }),
@@ -318,11 +320,12 @@ const usedRows = finishedRows(
     ],
     [],
   ),
+  "2026-12-19",
 );
-assert.deepEqual(usedRows.filter((row) => row.used).map((row) => row.key), ["quoted"], "only a part counted nowhere else");
+assert.deepEqual(usedRows.filter((row) => row.counted).map((row) => row.key), ["quoted"], "only a part counted nowhere else");
 assert.equal(usedRows.find((row) => row.key === "quoted")!.status, "matched", "no longer Not bought yet");
 assert.equal(usedRows.find((row) => row.key === "waiting")!.status, "no-purchase", "its stock was counted when it was bought");
-assert.equal(jobCostingTotals(usedRows.filter((row) => row.used)).estimated, false);
+assert.equal(jobCostingTotals(usedRows.filter((row) => row.counted)).estimated, false);
 assert.deepEqual(
   recordsOfJob(costingOf(usedRows, { finishedOn: "2026-12-19" })).map((entry) => [entry.jobLineId, entry.source, entry.date, entry.totalCents]),
   [
@@ -336,6 +339,36 @@ assert.deepEqual(
   "on the day of the sale; the rest stay where they were",
 );
 console.log("  ok    finishing a job order costs each part used once, on the day of the sale");
+
+// ---- Ticking a part costs it, with the job order still open ------------------------------------
+
+const inHand = { checked: true, checkedOn: "2026-12-10" };
+const tickedLines = [
+  jobLine({ id: "ticked", ...inHand }),
+  jobLine({ id: "later", checked: true, checkedOn: "2026-12-12" }),
+  jobLine({ id: "open" }),
+  jobLine({ id: "before", checked: true }),
+  jobLine({ id: "unticked", checked: false, checkedOn: "2026-12-10" }),
+  jobLine({ id: "bought", ...inHand, purchases: [bought({})] }),
+  jobLine({ id: "po", ...inHand, po: "23828" }),
+  jobLine({ id: "shelf", ...inHand, sku: "SKU-1", stock }),
+  jobLine({ id: "waiting", ...inHand, sku: "SKU-2" }),
+  jobLine({ id: "unknown", ...inHand, quotedCostCents: null }),
+];
+const countedOf = (finishedOn: string | null) =>
+  recordsOfJob(costingOf(countedRows(jobCostingRows(tickedLines, []), finishedOn), { finishedOn }))
+    .filter((entry) => entry.source === "checked" || entry.source === "used")
+    .map((entry) => [entry.jobLineId, entry.source, entry.date, entry.totalCents]);
+const tickedOnly = [["ticked", "checked", "2026-12-10", 240_000], ["later", "checked", "2026-12-12", 240_000]];
+assert.deepEqual(countedOf(null), tickedOnly, "each on the day it was ticked; nothing counted elsewhere is in twice");
+assert.deepEqual(
+  countedOf("2026-12-19"),
+  [...tickedOnly, ["open", "used", "2026-12-19", 240_000], ["before", "used", "2026-12-19", 240_000], ["unticked", "used", "2026-12-19", 240_000]],
+  "finishing moves none of them, and counts the rest",
+);
+assert.deepEqual(countedOf("2026-12-11")[1], ["later", "used", "2026-12-11", 240_000], "ticked after the day of the sale, it was used by that day");
+assert.equal(jobStage({ cancelled: false, rows: countedRows(jobCostingRows([jobLine(inHand)], []), null) }), "done", "ticked, it is no longer Not bought yet");
+console.log("  ok    a ticked part is in Costing that day, before the job order is finished");
 
 assert.deepEqual(
   uncheckedParts([jobLine({ checked: true }), jobLine({ id: "b" }), jobLine({ id: "c", section: "labor" })]).map((entry) => entry.id),
@@ -486,9 +519,27 @@ assert.equal(moveRefs("all", "lar 8681"), "MV-1", "a plate however it is spaced"
 assert.equal(moveRefs("all", "gino"), "MV-1");
 assert.equal(moveRefs("all", "-"), "MV-1,MV-2", "a dash is in both document numbers");
 
+// Inventory's Used on jobs, on the same form.
+const partUse = (over: Partial<JobPartUse>): JobPartUse => ({
+  moveRef: "MV-10", sku: "SKU-1", description: "Oil filter C-110", quantity: 1, unit: "PC", costCents: 89_00, occurredAt: "2026-11-09T02:00:00.000Z", when: "",
+  jobOrderRef: "JO-1", jobStatus: "Open", customer: "Juan Cruz", plate: "LAJ 1200", makeModel: "Hilux", technician: "Gino", returned: false, ...over,
+});
+const partUses = [
+  partUse({ moveRef: "MV-13", occurredAt: "2026-11-09T16:30:00.000Z" }), // past midnight in Manila: the 10th
+  partUse({ moveRef: "MV-12", occurredAt: "2026-11-09T05:00:00.000Z", plate: " ", technician: "" }),
+  partUse({ moveRef: "MV-11", occurredAt: "2026-11-09T04:00:00.000Z", returned: true }),
+  partUse({}),
+];
+const usedOn = (from: string, to: string, search = "") => jobUsesShown(partUses, { from, to, search });
+assert.deepEqual(usedOn("2026-11-09", "2026-11-09").shown.map((use) => use.moveRef), ["MV-10", "MV-12"], "the Manila day, oldest first, without what was put back");
+assert.equal(usedOn("2026-11-09", "2026-11-09").returned, 1);
+assert.deepEqual(usedOn("2026-11-01", "2026-11-30", "laj1200").shown.map((use) => use.moveRef), ["MV-10", "MV-13"]);
+assert.deepEqual(inventoryCells(jobUseRow(partUses[3])), ["11/09/2026", "Oil filter C-110", "1 PC", "S/O", "LAJ 1200", "Gino"], "as the paper is filled in");
+assert.deepEqual(inventoryCells(jobUseRow(partUses[1])).slice(4), ["Juan Cruz", ""], "the customer when there is no plate; blank to sign");
+
 assert.deepEqual(
-  (["invoice", "quotation", "typed", "used", "stock", "quoted", "none"] as const).filter((source) => isPurchase({ source })),
-  ["invoice", "quotation", "typed", "used"],
+  (["invoice", "quotation", "typed", "checked", "used", "stock", "quoted", "none"] as const).filter((source) => isPurchase({ source })),
+  ["invoice", "quotation", "typed", "checked", "used"],
   "only what was bought",
 );
 assert.deepEqual(Object.values(purchaseValues(records[0])).length, PURCHASE_COLUMNS.length);

@@ -19,8 +19,7 @@ const MAX_SUPPLIER_MATCHES = 6;
  * Asked when a part is ticked on the job order: who it was bought from, and
  * the PO and invoice it was bought on. Saving records the purchase and ticks
  * the part; closing leaves it unticked. With no supplier the part is only
- * ticked, and finishing the job order puts its cost in Costing
- * (`finishedRows`).
+ * ticked, and its cost is in Costing from that day (`countedRows`).
  *
  * The cost is never asked here: it is the quotation's. A part quoted without
  * one is sent back there for it.
@@ -152,7 +151,8 @@ export function CheckModal({
               supplierName: supplier,
               poNumber,
               receiptNo,
-              date: finishedOn ?? todayKey,
+              // Counted already: its invoice takes its place on the same day.
+              date: row.counted?.on ?? finishedOn ?? todayKey,
               lines: [
                 {
                   jobLineId: row.lineId,
@@ -226,7 +226,9 @@ export function CheckModal({
                 ? "New: added to Suppliers when saved."
                 : supplierNeeded
                   ? undefined
-                  : "Leave blank if there is no supplier invoice. Its cost still goes into Costing when the job is finished."
+                  : row.uncounted
+                    ? "Leave blank if there is no supplier invoice. Its cost still goes into Costing once checked."
+                    : "Leave blank if there is no supplier invoice."
           }
           className="relative"
         >

@@ -30,6 +30,7 @@ import {
   jobOrderLabel,
   saleNumber,
   saleRecorded,
+  keepsStock,
   linesToTake,
   stockStateOf,
   usedForLabel,
@@ -45,7 +46,7 @@ import {
   statusFromWork,
 } from "@/lib/booking-flow";
 import { readNetCost } from "@/lib/purchasing";
-import { applyCostSources, checkLineCost, findCostSource, markupOf } from "@/lib/quote-costing";
+import { applyCostSources, checkLineCost, costNow, findCostSource, markupOf, supplierOnChoice } from "@/lib/quote-costing";
 import { draftLinesFromRead, parseQuotePhotoRead } from "@/lib/quote-photo";
 import {
   addDays,
@@ -537,7 +538,8 @@ const sources: QuoteCostSource[] = [
     unit: "pc",
     costCents: 50_000,
     kind: "stock",
-    note: "Oldest batch in stock (4 on hand)", supplierName: "",
+    note: "Stock: PO 37321", supplierName: "",
+    batches: [{ batchRef: "BT-1", label: "PO 37321", supplier: "Sanden", left: 4, unitCostCents: 50_000 }],
   },
   {
     keys: ["engine support aftermarket"],
@@ -547,6 +549,7 @@ const sources: QuoteCostSource[] = [
     costCents: 160_000,
     kind: "supplier",
     note: "Supplier A · Oct 02, 2026", supplierName: "",
+    batches: [],
   },
 ];
 
@@ -601,7 +604,47 @@ assert.equal(
   null,
   "a cost less its discount is not a cost that has gone up",
 );
-assert.equal(costedDraft[0].costNote, "Oldest batch in stock (4 on hand)", "and says where the cost came from");
+assert.equal(costedDraft[0].costNote, "Stock: PO 37321", "and says where the cost came from");
+assert.equal(costedDraft[0].batchRef, "BT-1", "the only delivery on hand needs no choosing");
+
+// Two deliveries of the same part at different costs: the person chooses.
+const twoLots: QuoteCostSource[] = [
+  { ...sources[0], costCents: 54_000, batches: [{ batchRef: "BT-2", label: "PO 37415", supplier: "", left: 10, unitCostCents: 54_000 }, ...sources[0].batches] },
+];
+assert.equal(costNow(twoLots[0], null), null, "no cost is assumed while none is chosen");
+assert.equal(costNow(twoLots[0], "BT-2")?.costCents, 54_000);
+assert.equal(costNow(twoLots[0], "BT-1")?.note, "Stock: PO 37321");
+assert.equal(costNow(twoLots[0], "BT-0"), null, "nor once the one chosen is used up");
+const [unchosen] = applyCostSources([line("parts", "Injector washers", 4, null)], twoLots);
+assert.deepEqual([unchosen.sku, unchosen.costCents, unchosen.batchRef], ["SKU-1001", null, undefined], "a draft is linked, and left for a person to choose");
+const washer = { section: "parts", description: "Injector washers", unitPriceCents: 75_000, costCents: 50_000 } as const;
+assert.equal(checkLineCost({ ...washer, batchRef: "BT-1" }, twoLots), null, "a dearer delivery is no warning for a line from the other");
+assert.equal(checkLineCost(washer, twoLots), null);
+assert.equal(checkLineCost({ ...washer, batchRef: "BT-2" }, twoLots)?.source.costCents, 54_000);
+
+assert.equal(costNow(twoLots[0], "BT-1")?.supplierName, "Sanden", "the supplier is the one the chosen stock came from");
+assert.equal(costedDraft[0].supplier, "Sanden");
+const choosing = (supplier: string, batchRef: string | null, chosen: string) => supplierOnChoice({ supplier, batchRef }, twoLots[0], chosen);
+assert.equal(choosing("Typed", null, "Sanden"), "Sanden", "choosing stock fills in who it came from");
+assert.equal(choosing("Sanden", "BT-1", ""), "", "a name filled in from other stock does not stay on");
+assert.equal(choosing("Typed", "BT-1", ""), "Typed", "one a person typed does");
+
+const heldFrom = (...refs: string[]) => ({
+  sku: "SKU-1001",
+  qty: 2,
+  batchRef: "BT-1",
+  stock: {
+    moveRef: "MV-1", quantity: 2, costCents: 1, takenAt: new Date(), returnMoveRef: null,
+    batches: refs.map((batchRef) => ({ batchRef, quantity: 1, unitCostCents: 1 })),
+  },
+});
+const chosenNow = (batchRef: string | null, qty = 2) => ({ sku: "SKU-1001", qty, batchRef });
+assert.equal(keepsStock(heldFrom("BT-1"), chosenNow("BT-1")), true, "saved with nothing changed, the stock stays");
+assert.equal(keepsStock(heldFrom("BT-1", "BT-2"), chosenNow("BT-1")), true, "also when the job order mixed two");
+assert.equal(keepsStock(heldFrom("BT-1"), chosenNow(null)), true);
+assert.equal(keepsStock(heldFrom("BT-1"), chosenNow("BT-2")), false, "another delivery chosen puts it back and takes that one");
+assert.equal(keepsStock(heldFrom("BT-2"), chosenNow("BT-2")), true, "unless that is the one it came from");
+assert.equal(keepsStock(heldFrom("BT-1"), chosenNow("BT-1", 3)), false);
 assert.equal(costedDraft[1].unitPriceCents, 240_000, "a price already on the line is never changed");
 assert.equal(costedDraft[1].costCents, 160_000);
 assert.equal(costedDraft[2].costCents, null, "a part with nothing on record stays uncosted");

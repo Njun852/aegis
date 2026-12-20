@@ -23,6 +23,8 @@ export type CostSourceKind =
   | "typed"
   /** Bought on the PO written on the quotation, at the quotation's cost. */
   | "quotation"
+  /** Ticked on a job order with no supplier entered: in hand, at the quotation's cost. */
+  | "checked"
   /** Used on a finished job order with no supplier entered, at the cost written as it was ticked, else the quotation's. */
   | "used"
   /** Not bought yet: the cost on the quotation. */
@@ -65,6 +67,8 @@ export interface CostingRecord {
   makeModel: string;
   chargeTo: string;
   drNos: string[];
+  /** It went into Inventory, so in Finance it is no cost yet: each unit counts as it is used on a job order. */
+  onShelf?: boolean;
 }
 
 /** Where a part stands between what was bought and what the DR charges. */
@@ -105,10 +109,12 @@ export interface JobCostingRow {
   /** The shelf stock it took, with the papers it was bought on. Null when none. */
   stock: { qty: number; cents: number; poNumber: string; supplier: string; receiptNo: string } | null;
   status: CostingStatus;
-  /** Its cost is known and nothing says it was bought, so it counts once the job order is finished. */
-  atFinish: boolean;
-  /** The job order is finished, so it was used and counts. */
-  used: boolean;
+  /** Its cost is known and no purchase is entered, so it counts once it is ticked or the job order is finished. */
+  uncounted: boolean;
+  /** The day it was ticked on the job order. Null while it is not, and on parts ticked before that day was kept. */
+  checkedOn: string | null;
+  /** The day such a part counts on, and what made it count. Null while it does not. */
+  counted: { on: string; by: "checked" | "used" } | null;
 }
 
 /** One job order's parts: what was bought against what the DR charges. */

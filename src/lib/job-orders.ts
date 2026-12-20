@@ -36,6 +36,20 @@ export function stockTakeRefusal(line: Pick<JobOrderLine, "qty" | "unit" | "desc
   return null;
 }
 
+/**
+ * Whether the stock a line holds still stands after its quotation is saved.
+ * Choosing another batch there changes it; leaving the choice alone, or
+ * choosing the very batch it was taken from, does not.
+ */
+export function keepsStock(
+  old: Pick<JobOrderLine, "sku" | "qty" | "batchRef" | "stock">,
+  next: Pick<JobOrderLine, "sku" | "qty" | "batchRef">,
+): boolean {
+  if (!old.stock || old.sku !== next.sku || old.qty !== next.qty) return false;
+  if (!next.batchRef || next.batchRef === old.batchRef) return true;
+  return old.stock.batches.every((draw) => draw.batchRef === next.batchRef);
+}
+
 /** The lines a job order should take from stock now. */
 export function linesToTake<T extends Pick<CostedJobLine, "section" | "sku" | "stock" | "purchases" | "qty" | "unit" | "description">>(
   lines: T[],

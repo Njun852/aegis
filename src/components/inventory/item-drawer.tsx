@@ -43,8 +43,9 @@ export function ItemDrawer({
 }: ItemDrawerProps) {
   const status = getStatusStyle(item.status);
   const [showUsed, setShowUsed] = useState(false);
-  // Oldest first, the order stock is taken in, so the top batch is the next one used.
-  const open = batches.filter((batch) => batch.remaining > 0).reverse();
+  const open = batches.filter((batch) => batch.remaining > 0);
+  const costs = open.map((batch) => batch.unitCostCents);
+  const [low, high] = [Math.min(...costs), Math.max(...costs)];
   const used = batches.filter((batch) => batch.remaining === 0);
 
   const counts = [
@@ -61,11 +62,13 @@ export function ItemDrawer({
     },
     {
       icon: "layers",
-      label: "Next unit",
+      label: "Cost each",
       value:
-        item.nextCostCents === null
+        open.length === 0
           ? "None on hand"
-          : `${formatMoney(item.nextCostCents)} · from the oldest batch, which is used first`,
+          : low === high
+            ? formatMoney(low)
+            : `${formatMoney(low)} to ${formatMoney(high)}, by batch`,
     },
     {
       icon: "trending-up",
@@ -275,11 +278,11 @@ export function ItemDrawer({
               >
                 Batches on hand
               </span>
-              <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>oldest is used first</span>
+              {open.length > 1 && <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>you choose which to use</span>}
             </span>
 
-            {open.map((batch, index) => (
-              <BatchRow key={batch.ref} batch={batch} unit={item.unit} next={index === 0} />
+            {open.map((batch) => (
+              <BatchRow key={batch.ref} batch={batch} unit={item.unit} />
             ))}
             {open.length === 0 && (
               <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
@@ -445,7 +448,7 @@ export function ItemDrawer({
 }
 
 /** One batch: where it came from, what is left of it, what each unit cost. */
-function BatchRow({ batch, unit, next }: { batch: StockBatch; unit: string; next?: boolean }) {
+function BatchRow({ batch, unit }: { batch: StockBatch; unit: string }) {
   const usedUp = batch.remaining === 0;
   const origin = [batch.receivedDay, batch.supplier, batch.poNumber && `PO ${batch.poNumber}`, batch.documentRef]
     .filter(Boolean)
@@ -457,8 +460,7 @@ function BatchRow({ batch, unit, next }: { batch: StockBatch; unit: string; next
         alignItems: "center",
         gap: "10px",
         padding: "8px 10px",
-        border: `1px solid ${next ? "var(--blue-200)" : "var(--border-subtle)"}`,
-        background: next ? "var(--accent-soft)" : "transparent",
+        border: "1px solid var(--border-subtle)",
         borderRadius: "var(--radius-md)",
         opacity: usedUp ? 0.6 : 1,
       }}
@@ -470,7 +472,6 @@ function BatchRow({ batch, unit, next }: { batch: StockBatch; unit: string; next
             {" "}
             {batch.ref}
           </span>
-          {next && <span style={{ color: "var(--text-accent)", fontWeight: 600 }}> · next used</span>}
         </span>
         <span style={{ fontSize: "11px", color: "var(--text-muted)", overflowWrap: "anywhere" }}>{origin}</span>
       </span>

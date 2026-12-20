@@ -6,7 +6,7 @@ import { recordStockMove } from "@/lib/dal/inventory";
 import { MOVE_REASONS } from "@/lib/data/inventory";
 import { parseCents } from "@/lib/format";
 import { cleanPoNumber, poNumberProblem, requiresPoNumber } from "@/lib/inventory";
-import type { StockMoveKind, StockMoveReason } from "@/types";
+import type { StockMoveKind, StockMoveReason, StockPick } from "@/types";
 
 export interface StockMoveFormState {
   error: string | null;
@@ -18,6 +18,21 @@ export interface StockMoveFormState {
 
 function isReason(value: string): value is StockMoveReason {
   return Object.hasOwn(MOVE_REASONS, value);
+}
+
+/** The batches ticked in the dialog. What each can give is checked as it is taken. */
+function readPicks(raw: string): StockPick[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const list: unknown = JSON.parse(raw);
+    if (!Array.isArray(list)) return undefined;
+    return list.slice(0, 100).map((entry: Partial<StockPick> | null) => ({
+      batchRef: String(entry?.batchRef ?? ""),
+      quantity: Number(entry?.quantity),
+    }));
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -93,6 +108,7 @@ export async function recordStockMoveAction(
       poNumber,
       party,
       unitAmountCents,
+      ...(kind === "out" ? { picks: readPicks(text("picks")) } : {}),
     });
 
     revalidatePath("/inventory");

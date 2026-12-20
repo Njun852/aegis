@@ -4,7 +4,7 @@ import { annualIncomeFigures, incomeFigures, standingAttention, standingFigures 
 import { settleCosts, type PurchaseNote } from "@/lib/cost-of-sales";
 import { fixedStart } from "@/lib/account-start";
 import { statementFigures } from "@/lib/expenses";
-import { allPurchases } from "@/lib/purchase-records";
+import { allPurchases, type ShelfBatch } from "@/lib/purchase-records";
 import { getDb } from "./db";
 import type {
   AnnualIncomeFigures,
@@ -23,6 +23,7 @@ import type {
   StandingAttention,
   StandingFigures,
   StatementFigures,
+  StockBatchDocument,
   SupplierDocument,
 } from "@/types";
 
@@ -52,7 +53,7 @@ export function toAccount(doc: MoneyAccountDocument): MoneyAccount {
  */
 export async function readPurchasesFor(businessId: string): Promise<{ records: CostingRecord[]; notes: PurchaseNote[] }> {
   const db = await getDb();
-  const [receipts, jobs, suppliers] = await Promise.all([
+  const [receipts, jobs, suppliers, batches] = await Promise.all([
     db
       .collection<ReceiptDocument>("receipts")
       .find({ businessId })
@@ -70,8 +71,25 @@ export async function readPurchasesFor(businessId: string): Promise<{ records: C
       .toArray(),
     db.collection<JobOrderDocument>("jobOrders").find({ businessId }).toArray(),
     db.collection<SupplierDocument>("suppliers").find({ businessId }).project<{ ref: string; name: string }>({ _id: 0, ref: 1, name: 1 }).toArray(),
+    db
+      .collection<StockBatchDocument>("stockBatches")
+      .find({ businessId })
+      .project<ShelfBatch>({
+        _id: 0,
+        ref: 1,
+        sku: 1,
+        source: 1,
+        supplier: 1,
+        poNumber: 1,
+        documentRef: 1,
+        receivedAt: 1,
+        quantityReceived: 1,
+        unitCostCents: 1,
+      })
+      .toArray(),
   ]);
-  return { records: allPurchases(receipts, jobs, new Map(suppliers.map((doc) => [doc.ref, doc.name]))), notes: receipts };
+  const names = new Map(suppliers.map((doc) => [doc.ref, doc.name]));
+  return { records: allPurchases(receipts, jobs, names, batches), notes: receipts };
 }
 
 /**

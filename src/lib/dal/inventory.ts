@@ -5,10 +5,12 @@ import { formatDate } from "@/lib/fleet";
 import { MOVE_REASONS } from "@/lib/data/inventory";
 import { cleanPoNumber, groupPoStock, requiresPoNumber, statusFor } from "@/lib/inventory";
 import {
+  batchLabel,
   batchSourceFor,
   drawCost,
   incomingUnitCost,
   planDraw,
+  stockChoices,
 } from "@/lib/inventory-batches";
 import { postEntry } from "./ledger";
 import { insertWithRef } from "./refs";
@@ -21,9 +23,11 @@ import type {
   RevenueMonthBucket,
   StockBatch,
   StockBatchDocument,
+  StockChoice,
   StockMove,
   StockMoveDocument,
   StockMoveInput,
+  StockPick,
 } from "@/types";
 
 const ITEMS = "inventoryItems";
@@ -56,8 +60,6 @@ interface BatchStats {
   onHand: number;
   valueCents: number;
   open: number;
-  /** Unit cost of the oldest open batch. */
-  nextCostCents: number;
   /** Units left per PO No., oldest first. */
   poStock: PoStock[];
 }
@@ -75,7 +77,6 @@ async function batchStats(sku?: string): Promise<Map<string, BatchStats>> {
           onHand: { $sum: "$remaining" },
           valueCents: { $sum: { $multiply: ["$remaining", "$unitCostCents"] } },
           open: { $sum: 1 },
-          nextCostCents: { $first: "$unitCostCents" },
           // Pushed in the sorted order, so the oldest batch comes first.
           lots: { $push: { poNumber: { $ifNull: ["$poNumber", ""] }, remaining: "$remaining" } },
         },
@@ -89,7 +90,6 @@ async function batchStats(sku?: string): Promise<Map<string, BatchStats>> {
         onHand: row.onHand as number,
         valueCents: row.valueCents as number,
         open: row.open as number,
-        nextCostCents: row.nextCostCents as number,
         poStock: groupPoStock(row.lots as PoStock[]),
       },
     ]),
@@ -158,7 +158,6 @@ function toItem(doc: InventoryItemDocument, stats: BatchStats | undefined): Inve
     unitCostCents: average ?? doc.unitCostCents,
     valueCents: stats?.valueCents ?? 0,
     openBatches: stats?.open ?? 0,
-    nextCostCents: stats?.nextCostCents ?? null,
     poStock: stats?.poStock ?? [],
     status: statusFor(doc),
     updated: formatStamp(doc.updatedAt),
@@ -232,6 +231,17 @@ export async function listBatches(limit = 2000): Promise<StockBatch[]> {
   const collection = await batches();
   const docs = await collection.find().sort({ receivedAt: -1, createdAt: -1 }).limit(limit).toArray();
   return docs.map(toBatch);
+}
+
+/** The batches a person can take each item from, by SKU, newest first. An item with nothing on hand has none. */
+export async function listStockChoices(skus?: string[]): Promise<Record<string, StockChoice[]>> {
+  if (skus?.length === 0) return {};
+  await ensureOpeningBatches();
+  const collection = await batches();
+  const docs = await collection.find({ remaining: { $gt: 0 }, ...(skus ? { sku: { $in: skus } } : {}) }).toArray();
+  const bySku: Record<string, StockBatch[]> = {};
+  for (const doc of docs) (bySku[doc.sku] ??= []).push(toBatch(doc));
+  return Object.fromEntries(Object.entries(bySku).map(([sku, list]) => [sku, stockChoices(list)]));
 }
 
 /**
@@ -374,32 +384,39 @@ async function refreshAverage(sku: string, at: Date): Promise<void> {
 }
 
 /**
- * Takes `quantity` units out of the item's batches, oldest first. Each batch
- * is decremented with a guard, so two pickers can never both take its last
- * unit; a lost race re-plans from what is left. Returns what was taken and
- * how much the batches could not cover.
+ * Takes `quantity` units out of the batches picked, or out of the only one on
+ * hand. Each batch is decremented with a guard, so two pickers can never both
+ * take its last unit. When one cannot give what was asked, whatever was taken
+ * is put back and the reason is thrown: units never come out of a batch nobody
+ * chose. Returns what was taken and how much a drifted batch could not cover.
  */
-async function drawFromBatches(sku: string, quantity: number): Promise<{ draws: BatchDraw[]; short: number }> {
+async function drawFromBatches(
+  item: Pick<InventoryItemDocument, "sku" | "name">,
+  quantity: number,
+  picks?: StockPick[],
+): Promise<{ draws: BatchDraw[]; short: number }> {
   const collection = await batches();
+  const open = (await collection.find({ sku: item.sku, remaining: { $gt: 0 } }).toArray()).map(toBatch);
+  const plan = planDraw(
+    open.map((batch) => ({ ...batch, label: batchLabel(batch) })),
+    quantity,
+    picks,
+  );
+  if (plan.problem !== null) throw new Error(plan.problem);
+
   const taken: BatchDraw[] = [];
-  let left = quantity;
-
-  for (let attempt = 0; attempt < 6 && left > 0; attempt += 1) {
-    const open = await collection.find({ sku, remaining: { $gt: 0 } }).toArray();
-    const plan = planDraw(open, left);
-    if (plan.draws.length === 0) break;
-
-    for (const draw of plan.draws) {
-      const result = await collection.updateOne(
-        { ref: draw.batchRef, remaining: { $gte: draw.quantity } },
-        { $inc: { remaining: -draw.quantity } },
-      );
-      if (result.matchedCount === 0) break; // Someone took from it first; plan again.
-      taken.push(draw);
-      left -= draw.quantity;
+  for (const draw of plan.draws) {
+    const result = await collection.updateOne(
+      { ref: draw.batchRef, sku: item.sku, remaining: { $gte: draw.quantity } },
+      { $inc: { remaining: -draw.quantity } },
+    );
+    if (result.matchedCount === 0) {
+      await returnToBatches(taken);
+      throw new Error(`Someone else just took from that stock of ${item.name}. Choose the stock again.`);
     }
+    taken.push(draw);
   }
-  return { draws: taken, short: left };
+  return { draws: taken, short: plan.short };
 }
 
 /** Puts drawn units back, for a stock out that could not be completed. */
@@ -419,7 +436,7 @@ async function returnToBatches(draws: BatchDraw[]): Promise<void> {
  * never silently loses or doubles stock:
  *  - a stock out reserves the units on the item first (the guarded level is
  *    what stops two picks taking the last unit), then draws them from the
- *    batches, then writes the move; a failure undoes the earlier steps;
+ *    batches chosen (`input.picks`), then writes the move; a failure undoes the earlier steps;
  *  - a stock in writes the move, then opens its batch, then raises the level;
  *    a failure before the level changes removes what was written.
  */
@@ -502,12 +519,13 @@ export async function recordStockMove(
       );
     }
 
-    const { draws, short } = await drawFromBatches(item.sku, input.quantity);
-    // Units the batches could not cover (they had drifted from the level) are
-    // costed at the average rather than refused: the goods did leave.
-    const costCents = drawCost(draws) + short * averageCents;
+    let draws: BatchDraw[] = [];
     try {
-      ref = await insertMove({ ...base, batches: draws, costCents });
+      const drawn = await drawFromBatches(item, input.quantity, input.picks);
+      draws = drawn.draws;
+      // Units the batches could not cover (they had drifted from the level) are
+      // costed at the average rather than refused: the goods did leave.
+      ref = await insertMove({ ...base, batches: draws, costCents: drawCost(draws) + drawn.short * averageCents });
     } catch (error) {
       await returnToBatches(draws);
       await itemsCollection.updateOne({ sku: item.sku }, { $inc: { onHand: input.quantity } });

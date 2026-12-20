@@ -1,6 +1,6 @@
 import { vehicleLabel } from "@/lib/costing";
-import { isDateKey } from "@/lib/quotations";
-import type { CostingRecord, DateKey, StockMoveKind, StockSheetRow } from "@/types";
+import { isDateKey, manilaDateKey } from "@/lib/quotations";
+import type { CostingRecord, DateKey, JobPartUse, StockMoveKind, StockSheetRow } from "@/types";
 
 /**
  * The shop's own two sheets: the paper "Inventory" form (parts in and out,
@@ -88,6 +88,42 @@ export function filterStockRows(rows: StockSheetRow[], options: { move: MoveFilt
   });
 }
 
+/**
+ * The parts used on jobs over a range of days, oldest first as the form is
+ * filled, and how many more were put back in stock when their job was
+ * cancelled: those were not used, so they are not on it.
+ */
+export function jobUsesShown(uses: JobPartUse[], options: { from: DateKey; to: DateKey; search: string }): { shown: JobPartUse[]; returned: number } {
+  const term = options.search.trim().toLowerCase();
+  const key = plain(term);
+  const found = uses.filter((use) => {
+    const day = manilaDateKey(new Date(use.occurredAt));
+    if (day < options.from || day > options.to) return false;
+    return (
+      !term ||
+      (key !== "" && plain(use.plate).includes(key)) ||
+      [use.description, use.sku, use.customer, use.makeModel, use.jobOrderRef, use.moveRef, use.technician].some((value) => value.toLowerCase().includes(term))
+    );
+  });
+  const shown = found.filter((use) => !use.returned).sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+  return { shown, returned: found.length - shown.length };
+}
+
+/** A part used on a job as the form writes it: charged to the plate, or the customer when no car is on record. */
+export function jobUseRow(use: JobPartUse): StockSheetRow {
+  return {
+    ref: use.moveRef,
+    kind: "out",
+    date: manilaDateKey(new Date(use.occurredAt)),
+    part: use.description,
+    qty: use.quantity,
+    unit: use.unit,
+    chargeTo: use.plate.trim() || use.customer.trim(),
+    inCharge: use.technician.trim(),
+    documentRef: use.jobOrderRef,
+  };
+}
+
 // ---- The purchases spreadsheet -----------------------------------------------------------
 
 export const PURCHASE_COLUMNS = [
@@ -107,12 +143,12 @@ export const PURCHASE_COLUMNS = [
 
 /**
  * Only what was bought: a supplier's invoice, the PO written on a quotation,
- * a cost typed on a job order, or a part used on a finished one. A part taken
- * from stock was bought when it was stocked, and one only quoted is not
- * bought yet.
+ * a cost typed on a job order, a part ticked on one, or a part used on a
+ * finished one. A part taken from stock was bought when it was stocked (Finance
+ * counts it as used), and one only quoted is not bought yet.
  */
 export function isPurchase(record: Pick<CostingRecord, "source">): boolean {
-  return record.source === "invoice" || record.source === "quotation" || record.source === "typed" || record.source === "used";
+  return ["invoice", "quotation", "typed", "checked", "used"].includes(record.source);
 }
 
 /** A row as the spreadsheet writes it, column by column, before amounts and dates are formatted. */

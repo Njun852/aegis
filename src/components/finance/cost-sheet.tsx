@@ -112,7 +112,7 @@ export function CostSheet({ records, month, loading, costingEnabled }: { records
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1" style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
         <span style={{ textWrap: "pretty", maxWidth: 760 }}>
           Fills itself from job orders and purchase orders, on the day bought. A bill for one of these is what is owed for it, so it is not
-          counted again. Parts taken from stock were counted when they were bought.
+          counted again. Parts from Inventory count when they are checked on a job order, not when they were stocked.
         </span>
         {costingEnabled && (
           <span className="flex flex-wrap gap-3">

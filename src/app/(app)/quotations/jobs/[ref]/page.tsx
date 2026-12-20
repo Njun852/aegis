@@ -8,6 +8,7 @@ import { costingOfJob } from "@/lib/dal/costing";
 import { listAccountSummaries } from "@/lib/dal/finance-accounts";
 import { listJobBills } from "@/lib/dal/finance-bills";
 import { listFeeRules } from "@/lib/dal/finance-fees";
+import { listStockChoices } from "@/lib/dal/inventory";
 import { findJobOrder, listJobChoices, listJobOrderEvents } from "@/lib/dal/job-orders";
 import { findPhotoView, findQuotation } from "@/lib/dal/quotations";
 import { listSupplierSummaries } from "@/lib/dal/suppliers";
@@ -33,7 +34,13 @@ export default async function JobOrderPage(props: PageProps<"/quotations/jobs/[r
   // Finishing records its sale in Finance, so it is offered to those who may enter one.
   const financeEnabled = isModuleEnabled(business, "finance");
   const finishable = financeEnabled && jobOrder.status !== "Cancelled" && !jobOrder.invoiceRef;
-  const [photo, events, suppliers, costing, jobChoices, accounts, feeRules, bills] = await Promise.all([
+  // What its waiting parts can be taken from.
+  const waitingSkus =
+    business.modules.includes("inventory") && jobOrder.status !== "Cancelled"
+      ? jobOrder.lines.flatMap((line) => (line.stockState === "waiting" && line.sku ? [line.sku] : []))
+      : [];
+  const [stockChoices, photo, events, suppliers, costing, jobChoices, accounts, feeRules, bills] = await Promise.all([
+    listStockChoices(waitingSkus),
     photoRef ? findPhotoView(photoRef) : Promise.resolve(null),
     listJobOrderEvents(jobOrder.ref),
     business.modules.includes("suppliers") || costingEnabled ? listSupplierSummaries() : Promise.resolve([]),
@@ -50,6 +57,7 @@ export default async function JobOrderPage(props: PageProps<"/quotations/jobs/[r
       jobOrder={jobOrder}
       booking={linked ? { ref: linked.ref, status: linked.status } : null}
       inventoryEnabled={business.modules.includes("inventory")}
+      stockChoices={stockChoices}
       photo={photo}
       events={events}
       costing={costing}

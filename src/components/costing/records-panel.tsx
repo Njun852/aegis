@@ -143,7 +143,7 @@ export function RecordsPanel({
                   <Td>{record.unit}</Td>
                   <Td right>
                     {record.unitCostCents === null ? "—" : formatAmount(record.unitCostCents)}
-                    {(record.source === "quoted" || record.source === "used") && (
+                    {(record.source === "quoted" || record.source === "checked" || record.source === "used") && (
                       <span style={{ display: "block", fontSize: "11px", color: "var(--text-muted)" }}>{SOURCE_LABEL.quoted.toLowerCase()}</span>
                     )}
                     {record.discount && <span style={{ display: "block", fontSize: "11px", color: "var(--text-muted)" }}>{discountLabel(record.discount)}</span>}

@@ -87,9 +87,7 @@ export interface InventoryItem {
   valueCents: number;
   /** Batches with stock left. */
   openBatches: number;
-  /** Unit cost of the oldest open batch: what the next unit used will cost. Null when none is on hand. */
-  nextCostCents: number | null;
-  /** Where the stock on hand was bought: units left per PO No., oldest (used next) first. */
+  /** Where the stock on hand was bought: units left per PO No., oldest first. */
   poStock: PoStock[];
   status: InventoryStatus;
   /** "Aug 28 · 07:15" */
@@ -139,7 +137,7 @@ export interface StockMove {
   amountCents: number;
   /** True when this move is what brought the item into existence. */
   createdItem: boolean;
-  /** For a stock out, the batches it drew from, oldest first. For a stock in, the batch it opened. */
+  /** For a stock out, the batches it was taken from. For a stock in, the batch it opened. */
   batches: BatchDraw[];
   /** What the units moved cost the business, from their batches. */
   costCents: number;
@@ -181,6 +179,25 @@ export interface StockMoveInput {
   poNumber: string;
   party: string;
   unitAmountCents: number;
+  /** For a stock out: which batches the units come from. Needed when the item has more than one on hand. */
+  picks?: StockPick[];
+}
+
+/** Units to take from one batch, as a person chose. */
+export interface StockPick {
+  batchRef: string;
+  quantity: number;
+}
+
+/** One batch with stock left, as the pickers offer it. */
+export interface StockChoice {
+  batchRef: string;
+  /** "PO 37321 · Sanden · Oct 02, 2026" */
+  label: string;
+  /** Who it was bought from. Empty when not recorded. */
+  supplier: string;
+  left: number;
+  unitCostCents: number;
 }
 
 /**
@@ -205,8 +222,8 @@ export interface BatchDraw {
 
 /**
  * One delivery of one item: what arrived, what is left of it and what each
- * unit cost. Stock is used oldest batch first, so a job is charged the cost
- * of the units it actually took.
+ * unit cost. Whoever takes stock chooses the batch (20 Dec 2026), so a job is
+ * charged the cost of the units it actually took.
  */
 export interface StockBatchDocument {
   businessId: string;

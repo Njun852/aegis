@@ -905,6 +905,60 @@ assert.deepEqual(jobCosts({ ...done, costedOn: undefined }), poOnly, "one finish
 const lateInvoice = receiptOf("GR-9", "2026-08-02", "SP-1", "4900", [], { lines: [{ ...forTheJob.lines[0], id: "z", description: "quoted", purpose: { use: "job", jobOrderRef: "JO-1", jobLineId: "quoted" } }] });
 assert.deepEqual(jobCosts(done, [forTheJob, lateInvoice]), poOnly, "its invoice, entered later, takes its place");
 
+// Ticked on the job order, a part counts that day with the job still open, and finishing it does not move or repeat it.
+const tickedJob = { lines: [...jobDoc.lines.slice(0, 3), jobLineOf("quoted", { checked: true, checkedOn: "2026-07-30" }), jobLineOf("next", { checked: true, checkedOn: "2026-08-01" })] };
+const tickedCosts = [...poOnly, ["JO-1 checked 2026-07-30", "2026-07-30", peso(300)], ["JO-1 checked 2026-08-01", "2026-08-01", peso(300)]];
+assert.deepEqual(jobCosts(tickedJob), tickedCosts, "parts ticked in two months are in each month's costs");
+assert.deepEqual(jobCosts({ ...tickedJob, ...done }), tickedCosts);
+assert.deepEqual(jobCosts({ ...tickedJob, status: "Cancelled" }), []);
+assert.deepEqual(jobCosts(tickedJob, [forTheJob, lateInvoice]), [...poOnly, tickedCosts[2]], "its invoice takes its place");
+
+// Parts from Inventory count as they are checked on a job order, however they came in; stocking them, and their bill, is no cost.
+const batchDoc = (ref: string, over: object = {}) => ({ ref, sku: "SKU-1", source: "goods-received" as const, supplier: "Sanden", poNumber: "347384", documentRef: "", receivedAt: new Date("2026-06-20T02:00:00Z"), quantityReceived: 10, unitCostCents: peso(50), ...over });
+const onShelf = [
+  batchDoc("BT-in", { documentRef: "SI 881" }),
+  batchDoc("OPEN-1", { source: "opening" }),
+  batchDoc("BT-received"),
+  batchDoc("BT-back", { source: "customer-return" }),
+];
+const stocked = receiptOf("GR-30", "2026-06-20", "SP-1", "900", [], {
+  stocked: true,
+  lines: [
+    { id: "s", description: "Tire", qty: 10, unit: "PC", unitCostCents: peso(50), moveRef: "MV-3", batchRef: "BT-received", purpose: { use: "stock", jobOrderRef: null, jobLineId: null } },
+    { id: "t", description: "Rags", qty: 1, unit: "PC", unitCostCents: peso(30), moveRef: "MV-4", batchRef: null, purpose: { use: "shop", jobOrderRef: null, jobLineId: null } },
+  ],
+});
+const fromShelf = (batches: [string, number][], over: object = {}) =>
+  jobLineOf("shelf", {
+    checked: true,
+    checkedOn: "2026-07-21",
+    stock: { quantity: batches.length, costCents: peso(60), takenAt: new Date("2026-07-19T17:00:00Z"), returnMoveRef: null, batches: batches.map(([batchRef, quantity]) => ({ batchRef, quantity, unitCostCents: peso(50) })) },
+    ...over,
+  });
+const shelfSettled = (line: object, over: object = {}, bills: (StatementBill & BillDocument)[] = []) =>
+  settleCosts(allPurchases([stocked], [{ ...jobDoc, lines: [line], ...over } as unknown as JobOrderDocument], supplierNames, onShelf), [], bills);
+const shelfCosts = (line: object, over: object = {}) =>
+  shelfSettled(line, over).purchases.filter((entry) => entry.ref !== "GR-30").map((entry) => [entry.ref, entry.dateKey, entry.amountCents]);
+const shelfDay = (day: string, cents: number) => [[`JO-1 checked ${day}`, day, cents]];
+const unticked = { checked: false, checkedOn: null };
+assert.deepEqual(shelfSettled(fromShelf([["BT-in", 1]], unticked)).purchases.map((entry) => [entry.ref, entry.amountCents, entry.records.length]), [["GR-30", peso(30), 1]], "of a receipt, only what did not go on the shelf");
+for (const ref of ["BT-in", "OPEN-1", "BT-received", "BT-gone"]) assert.deepEqual(shelfCosts(fromShelf([[ref, 2]])), shelfDay("2026-07-21", peso(100)), `${ref}: at what its batch cost, with the job still open`);
+assert.deepEqual(shelfCosts(fromShelf([["BT-in", 1], ["BT-back", 1]])), shelfDay("2026-07-21", peso(50)), "units a customer gave back were counted the first time");
+assert.deepEqual(shelfCosts(fromShelf([["BT-in", 1]], unticked)), [], "not checked yet");
+assert.deepEqual(shelfCosts(fromShelf([["OPEN-1", 1]], { checkedOn: null })), shelfDay("2026-07-20", peso(50)), "checked before the day was kept: the day it left the shelf, in Manila");
+assert.deepEqual(shelfCosts(fromShelf([["BT-in", 1]]), done), shelfDay("2026-07-21", peso(50)), "finishing does not move it");
+assert.deepEqual(shelfCosts(fromShelf([["BT-in", 1]], unticked), { ...done, costedOn: undefined }), [["JO-1 finished", "2026-07-20", peso(50)]], "finished before that day was kept");
+assert.deepEqual(shelfCosts(fromShelf([["BT-in", 1]]), { status: "Cancelled" }), []);
+// The bills for the stock: made from the receipt, matched by its number, and typed for a delivery put in on Inventory.
+const stockBills = [
+  costBill("BL-S1", "2026-06-20", 600, { receiptRef: "GR-30", payee: "Sanden", supplierRef: "SP-1" }), // 530 of goods, 70 of freight
+  costBill("BL-S2", "2026-06-25", 520, { payee: "sanden", reference: "881" }), // 500 of goods, 20 of freight
+];
+// The part carries its delivery's number too, which takes nothing more off the bill.
+const shelfBilled = shelfSettled(fromShelf([["BT-in", 1]], { supplierName: "Sanden", stockReceiptNo: "881" }), {}, stockBills);
+assert.deepEqual(shelfBilled.bills.map((entry) => [entry.ref, entry.amountCents]), [["BL-S1", peso(70)], ["BL-S2", peso(20)]], "a bill for stock is owed, and no cost but for what is beyond the goods");
+assert.deepEqual(shelfBilled.purchases.map((entry) => entry.amountCents), [peso(30), peso(50)]);
+
 // Bills made from a job order: its parts are ticked one by one, a receipt each, and one supplier invoice is one bill.
 const partFor = (ref: string, day: string, supplierRef: string, receiptNo: string, pesos: number, job: string, over: object = {}) =>
   receiptOf(ref, day, supplierRef, receiptNo, [], {

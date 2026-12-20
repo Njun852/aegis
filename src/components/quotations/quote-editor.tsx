@@ -1004,6 +1004,7 @@ export function QuoteEditor({
               costSources={section.key === "parts" ? costSources : []}
               markupPercent={settings.markupPercent}
               costNeeded={costsNeeded && section.key === "parts"}
+              jobOrderRef={quotation?.jobOrderRef ?? null}
               onChange={(next) => {
                 setDraft((current) => {
                   // Replace this section's rows in place, keeping the other's.

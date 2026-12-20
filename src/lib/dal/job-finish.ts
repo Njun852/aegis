@@ -21,8 +21,8 @@ import type { FinanceActor, FinishJobInput, JobOrderDocument } from "@/types";
  * left in Receivables.
  * The whole sale is recorded, never the profit: Finance works that out from
  * the cost. Most of that is there already (supplier receipts, and the stock's
- * own bills); with Costing on, `costedOn` adds the parts used that nobody
- * entered a purchase for (`finishedRows`).
+ * own bills, and the parts ticked); with Costing on, `costedOn` adds any part
+ * used that is not counted yet (`countedRows`).
  */
 const jobOrders = () => tenantScope<JobOrderDocument>("jobOrders");
 
