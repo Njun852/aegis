@@ -20,7 +20,7 @@ import {
   updateAccount,
   voidPayment,
 } from "@/lib/dal/finance-accounts";
-import { createBill, jobBillDraft, listBills, listExpenseLines, recordBillPayment, setReceiptNoBill, updateBill, voidBill, voidBillPayment } from "@/lib/dal/finance-bills";
+import { createBill, deleteExpense, jobBillDraft, listBills, listExpenseLines, recordBillPayment, setReceiptNoBill, updateBill, updateExpense, voidBill, voidBillPayment } from "@/lib/dal/finance-bills";
 import { issueRevision } from "@/lib/dal/finance-close";
 import { loadFigureRows, loadReport } from "@/lib/dal/finance-reports";
 import { generateFinanceSummary } from "@/lib/ai/finance-summary";
@@ -56,6 +56,7 @@ import type {
   CollectionInput,
   DuplicateMatch,
   ExpenseCategory,
+  ExpenseEdit,
   ExpenseSection,
   FeeKind,
   FeeRuleInput,
@@ -365,6 +366,53 @@ export async function payBillAction(ref: string, raw: BillPaymentInput): Promise
 export async function nextPcvAction(): Promise<Result<{ pcvNo: string | null }>> {
   await requireModule("finance");
   return guard(async () => ({ ok: true, pcvNo: await nextPcvNumber() }));
+}
+
+/** An edit on the Expenses tab, which may move the money that paid it. */
+export async function updateExpenseAction(ref: string, raw: ExpenseEdit, reason: string): Promise<Result> {
+  await requireModule("finance");
+  return guard(async () => {
+    const actor = await financeActor();
+    if (!isExpenseSection(raw.section)) throw new InputError("Choose what the expense goes under.");
+    const paid = raw.payment && typeof raw.payment === "object" ? raw.payment : null;
+    await updateExpense(
+      text(ref, 20),
+      {
+        payee: text(raw.payee, 120),
+        reference: text(raw.reference, 80),
+        billDate: text(raw.billDate, 10),
+        dueDate: text(raw.dueDate, 10),
+        amountCents: cents(raw.amountCents),
+        section: raw.section,
+        line: text(raw.line, EXPENSE_LINE_MAX),
+        remarks: text(raw.remarks, 600),
+        payment: paid && {
+          accountRef: text(paid.accountRef, 20),
+          paidOn: text(paid.paidOn, 10),
+          fee: readFee(paid.fee),
+          pcvNo: text(paid.pcvNo, PCV_MAX_LENGTH),
+          checkNo: text(paid.checkNo, 40),
+          checkDate: text(paid.checkDate, 10),
+        },
+      },
+      text(reason, 300),
+      actor,
+      await hasCapability("financeBooks"),
+    );
+    refresh();
+    return { ok: true };
+  });
+}
+
+/** Administrators only, as voiding is: the money goes back and the cost leaves its month. */
+export async function deleteExpenseAction(ref: string, reason: string): Promise<Result> {
+  await requireModule("finance");
+  return guard(async () => {
+    const actor = await adminActor();
+    await deleteExpense(text(ref, 20), text(reason, 300), actor);
+    refresh();
+    return { ok: true };
+  });
 }
 
 /** The statement lines already used in each section, for an expense form to offer again. */

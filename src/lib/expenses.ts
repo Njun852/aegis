@@ -172,6 +172,16 @@ export function categoryFor(section: ExpenseSection, line: string): ExpenseCateg
   return PAY_LINE.test(line) ? "payroll" : expenseSection(section).category;
 }
 
+/**
+ * The category of an expense after an edit: its own while what it is stays the
+ * same, else the one its new section and line count under. `line` is empty
+ * when nobody typed one and it goes by the usual line.
+ */
+export function editedCategory(bill: { section: ExpenseSection; line: string; category: ExpenseCategory; payee: string }, section: ExpenseSection, line: string): ExpenseCategory {
+  const now = line || defaultLine(section, bill.category, bill.payee);
+  return section === bill.section && same(now, bill.line) ? bill.category : categoryFor(section, line);
+}
+
 /** Where an expense nobody placed belongs, by the sections there were before Payroll and Bills & Others were dropped. */
 function unplacedSection(bill: { category: ExpenseCategory; receiptRef?: string | null; cash: boolean }): ExpenseSection {
   if (bill.receiptRef) return "costing";

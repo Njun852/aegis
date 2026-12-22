@@ -8,12 +8,12 @@ import { filterRecords } from "@/lib/costing";
 import { PURCHASE_COLUMNS, purchaseValues, spreadsheetDay } from "@/lib/costing-sheets";
 import { formatMoney } from "@/lib/format";
 import { formatAmount } from "@/lib/quotations";
+import { EntryName, EntryRow } from "./entry-row";
 import { SHEET_AMOUNT, SHEET_CELL, SHEET_HEAD, SHEET_LINK, SHEET_RULED, SHEET_TABLE } from "./sheet-style";
 import type { CostingRecord, MonthKey } from "@/types";
 
-/** Where a row was entered: the job order it was bought for, its supplier receipt, or the expense. */
+/** Where a purchase was entered, which is where it is changed: the job order it was bought for, or its supplier receipt. */
 function recordHref(record: CostingRecord): string {
-  if (record.source === "expense") return `/finance?tab=payables&bill=${encodeURIComponent(record.key)}`;
   if (record.jobOrderRef) return `/quotations/jobs/${encodeURIComponent(record.jobOrderRef)}`;
   return `/suppliers/receipts/${encodeURIComponent(record.receiptRef)}`;
 }
@@ -21,9 +21,22 @@ function recordHref(record: CostingRecord): string {
 /**
  * The shop's costing sheet for a month, in its own columns. Nobody fills it
  * in here: job orders and purchase orders do. Its total is
- * the statement's Purchases / cost of sales.
+ * the statement's Purchases / cost of sales. An expense on it opens beside the
+ * sheet; a purchase where it was entered.
  */
-export function CostSheet({ records, month, loading, costingEnabled }: { records: CostingRecord[]; month: MonthKey; loading: boolean; costingEnabled: boolean }) {
+export function CostSheet({
+  records,
+  month,
+  loading,
+  costingEnabled,
+  onOpen,
+}: {
+  records: CostingRecord[];
+  month: MonthKey;
+  loading: boolean;
+  costingEnabled: boolean;
+  onOpen: (ref: string) => void;
+}) {
   const [search, setSearch] = useState("");
   const shown = useMemo(() => filterRecords(records, { use: "all", search }), [records, search]);
   const total = shown.reduce((sum, record) => sum + (record.totalCents ?? 0), 0);
@@ -70,15 +83,19 @@ export function CostSheet({ records, month, loading, costingEnabled }: { records
               const amount = (cents: number | null) => (cents === null ? "" : formatAmount(cents));
               const expense = record.source === "expense";
               return (
-                <tr key={record.key}>
+                <EntryRow key={record.key} entryRef={expense ? record.key : null} onOpen={onOpen}>
                   <td style={SHEET_CELL}>{spreadsheetDay(row.date)}</td>
                   <td style={SHEET_CELL}>{row.poNumber}</td>
                   <td style={WRAP}>{row.supplier}</td>
                   <td style={WRAP}>{row.invoiceNo}</td>
                   <td style={WRAP}>
-                    <Link href={recordHref(record)} style={SHEET_LINK}>
-                      {row.description}
-                    </Link>
+                    {expense ? (
+                      <EntryName entryRef={record.key}>{row.description}</EntryName>
+                    ) : (
+                      <Link href={recordHref(record)} style={SHEET_LINK}>
+                        {row.description}
+                      </Link>
+                    )}
                   </td>
                   <td style={SHEET_CELL}>{expense ? "" : row.qty}</td>
                   <td style={SHEET_CELL}>{row.unit}</td>
@@ -87,7 +104,7 @@ export function CostSheet({ records, month, loading, costingEnabled }: { records
                   <td style={WRAP}>{row.vehicle}</td>
                   <td style={WRAP}>{row.chargeTo}</td>
                   <td style={WRAP}>{row.drNo}</td>
-                </tr>
+                </EntryRow>
               );
             })}
             {shown.length === 0 ? (

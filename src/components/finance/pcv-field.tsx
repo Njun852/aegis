@@ -17,18 +17,21 @@ export function usePcv(
   account: Pick<MoneyAccountSummary, "type"> | undefined,
   /** Money is actually leaving it (money out, or a bill paid now). */
   paying: boolean,
+  /** The voucher on a cash payment being edited ("" when it never had one); nothing is suggested then. */
+  initial?: string,
 ): { isCash: boolean; pcvNo: string; problem: string | null; field: ReactNode } {
   const isCash = paying && account?.type === "cash";
-  const [typed, setTyped] = useState("");
-  const asked = useRef(false);
+  const [typed, setTyped] = useState(initial ?? "");
+  const asked = useRef(initial !== undefined);
 
   // The next voucher is suggested once, the first time petty cash pays; anything typed stays.
   useEffect(() => {
     if (!isCash || asked.current) return;
-    asked.current = true;
     let live = true;
     void nextPcvAction().then((result) => {
-      if (live && result.ok && result.pcvNo) setTyped((current) => current || (result.pcvNo as string));
+      if (!live) return;
+      asked.current = true;
+      if (result.ok && result.pcvNo) setTyped((current) => current || (result.pcvNo as string));
     });
     return () => {
       live = false;

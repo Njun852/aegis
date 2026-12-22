@@ -10,16 +10,35 @@ import { monthDays } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
 import { CostSheet } from "./cost-sheet";
 import { ExpenseSheet, ExpenseSummarySheet } from "./expense-sheet";
-import { ExpenseModal } from "./lazy";
+import { ExpenseDrawer, ExpenseHistoryDrawer, ExpenseModal, PaymentDrawer } from "./lazy";
 import { MonthStepper } from "./month-stepper";
-import type { CostingRecord, ExpenseRecord, ExpenseSection, FeeRule, MoneyAccountSummary, MonthKey, UncountedOut } from "@/types";
+import { useExpenseView } from "./use-expense-view";
+import type {
+  BillSummary,
+  CostingRecord,
+  ExpenseRecord,
+  ExpenseSection,
+  FeeRule,
+  FinanceEventLine,
+  MoneyAccountSummary,
+  MonthKey,
+  PaymentDetail,
+  RecordTrail,
+  UncountedOut,
+} from "@/types";
+
+/** What a clicked row opens: an expense, or money that is not one, such as a transfer into petty cash. */
+export type ExpenseEntry =
+  | { kind: "expense"; bill: BillSummary; trail: RecordTrail; accounts: MoneyAccountSummary[] }
+  | { kind: "payment"; payment: PaymentDetail; trail: RecordTrail };
 
 /**
  * Every expense of a month, sorted the way the cash flow statement lists
  * them. "All" is the month at a glance, each section with its lines; a
  * sub-tab is one of them as a sheet. Petty Cash is the cash box's own sheet,
  * with its balances, and Costing the shop's costing sheet, filled by job
- * orders and purchase orders; the others are laid out like petty cash.
+ * orders and purchase orders; the others are laid out like petty cash. Every
+ * entry opens beside its sheet, to edit, delete or read its history.
  */
 export function ExpensesPanel({
   records,
@@ -35,6 +54,9 @@ export function ExpensesPanel({
   today,
   userName,
   sheet,
+  entry,
+  history,
+  isAdmin,
 }: {
   records: ExpenseRecord[];
   /** The month of the costing sheet. */
@@ -53,10 +75,18 @@ export function ExpensesPanel({
   userName: string;
   /** The petty cash sheet, on its own sub-tab. */
   sheet: ReactNode;
+  /** The entry open beside the sheet. */
+  entry: ExpenseEntry | null;
+  /** Every change to the expenses, when that is open. */
+  history: { events: FinanceEventLine[]; limit: number; names: Record<string, string> } | null;
+  /** Keeps the books: may delete, and change what was paid. */
+  isAdmin: boolean;
 }) {
   const router = useRouter();
   const [adding, setAdding] = useState(false);
-  const [loading, startLoading] = useTransition();
+  const [moving, startLoading] = useTransition();
+  const view = useExpenseView();
+  const loading = moving || view.opening;
   const go = (next: ExpenseSection | null, at = month) => {
     const query = new URLSearchParams({ tab: "expenses" });
     if (next) query.set("section", next);
@@ -77,9 +107,14 @@ export function ExpensesPanel({
       <div className="flex flex-col gap-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <MonthStepper month={month} firstMonth={firstMonth} currentMonth={currentMonth} onGo={(at) => go(section, at)} />
-          <Button icon="plus" onClick={() => setAdding(true)}>
-            Add expense
-          </Button>
+          <span className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" icon="clock" onClick={view.openHistory}>
+              Expense history
+            </Button>
+            <Button icon="plus" onClick={() => setAdding(true)}>
+              Add expense
+            </Button>
+          </span>
         </div>
 
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Expense sections">
@@ -96,15 +131,7 @@ export function ExpensesPanel({
           </Notice>
         )}
 
-        {offSheet.length > 0 && (
-          <Notice href={`/finance?tab=payables&bill=${encodeURIComponent(offSheet[0].ref)}`} action={`Open ${offSheet[0].ref}`}>
-            {formatMoney(offSheet.reduce((sum, record) => sum + record.amountCents, 0))} in {offSheet.length} petty cash{" "}
-            {offSheet.length === 1 ? "expense was" : "expenses were"} not paid from a cash account, so {offSheet.length === 1 ? "it is" : "they are"} counted but
-            not on this sheet.
-          </Notice>
-        )}
-
-        {section === "costing" && <CostSheet records={costSheet} month={month} loading={loading} costingEnabled={costingEnabled} />}
+        {section === "costing" && <CostSheet records={costSheet} month={month} loading={loading} costingEnabled={costingEnabled} onOpen={view.openEntry} />}
 
         {/* Petty cash is its own sheet, with the balance of the cash box. */}
         {section !== "petty-cash" && section !== "costing" && (
@@ -116,7 +143,7 @@ export function ExpensesPanel({
               </span>
             </div>
             {info ? (
-              <ExpenseSheet label={info.heading} records={shown} />
+              <ExpenseSheet label={info.heading} records={shown} onOpen={view.openEntry} />
             ) : (
               <ExpenseSummarySheet
                 groups={groupExpenses(
@@ -131,7 +158,35 @@ export function ExpensesPanel({
         )}
 
         {sheet}
+
+        {offSheet.length > 0 && (
+          <section style={{ ...CARD, opacity: loading ? 0.6 : 1 }}>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <h3 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "14px", fontWeight: 700 }}>Not on the petty cash sheet</h3>
+              <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                {formatMoney(offSheet.reduce((sum, record) => sum + record.amountCents, 0))}, counted, but not paid from a cash account
+              </span>
+            </div>
+            <ExpenseSheet label="Petty cash expenses not on the sheet" records={offSheet} onOpen={view.openEntry} />
+          </section>
+        )}
       </div>
+
+      {history && <ExpenseHistoryDrawer {...history} onOpen={view.openEntry} onClose={view.closeHistory} />}
+      {entry?.kind === "expense" && (
+        <ExpenseDrawer
+          key={entry.bill.ref}
+          bill={entry.bill}
+          trail={entry.trail}
+          accounts={entry.accounts}
+          feeRules={feeRules}
+          isAdmin={isAdmin}
+          today={today}
+          userName={userName}
+          onClose={view.closeEntry}
+        />
+      )}
+      {entry?.kind === "payment" && <PaymentDrawer key={entry.payment.ref} payment={entry.payment} trail={entry.trail} isAdmin={isAdmin} onClose={view.closeEntry} />}
 
       {adding && (
         <ExpenseModal

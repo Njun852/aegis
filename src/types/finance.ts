@@ -299,7 +299,7 @@ export interface PaymentDocument {
   voidReason?: string;
   createdBy: string;
   createdAt: Date;
-  /** Set when it is voided, the only change a payment ever has. */
+  /** Set when it is voided, or when the expense it paid is edited. */
   updatedBy?: string;
   updatedAt?: Date;
 }
@@ -307,7 +307,7 @@ export interface PaymentDocument {
 export type Payment = Omit<PaymentDocument, "businessId" | "createdAt" | "updatedAt"> & {
   /** ISO time it was recorded. */
   createdAt: string;
-  /** ISO time it was voided. */
+  /** ISO time it was voided or last edited. */
   updatedAt: string | null;
 };
 
@@ -706,6 +706,31 @@ export interface BillPaymentInput {
   note: string;
   /** The petty cash voucher; required when paid from a cash account, ignored otherwise. */
   pcvNo?: string;
+}
+
+/**
+ * An expense as edited on the Expenses tab. Unlike a bill's correction it can
+ * change the amount and date of one already paid: the payment moves with it.
+ */
+export interface ExpenseEdit {
+  payee: string;
+  reference: string;
+  billDate: DateKey;
+  dueDate: DateKey;
+  amountCents: number;
+  section: ExpenseSection;
+  /** Empty when nobody typed one. */
+  line: string;
+  remarks: string;
+  /** The one payment that settled it in full; null when unpaid or paid in parts. */
+  payment: {
+    accountRef: string;
+    paidOn: DateKey;
+    fee: PaymentFeeInput | null;
+    pcvNo: string;
+    checkNo: string;
+    checkDate: DateKey | "";
+  } | null;
 }
 
 /** "Unpaid", "Part paid", "Paid", or "Void". */

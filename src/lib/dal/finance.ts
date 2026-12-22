@@ -52,7 +52,21 @@ export async function listEventsFor(refs: string | string[]): Promise<FinanceEve
   const collection = await financeEvents();
   const list = Array.isArray(refs) ? refs : [refs];
   const docs = await collection.find({ ref: { $in: list } }).sort({ at: -1 }).limit(150).toArray();
-  return docs.map((doc) => ({
+  return docs.map(toEventLine);
+}
+
+/** Changes listed at a time in the Expenses tab's history. */
+export const EXPENSE_HISTORY_MAX = 200;
+
+/** What was added, edited, deleted or attached on every expense, the latest first. */
+export async function listExpenseEvents(): Promise<FinanceEventLine[]> {
+  const collection = await financeEvents();
+  const docs = await collection.find({ ref: { $regex: /^BL-/ } }).sort({ at: -1 }).limit(EXPENSE_HISTORY_MAX).toArray();
+  return docs.map(toEventLine);
+}
+
+function toEventLine(doc: FinanceEventDocument): FinanceEventLine {
+  return {
     ref: doc.ref,
     at: doc.at.toISOString(),
     actor: doc.actor.name,
@@ -60,7 +74,7 @@ export async function listEventsFor(refs: string | string[]): Promise<FinanceEve
     detail: doc.detail,
     changes: doc.changes ?? [],
     reason: doc.reason ?? "",
-  }));
+  };
 }
 
 /**

@@ -9,6 +9,8 @@ import dynamic from "next/dynamic";
  */
 
 export const ExpenseModal = dynamic(() => import("./expense-modal").then((mod) => mod.ExpenseModal));
+export const ExpenseDrawer = dynamic(() => import("./expense-drawer").then((mod) => mod.ExpenseDrawer));
+export const ExpenseHistoryDrawer = dynamic(() => import("./expense-history").then((mod) => mod.ExpenseHistoryDrawer));
 export const BillModal = dynamic(() => import("./bill-modal").then((mod) => mod.BillModal));
 export const InvoiceModal = dynamic(() => import("./invoice-modal").then((mod) => mod.InvoiceModal));
 export const PayBillModal = dynamic(() => import("./pay-bill-modal").then((mod) => mod.PayBillModal));

@@ -86,10 +86,13 @@ export function RecordTrailPanel({
   recordRef,
   trail,
   canAttach,
+  noun,
 }: {
   recordRef: string;
   trail: RecordTrail;
   canAttach: boolean;
+  /** What a bill is called in its history. */
+  noun?: "Bill" | "Expense";
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -167,7 +170,7 @@ export function RecordTrailPanel({
         )}
       </section>
 
-      {trail.history.length > 0 && <HistoryTimeline history={trail.history} recordRef={recordRef} />}
+      {trail.history.length > 0 && <HistoryTimeline history={trail.history} recordRef={recordRef} noun={noun} />}
     </>
   );
 }

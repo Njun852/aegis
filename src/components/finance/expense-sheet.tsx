@@ -1,11 +1,11 @@
 "use client";
 
-import Link from "next/link";
 import { Fragment } from "react";
 import { sheetDay } from "@/lib/account-periods";
 import { expenseSection, type ExpenseGroup } from "@/lib/expenses";
 import { formatAmount } from "@/lib/quotations";
-import { SHEET_AMOUNT, SHEET_CELL, SHEET_HEAD, SHEET_LINK, SHEET_RED, SHEET_RULED, SHEET_TABLE, SHEET_TEXT } from "./sheet-style";
+import { EntryName, EntryRow } from "./entry-row";
+import { SHEET_AMOUNT, SHEET_CELL, SHEET_HEAD, SHEET_RED, SHEET_RULED, SHEET_TABLE, SHEET_TEXT } from "./sheet-style";
 import type { ExpenseRecord, ExpenseSection } from "@/types";
 
 const COLUMNS: [name: string, width?: number][] = [
@@ -18,13 +18,6 @@ const COLUMNS: [name: string, width?: number][] = [
   ["RUNNING TOTAL", 120],
 ];
 
-/** Opens the expense, or for a fee the account it was taken from. */
-function recordHref(record: ExpenseRecord): string {
-  return record.kind === "bill"
-    ? `/finance?tab=payables&bill=${encodeURIComponent(record.ref)}`
-    : `/finance?tab=accounts&account=${encodeURIComponent(record.accountRef ?? "")}`;
-}
-
 /**
  * One kind of expense for a month, laid out as the petty cash sheet: each day
  * opens with its date in red, then its expenses, then a ruled line with the
@@ -32,9 +25,10 @@ function recordHref(record: ExpenseRecord): string {
  * the account that paid and the running total stand where the sheet has its
  * balances. The PCV No. is the petty cash sheet's own, so here the number is
  * the cheque's, else the receipt or reference. Takes the records oldest
- * first; each opens its expense.
+ * first; each opens its entry: the expense, or for a fee the payment it was
+ * charged on.
  */
-export function ExpenseSheet({ label, records }: { label: string; records: ExpenseRecord[] }) {
+export function ExpenseSheet({ label, records, onOpen }: { label: string; records: ExpenseRecord[]; onOpen: (ref: string) => void }) {
   const days: { dateKey: string; rows: ExpenseRecord[]; cents: number; toDateCents: number }[] = [];
   let running = 0;
   for (const record of records) {
@@ -70,14 +64,14 @@ export function ExpenseSheet({ label, records }: { label: string; records: Expen
           {days.map((day) => (
             <Fragment key={day.dateKey}>
               {day.rows.map((record, index) => (
-                <tr key={`${record.kind}-${record.ref}`}>
+                <EntryRow key={`${record.kind}-${record.ref}`} entryRef={record.ref} onOpen={onOpen}>
                   <td style={{ ...SHEET_CELL, color: SHEET_RED, fontWeight: 700 }}>{index === 0 ? sheetDay(day.dateKey) : ""}</td>
                   <td style={{ ...SHEET_CELL, fontWeight: 700, whiteSpace: "normal" }}>{record.checks || record.reference}</td>
                   <td style={SHEET_TEXT}>
-                    <Link href={recordHref(record)} style={SHEET_LINK} title={`Open ${record.ref}`}>
-                      {/* The reference is in its own column unless a cheque took it. */}
+                    {/* The reference is in its own column unless a cheque took it. */}
+                    <EntryName entryRef={record.ref}>
                       {[record.payee, record.checks ? record.reference : "", record.remarks].filter(Boolean).join(" · ").toUpperCase()}
-                    </Link>
+                    </EntryName>
                   </td>
                   <td style={SHEET_TEXT}>{record.line.toUpperCase()}</td>
                   <td style={{ ...SHEET_CELL, whiteSpace: "normal", ...(record.state === "Paid" ? {} : { color: SHEET_RED }) }}>
@@ -85,7 +79,7 @@ export function ExpenseSheet({ label, records }: { label: string; records: Expen
                   </td>
                   <td style={SHEET_AMOUNT}>{formatAmount(record.amountCents)}</td>
                   <td style={SHEET_CELL} />
-                </tr>
+                </EntryRow>
               ))}
               <tr>
                 {COLUMNS.slice(0, -2).map(([name]) => (

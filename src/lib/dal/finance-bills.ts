@@ -5,6 +5,7 @@ import { jobBills, settleCosts } from "@/lib/cost-of-sales";
 import { enteredOnJobOrder } from "@/lib/costing";
 import {
   MIN_CORRECTION_REASON,
+  NO_PAPERS,
   NO_BILL_REASON_MAX,
   NO_BILL_REASON_MIN,
   apStatusGroup,
@@ -17,13 +18,14 @@ import {
   feeKindLabel,
   fieldChanges,
   findDuplicates,
+  noteBeyond,
   paperFields,
   papersLabel,
   papersProblem,
   termsDays,
   type DuplicateCandidate,
 } from "@/lib/finance";
-import { defaultSection, expenseSection, openSection, placeExpense, printedLine, tidyLine } from "@/lib/expenses";
+import { defaultSection, editedCategory, expenseSection, openSection, placeExpense, printedLine, tidyLine } from "@/lib/expenses";
 import { billDocRecords } from "@/lib/finance-clients";
 import { receiptRecords } from "@/lib/purchase-records";
 import { lineTotal } from "@/lib/purchasing";
@@ -41,11 +43,13 @@ import type {
   BillPaymentInput,
   BillSummary,
   DateKey,
+  ExpenseEdit,
   ExpenseSection,
   FinanceActor,
   JobBill,
   PayeeOption,
   PaymentDocument,
+  PaymentFee,
   ReceiptDocument,
   SupplierDocument,
   UnbilledReceipt,
@@ -520,9 +524,20 @@ export async function updateBill(
     throw new InputError("The amount, date and category are fixed once something has been paid on this bill. Void the payment first.");
   }
 
+  await writeBill(bill, changes, place.section, actor);
+  await logFinanceEvent(actor, "bill.corrected", ref, changeSummary(changed), { changes: changed, reason: why });
+}
+
+/** Saves a checked change to a bill, and renames it in the notes of its payments, which open with its payee. */
+async function writeBill(
+  bill: BillSummary,
+  changes: Pick<BillInput, "payee" | "reference" | "poNumber" | "billDate" | "dueDate" | "amountCents" | "category" | "line" | "responsiblePerson" | "remarks">,
+  section: ExpenseSection,
+  actor: FinanceActor,
+): Promise<void> {
   const collection = await bills();
-  await collection.updateOne(
-    { ref, status: "open" },
+  const result = await collection.updateOne(
+    { ref: bill.ref, status: "open" },
     {
       $set: {
         payee: changes.payee.trim(),
@@ -532,9 +547,9 @@ export async function updateBill(
         dueDate: changes.dueDate,
         amountCents: changes.amountCents,
         category: changes.category,
-        section: place.section,
+        section,
         // Empty when not typed, so its line follows the payee or category.
-        line: tidyLine(changes.line ?? "", place.section),
+        line: tidyLine(changes.line ?? "", section),
         responsiblePerson: changes.responsiblePerson.trim(),
         remarks: changes.remarks.trim(),
         updatedBy: actor.name,
@@ -542,7 +557,158 @@ export async function updateBill(
       },
     },
   );
+  if (result.matchedCount === 0) throw new InputError("That bill was voided a moment ago.");
+
+  const next = { payee: changes.payee.trim(), reference: changes.reference.trim() };
+  if (next.payee === bill.payee && next.reference === bill.reference) return;
+  const paymentCollection = await payments();
+  for (const payment of bill.payments.filter((entry) => entry.status === "recorded")) {
+    // Read again: an edit may have just changed its voucher or cheque.
+    const doc = await paymentCollection.findOne({ ref: payment.ref });
+    if (doc) await paymentCollection.updateOne({ ref: doc.ref }, { $set: { note: paymentNote(next, noteBeyond(doc.note, [bill.payee, bill.reference, next.payee, next.reference])) } });
+  }
+}
+
+/**
+ * An expense edited on the Expenses tab. What it is, its reference and its
+ * remarks can always change. So can the amount, date and account of one
+ * already paid, which moves the money with it: one payment for the whole
+ * expense follows the edit, keeping its ref, and its old values stay in the
+ * history. That is for whoever keeps the books (`mayMoveMoney`), as voiding
+ * the payment is. Paid in parts, the payments stay as they are and the
+ * expense cannot go below or after them.
+ */
+export async function updateExpense(ref: string, input: ExpenseEdit, reason: string, actor: FinanceActor, mayMoveMoney: boolean): Promise<void> {
+  const today = todayKey();
+  const bill = await findBill(ref);
+  if (!bill) throw new InputError("That expense is no longer on record.");
+  if (bill.state === "Void") throw new InputError("This expense was deleted, so it cannot be changed.");
+  const why = reason.trim();
+  if (why.length < MIN_CORRECTION_REASON) throw new InputError("Say why this expense is being changed.");
+  const line = tidyLine(input.line, input.section);
+  const category = editedCategory(bill, input.section, line);
+  const problem = billInputProblem({ ...input, category }, today);
+  if (problem) throw new InputError(problem);
+
+  const live = bill.payments.filter((payment) => payment.status === "recorded");
+  const paid = live.length === 1 && live[0].amountCents === bill.amountCents ? live[0] : null;
+  if (paid && !input.payment) throw new InputError("Say what paid this expense.");
+  if (!paid && live.length > 0) {
+    if (input.amountCents < bill.paidCents) throw new InputError(`${formatMoney(bill.paidCents)} is already paid on this expense, so it cannot be less.`);
+    if (live.some((payment) => payment.paidOn < input.billDate)) throw new InputError("The date cannot be after a payment already made on it.");
+  }
+
+  const fee = paid ? await editedFee(paid, input) : null;
+  const payment = paid && input.payment ? input.payment : null;
+  const moneyMoved =
+    input.amountCents !== bill.amountCents ||
+    input.billDate !== bill.billDate ||
+    Boolean(paid && payment && (payment.accountRef !== paid.accountRef || payment.paidOn !== paid.paidOn || (fee?.cents ?? 0) !== (paid.fee?.cents ?? 0) || fee?.kind !== paid.fee?.kind));
+  if (moneyMoved && live.length > 0 && !mayMoveMoney) {
+    throw new InputError("Only an owner, accounting or an administrator can change the amount, date or account of an expense already paid.");
+  }
+
+  // Everything about the payment is checked before anything is written.
+  const collection = await payments();
+  let next: { account: { ref: string; name: string }; pcvNo?: string; checkNo?: string; checkDate?: string } | null = null;
+  if (paid && payment) {
+    const wrong =
+      billPaymentProblem({ amountCents: input.amountCents, paidOn: payment.paidOn }, { billDate: input.billDate, outstandingCents: input.amountCents, status: "open" }, today) ??
+      papersProblem({ ...NO_PAPERS, checkNo: payment.checkNo, checkDate: payment.checkDate }, today);
+    if (wrong) throw new InputError(wrong);
+    const doc = moneyMoved
+      ? await assertCanPayOut(payment.accountRef, input.amountCents + (fee?.cents ?? 0), payment.paidOn, paid.ref)
+      : await (await moneyAccounts()).findOne({ ref: payment.accountRef });
+    if (!doc) throw new InputError("Choose the account it was paid from.");
+    // Petty cash paid before vouchers were kept has none to give.
+    const unnumbered = !paid.pcvNo && !payment.pcvNo.trim() && payment.accountRef === paid.accountRef;
+    const pcvNo = unnumbered ? undefined : await pettyCashVoucher(doc, payment.pcvNo, paid.ref);
+    const { checkNo, checkDate } = paperFields({ ...NO_PAPERS, checkNo: payment.checkNo, checkDate: payment.checkDate });
+    next = { account: { ref: doc.ref, name: doc.name }, ...(pcvNo ? { pcvNo } : {}), ...(checkNo ? { checkNo } : {}), ...(checkDate ? { checkDate } : {}) };
+  }
+
+  // One with no paper of its own goes by its voucher, and follows it.
+  const byVoucher = Boolean(paid?.pcvNo) && bill.reference === paid?.pcvNo;
+  const reference = input.reference.trim() || next?.pcvNo || "";
+  const place = placeExpense({ ...bill, category, payee: input.payee, section: input.section, line }, []);
+  const day = (value: string | null | undefined) => (value ? formatQuoteDay(value) : "");
+  const changed = fieldChanges([
+    { field: "Expense", from: bill.line, to: place.line },
+    { field: "Goes under", from: expenseSection(bill.section).heading, to: expenseSection(place.section).heading },
+    { field: "Paid to", from: bill.payee, to: input.payee.trim() },
+    { field: "Amount", from: formatMoney(bill.amountCents), to: formatMoney(input.amountCents) },
+    { field: "Date", from: day(bill.billDate), to: day(input.billDate) },
+    // A due or paid date that is the expense's own date says nothing more.
+    ...(bill.dueDate === bill.billDate && input.dueDate === input.billDate ? [] : [{ field: "Due date", from: day(bill.dueDate), to: day(input.dueDate) }]),
+    ...(paid && payment && next
+      ? [
+          ...(paid.paidOn === bill.billDate && payment.paidOn === input.billDate ? [] : [{ field: "Paid on", from: day(paid.paidOn), to: day(payment.paidOn) }]),
+          { field: "Paid from", from: paid.accountName, to: next.account.name },
+          { field: "PCV No.", from: paid.pcvNo ?? "", to: next.pcvNo ?? "" },
+          { field: "Check no.", from: paid.checkNo ?? "", to: next.checkNo ?? "" },
+          { field: "Check date", from: day(paid.checkDate), to: day(next.checkDate) },
+          { field: "Fee", from: paid.fee?.cents ? formatMoney(paid.fee.cents) : "", to: fee ? formatMoney(fee.cents) : "" },
+        ]
+      : []),
+    { field: "Reference no.", from: byVoucher ? "" : bill.reference, to: input.reference.trim() },
+    { field: "Particulars", from: bill.remarks, to: input.remarks.trim() },
+  ]);
+  if (changed.length === 0) throw new InputError("Nothing was changed, so nothing was saved.");
+
+  if (paid && next && payment) {
+    const { pcvNo, checkNo, checkDate, account } = next;
+    const kept = noteBeyond(paid.note, [bill.payee, bill.reference, paid.pcvNo, ...papersLabel(paid).split(" · ")]);
+    const values = { fee, pcvNo, checkNo, checkDate };
+    const cleared = Object.entries(values).filter(([, value]) => !value).map(([key]) => key);
+    const result = await collection.updateOne(
+      // As it was read: someone else's edit or void in between is never overwritten.
+      { ref: paid.ref, status: "recorded", amountCents: paid.amountCents, accountRef: paid.accountRef, paidOn: paid.paidOn },
+      {
+        $set: {
+          accountRef: account.ref,
+          amountCents: input.amountCents,
+          paidOn: payment.paidOn,
+          ...Object.fromEntries(Object.entries(values).filter(([, value]) => value)),
+          note: paymentNote({ payee: input.payee.trim(), reference }, [papersLabel({ ...paid, checkNo }), kept].filter(Boolean).join(" · ")),
+          updatedBy: actor.name,
+          updatedAt: new Date(),
+        },
+        ...(cleared.length ? { $unset: Object.fromEntries(cleared.map((key) => [key, ""])) } : {}),
+      },
+    );
+    if (result.matchedCount === 0) throw new InputError("Someone changed this expense a moment ago. Open it again.");
+  }
+  await writeBill(
+    bill,
+    { ...input, reference, category, line, poNumber: bill.poNumber, responsiblePerson: bill.responsiblePerson },
+    place.section,
+    actor,
+  );
   await logFinanceEvent(actor, "bill.corrected", ref, changeSummary(changed), { changes: changed, reason: why });
+}
+
+/** The fee an edited payment carries: its own, with the rule it came from, unless it was changed. */
+async function editedFee(paid: Pick<PaymentDocument, "fee">, input: ExpenseEdit): Promise<PaymentFee | null> {
+  const asked = input.payment?.fee ?? null;
+  if (paid.fee && asked && asked.cents === paid.fee.cents && asked.kind === paid.fee.kind) return paid.fee;
+  return (await checkFee(asked, input.amountCents, "out")) ?? null;
+}
+
+/**
+ * Deletes an expense from the Expenses tab: its payments go back to the
+ * accounts that made them and it leaves the costs. Like every void it stays on
+ * record with its reason, so the history can still open it.
+ */
+export async function deleteExpense(ref: string, reason: string, actor: FinanceActor): Promise<void> {
+  const why = reason.trim();
+  if (why.length < 5) throw new InputError("Say why this expense is being deleted.");
+  const bill = await findBill(ref);
+  if (!bill) throw new InputError("That expense is no longer on record.");
+  if (bill.state === "Void") throw new InputError("This expense is already deleted.");
+  for (const payment of bill.payments.filter((entry) => entry.status === "recorded")) {
+    await voidBillPayment(payment.ref, why, actor);
+  }
+  await voidBill(ref, why, actor);
 }
 
 /**

@@ -1988,6 +1988,32 @@ same form.
 - The service history gets one line per visit: the job order's, not the
   booking's as well.
 
+## Expense entries: edit, delete, history, proof (22 Dec 2026)
+
+Clicking an entry on any Expenses sheet opens it in a sidebar on the same page
+(`?entry=BL-…`, or `PY-…` for a transfer): its details, supporting documents
+and history, with Edit and Delete. It no longer goes to Payables. Purchases on
+the Costing sheet still link to the job order or receipt they come from, the
+place to change them.
+
+- **Edit** (`updateExpense`) changes the bill and its payment together and needs
+  a reason. An expense paid in one payment keeps that payment's number; its
+  amount, date, account, voucher and fee follow. One paid in parts keeps its
+  payments: the amount cannot go below what was paid.
+- **Delete** (`deleteExpense`) voids the payments, then the bill, with a reason.
+  The money goes back to the account and the record is kept, marked Deleted.
+- **Who:** owner, accounting and the AEGIS admin (`financeBooks`). Other
+  Finance users can edit a paid expense's name, remarks and numbers, not its
+  money, and cannot delete.
+- **Expense history** (button on the tab, `?history=1`) is the latest 200 events
+  of expenses, read from `financeEvents`. Nothing new is stored for it.
+- **Proof:** Add expense and Edit take up to 10 photos or PDFs, attached after
+  the expense is saved. If a file fails, the expense is still saved.
+- **An edit or delete is refused** when it would leave an account below zero on
+  some day, unless that day was already as low without it.
+
+Check: `npm run finance:check`.
+
 ## Known issue
 
 The booking drawer's timeline (`bookingTimeline`, `src/lib/bookings.ts`) shows

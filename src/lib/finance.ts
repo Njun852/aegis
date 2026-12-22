@@ -1185,6 +1185,17 @@ export function changeSummary(changes: FieldChange[]): string {
   return changes.map((change) => `${change.field}: ${change.from || "(empty)"} to ${change.to || "(empty)"}`).join("; ");
 }
 
+/**
+ * What a payment's note says beyond what is shown beside it: a bill payment is
+ * noted "SNACKS · PCV.N0.0000234", its payee and voucher again. `said` is what
+ * is already shown; the rest of the note is kept as it was.
+ */
+export function noteBeyond(note: string, said: (string | null | undefined)[]): string {
+  const parts = (text: string) => text.split(" · ").map((part) => part.trim()).filter(Boolean);
+  const known = new Set(said.flatMap((text) => parts(text ?? "")).map((part) => part.toLowerCase()));
+  return parts(note).filter((part) => !known.has(part.toLowerCase())).join(" · ");
+}
+
 // ---- Reports ------------------------------------------------------------------
 
 const REPORT_NAMES: Record<FinanceReportKind, string> = {

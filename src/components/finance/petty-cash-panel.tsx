@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Fragment, useState, useTransition, type CSSProperties } from "react";
 import { CARD, Chip } from "@/components/costing/records-panel";
@@ -9,7 +8,9 @@ import { Button } from "@/components/ui";
 import { quickRanges, sheetDay, type CashSheet } from "@/lib/account-periods";
 import { rangeProblem } from "@/lib/costing-sheets";
 import { formatAmount, formatPeso } from "@/lib/quotations";
-import { SHEET_AMOUNT, SHEET_CELL, SHEET_HEAD, SHEET_LINK, SHEET_RED, SHEET_RULED, SHEET_TABLE, SHEET_TEXT } from "./sheet-style";
+import { EntryName, EntryRow } from "./entry-row";
+import { SHEET_AMOUNT, SHEET_CELL, SHEET_HEAD, SHEET_RED, SHEET_RULED, SHEET_TABLE, SHEET_TEXT } from "./sheet-style";
+import { useExpenseView } from "./use-expense-view";
 import type { DateKey, MoneyAccountType, MonthKey } from "@/types";
 
 /**
@@ -19,8 +20,9 @@ import type { DateKey, MoneyAccountType, MonthKey } from "@/types";
  * its vouchers, then a ruled line: the day's expenses, the beginning balance
  * plus anything received, and the running balance left. Money that came in,
  * such as a refund or a replenishment, reads in red in the Beginning Balance
- * column. Read only: money out of the account, recorded in Finance, puts
- * itself here. The same sheet prints from the PDF button.
+ * column. Money out of the account, recorded in Finance, puts itself here, and
+ * a row opens its entry beside the sheet to read, edit or delete. The same
+ * sheet prints from the PDF button.
  */
 export function PettyCashPanel({
   accounts,
@@ -42,6 +44,7 @@ export function PettyCashPanel({
 }) {
   const router = useRouter();
   const [loading, startLoading] = useTransition();
+  const { opening, openEntry } = useExpenseView();
   // The days as typed, which may not make a range yet.
   const [typed, setTyped] = useState({ from, to });
   const [seen, setSeen] = useState({ from, to });
@@ -122,7 +125,7 @@ export function PettyCashPanel({
         </span>
       </div>
 
-      <div className="overflow-x-auto" style={{ opacity: loading ? 0.6 : 1 }}>
+      <div className="overflow-x-auto" aria-busy={loading || opening} style={{ opacity: loading || opening ? 0.6 : 1 }}>
         <table style={SHEET_TABLE}>
           <colgroup>
             <col style={{ width: 96 }} />
@@ -159,22 +162,16 @@ export function PettyCashPanel({
                     // Money in (a refund, a replenishment) reads in red and adds to the beginning balance.
                     const received = row.inCents > 0;
                     return (
-                      <tr key={`${row.voucher}-${index}`}>
+                      <EntryRow key={`${row.voucher}-${index}`} entryRef={row.entryRef} onOpen={openEntry}>
                         <td style={SHEET_CELL} />
                         <td style={{ ...SHEET_CELL, fontWeight: 700 }}>{row.voucher}</td>
                         <td style={{ ...SHEET_TEXT, ...(received ? { color: SHEET_RED } : {}) }}>
-                          {row.linkedRef ? (
-                            <Link href={linkedHref(row.linkedRef)} style={SHEET_LINK} title={`Open ${row.linkedRef}`}>
-                              {row.particulars.toUpperCase()}
-                            </Link>
-                          ) : (
-                            row.particulars.toUpperCase()
-                          )}
+                          <EntryName entryRef={row.entryRef}>{row.particulars.toUpperCase()}</EntryName>
                         </td>
                         <td style={SHEET_AMOUNT}>{row.outCents ? formatAmount(row.outCents) : ""}</td>
                         <td style={{ ...SHEET_AMOUNT, color: SHEET_RED }}>{received ? formatAmount(row.inCents) : ""}</td>
                         <td style={SHEET_CELL} />
-                      </tr>
+                      </EntryRow>
                     );
                   })}
                   {/* The day's expenses, what there was to spend, and what is left. */}
@@ -201,17 +198,12 @@ export function PettyCashPanel({
       </div>
 
       <span style={{ fontSize: "11px", color: "var(--text-muted)", textWrap: "pretty" }}>
-        Every expense paid out of this account in Finance, on its day, with its PCV No. Balance is what the account holds after the day:{" "}
+        Every expense paid out of this account in Finance, on its day, with its PCV No. Click a row to see, edit or delete it. Balance is what the account holds after the day:{" "}
         {formatPeso(sheet.startCents)} going in{anyIn ? `, ${formatPeso(sheet.inCents)} received` : ""}, {formatPeso(sheet.outCents)} out,{" "}
         {formatPeso(sheet.endCents)} left.
       </span>
     </section>
   );
-}
-
-/** The expense or invoice behind a row, to open or correct. */
-function linkedHref(ref: string): string {
-  return ref.startsWith("INV-") ? `/finance?tab=receivables&invoice=${encodeURIComponent(ref)}` : `/finance?tab=payables&bill=${encodeURIComponent(ref)}`;
 }
 
 /** As the shop's sheet names them. */

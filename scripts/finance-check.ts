@@ -49,6 +49,7 @@ import {
   blockFigure,
   categoryFor,
   defaultSection,
+  editedCategory,
   expenseParts,
   placeExpense,
   printedLine,
@@ -70,6 +71,7 @@ import {
   MONEY_NATURES,
   moneyEntryProblem,
   changeSummary,
+  noteBeyond,
   describeFeeRule,
   feeFromRule,
   feeProblem,
@@ -1135,6 +1137,16 @@ const changed = fieldChanges([
 assert.deepEqual(changed.map((change) => change.field), ["Amount", "Remarks"]);
 assert.equal(changeSummary(changed), "Amount: ₱ 4,500.00 to ₱ 5,400.00; Remarks: (empty) to Typo on entry");
 console.log("✓ corrections: only changed fields are recorded, each with its old and new value");
+
+// An expense's row says its name once, and an edit that does not move it keeps its category.
+assert.equal(noteBeyond("SNACKS · PCV.N0.0000234", ["SNACKS", "PCV.N0.0000234"]), "", "the name and the voucher have their own columns");
+assert.equal(noteBeyond("Snacks · For the night shift · PCV.N0.0000234", ["SNACKS", "PCV.N0.0000234"]), "For the night shift", "what else was typed stays");
+assert.equal(noteBeyond("", ["SNACKS", null]), "");
+const placed = { section: "check" as const, line: "Rental fee", category: "rent" as const, payee: "Landlord" };
+assert.equal(editedCategory({ ...placed, category: "other" }, "check", "Rental fee"), "other", "a category picked by hand stays");
+assert.equal(editedCategory(placed, "check", "Utility bills"), "utilities", "renamed, it is read again");
+assert.equal(editedCategory(placed, "costing", "Rental fee"), categoryFor("costing", "Rental fee"), "moved, it is read again");
+console.log("✓ expenses: a row says its name once; an edit changes the category only when the name or heading does");
 
 // How money in was paid.
 assert.equal(paymentTypeProblem("GCash"), null);

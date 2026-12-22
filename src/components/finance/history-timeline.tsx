@@ -20,9 +20,10 @@ const TONES: Record<Tone, { bg: string; fg: string }> = {
 const FIRST = 6;
 
 /** What an event is, in words and at a glance. Money events also show their amount. */
-function describe(line: FinanceEventLine): { title: string; icon: string; tone: Tone; money: boolean } {
+function describe(line: FinanceEventLine, as: "Bill" | "Expense"): { title: string; icon: string; tone: Tone; money: boolean } {
   const [kind, verb = ""] = line.action.split(".");
-  const noun = kind === "invoice" ? "Invoice" : kind === "bill" ? "Bill" : "Record";
+  const noun = kind === "invoice" ? "Invoice" : kind === "bill" ? as : "Record";
+  const expense = noun === "Expense";
   switch (line.action) {
     case "bill.paid":
       return { title: "Payment made", icon: "wallet", tone: "positive", money: true };
@@ -41,9 +42,9 @@ function describe(line: FinanceEventLine): { title: string; icon: string; tone: 
     case "intake.posted":
       return { title: "Posted from the Review Queue", icon: "sparkles", tone: "accent", money: false };
   }
-  if (verb === "created") return { title: `${noun} created`, icon: "plus", tone: "accent", money: false };
-  if (verb === "corrected") return { title: `${noun} corrected`, icon: "pen-line", tone: "warning", money: false };
-  if (verb === "voided") return { title: `${noun} voided`, icon: "x", tone: "negative", money: false };
+  if (verb === "created") return { title: `${noun} ${expense ? "added" : "created"}`, icon: "plus", tone: "accent", money: false };
+  if (verb === "corrected") return { title: `${noun} ${expense ? "edited" : "corrected"}`, icon: "pen-line", tone: "warning", money: false };
+  if (verb === "voided") return { title: `${noun} ${expense ? "deleted" : "voided"}`, icon: expense ? "trash-2" : "x", tone: "negative", money: false };
   const words = line.action.replace(/[.-]/g, " ");
   return { title: words.charAt(0).toUpperCase() + words.slice(1), icon: "circle", tone: "neutral", money: false };
 }
@@ -62,11 +63,28 @@ function dayLabel(key: string, today: string) {
 /**
  * A record's history as a timeline, newest first and grouped by day. Each
  * event shows what happened, who did it and when; a correction shows its
- * reason and each field's old and new value.
+ * reason and each field's old and new value. Over many records at once (no
+ * `recordRef`) each event names its own, which `onOpen` opens.
  */
-export function HistoryTimeline({ history, recordRef }: { history: FinanceEventLine[]; recordRef: string }) {
+export function HistoryTimeline({
+  history,
+  recordRef = null,
+  noun = "Bill",
+  first = FIRST,
+  nameOf,
+  onOpen,
+}: {
+  history: FinanceEventLine[];
+  recordRef?: string | null;
+  /** What a bill is called where this is shown. */
+  noun?: "Bill" | "Expense";
+  /** Events listed before "Show all". */
+  first?: number;
+  nameOf?: (ref: string) => string;
+  onOpen?: (ref: string) => void;
+}) {
   const [all, setAll] = useState(false);
-  const shown = all ? history : history.slice(0, FIRST);
+  const shown = all ? history : history.slice(0, first);
   const today = dayKey(new Date());
 
   const days: { key: string; lines: FinanceEventLine[] }[] = [];
@@ -97,14 +115,14 @@ export function HistoryTimeline({ history, recordRef }: { history: FinanceEventL
             </span>
             <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>
               {day.lines.map((line, index) => (
-                <Event key={`${line.at}-${index}`} line={line} recordRef={recordRef} last={index === day.lines.length - 1} />
+                <Event key={`${line.at}-${index}`} line={line} noun={noun} recordRef={recordRef} name={nameOf?.(line.ref) ?? ""} onOpen={onOpen} last={index === day.lines.length - 1} />
               ))}
             </ol>
           </div>
         ))}
       </div>
 
-      {history.length > FIRST && (
+      {history.length > first && (
         <button
           type="button"
           onClick={() => setAll(!all)}
@@ -119,8 +137,22 @@ export function HistoryTimeline({ history, recordRef }: { history: FinanceEventL
   );
 }
 
-function Event({ line, recordRef, last }: { line: FinanceEventLine; recordRef: string; last: boolean }) {
-  const { title, icon, tone, money } = describe(line);
+function Event({
+  line,
+  noun,
+  recordRef,
+  name,
+  onOpen,
+  last,
+}: {
+  line: FinanceEventLine;
+  noun: "Bill" | "Expense";
+  recordRef: string | null;
+  name: string;
+  onOpen?: (ref: string) => void;
+  last: boolean;
+}) {
+  const { title, icon, tone, money } = describe(line, noun);
   const colors = TONES[tone];
   const amount = money ? line.detail.match(/₱\s?[\d,]+(?:\.\d{2})?/)?.[0] : undefined;
   const corrected = line.changes.length > 0;
@@ -160,7 +192,17 @@ function Event({ line, recordRef, last }: { line: FinanceEventLine; recordRef: s
         <div className="flex items-start justify-between gap-2">
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
             <strong style={{ fontSize: "12.5px" }}>{title}</strong>
-            {line.ref !== recordRef && (
+            {onOpen && (
+              <button
+                type="button"
+                onClick={() => onOpen(line.ref)}
+                title={`Open ${line.ref}`}
+                style={{ border: "none", background: "none", padding: 0, font: "inherit", fontSize: "12.5px", fontWeight: 600, color: "var(--text-accent)", cursor: "pointer", textAlign: "left", overflowWrap: "anywhere" }}
+              >
+                {name || line.ref}
+              </button>
+            )}
+            {line.ref !== recordRef && (!onOpen || name) && (
               <span
                 style={{
                   padding: "0 6px",

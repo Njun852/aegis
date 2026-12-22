@@ -16,6 +16,7 @@ import {
   isAmount,
   lowestBalance,
   moneyNatureLabel,
+  noteBeyond,
   netMovementCents,
   reconcile,
   transferProblem,
@@ -115,13 +116,18 @@ export async function nextPcvNumber(): Promise<string | null> {
  * cash (petty cash); none for a bank or e-wallet, which have their own
  * references. Checked before anything is written.
  */
-export async function pettyCashVoucher(account: Pick<MoneyAccount, "type" | "name">, typed: string | undefined): Promise<string | undefined> {
+export async function pettyCashVoucher(
+  account: Pick<MoneyAccount, "type" | "name">,
+  typed: string | undefined,
+  /** The payment being edited, which may keep its own voucher. */
+  editing?: string,
+): Promise<string | undefined> {
   if (account.type !== "cash") return undefined;
   const problem = pcvProblem(typed ?? "");
   if (problem) throw new InputError(`${account.name} is petty cash: ${problem.charAt(0).toLowerCase()}${problem.slice(1)}`);
   const pcvNo = normalizePcv(typed ?? "") as string;
   const collection = await payments();
-  const taken = await collection.findOne({ pcvNo, status: "recorded" });
+  const taken = await collection.findOne({ pcvNo, status: "recorded", ...(editing ? { ref: { $ne: editing } } : {}) });
   if (taken) throw new InputError(`${pcvNo} is already used on ${taken.ref}. Each voucher is used once.`);
   return pcvNo;
 }
@@ -261,8 +267,10 @@ export async function loadAccountHistory(accountRef: string, asOf: DateKey = tod
     }
     // Money out of petty cash goes by its voucher, as on the petty cash sheet.
     if (payment.pcvNo) reference = payment.pcvNo;
+    // A payment's note opens with the payee and voucher shown beside it; only what it adds is kept.
+    const added = noteBeyond(payment.note, [party, payment.pcvNo]);
     // The sheet's particulars: who, then what for, each said once.
-    const said = [party, bill?.remarks, invoice?.followUp.remarks, payment.note]
+    const said = [party, bill?.remarks, invoice?.followUp.remarks, added]
       .map((text) => (text ?? "").trim())
       .filter((text, index, all) => text && all.findIndex((other) => other.toLowerCase() === text.toLowerCase()) === index);
     const particulars = said.length ? said.join(" — ") : title;
@@ -277,11 +285,7 @@ export async function loadAccountHistory(accountRef: string, asOf: DateKey = tod
       pcvNo: payment.pcvNo ?? null,
       paymentType: payment.paymentType ?? "",
       particulars,
-      // A bill payment's note is often just the payee; said once is enough.
-      note:
-        payment.reconciliationRef || [party, reference, bill?.payee, invoice?.customerName].some((said) => said && said.trim() === payment.note.trim())
-          ? ""
-          : payment.note,
+      note: payment.reconciliationRef ? "" : added,
       linkedRef: payment.invoiceRef ?? payment.billRef ?? null,
       amountCents,
       feeCents,
@@ -535,7 +539,10 @@ export async function voidPayment(
     const account = accounts.find((entry) => entry.ref === accountRef);
     if (!account) continue;
     const lowest = lowestBalance(account, remaining, target.paidOn, today);
-    if (lowest.cents < 0) throw new InputError(belowZero(account.name, lowest));
+    // An account already below zero does not stop money being put back in it.
+    if (lowest.cents < 0 && lowest.cents < lowestBalance(account, recorded, target.paidOn, today).cents) {
+      throw new InputError(belowZero(account.name, lowest));
+    }
   }
 
   const collection = await payments();
@@ -560,13 +567,15 @@ export async function assertCanPayIn(accountRef: string, paidOn: DateKey): Promi
 /**
  * Checks money can leave an account on a day, before anything is written:
  * the account is in use, existed then, and stays at or above zero on that day
- * and every day after.
+ * and every day after. `editing` is the payment this one replaces: it is taken
+ * out first, and an account already below zero is only kept from going lower.
  */
-export async function assertCanPayOut(accountRef: string, amountCents: number, paidOn: DateKey): Promise<MoneyAccount> {
+export async function assertCanPayOut(accountRef: string, amountCents: number, paidOn: DateKey, editing?: string): Promise<MoneyAccount> {
   const { accounts, recorded } = await readAll();
+  const old = editing ? recorded.find((payment) => payment.ref === editing) : undefined;
   const account = accounts.find((entry) => entry.ref === accountRef);
   if (!account) throw new InputError("Choose the account it was paid from.");
-  if (!account.active) throw new InputError(`${account.name} is no longer used.`);
+  if (!account.active && old?.accountRef !== accountRef) throw new InputError(`${account.name} is no longer used.`);
   if (paidOn < account.openingDate) throw new InputError(notStartedText(account));
   const candidate = {
     ref: "PENDING",
@@ -578,8 +587,12 @@ export async function assertCanPayOut(accountRef: string, amountCents: number, p
     note: "",
     status: "recorded" as const,
   };
-  const lowest = lowestBalance(account, [...recorded, candidate], paidOn, todayKey());
-  if (lowest.cents < 0) throw new InputError(belowZero(account.name, lowest));
+  const today = todayKey();
+  const from = old && old.paidOn < paidOn ? old.paidOn : paidOn;
+  const lowest = lowestBalance(account, [...recorded.filter((payment) => payment !== old), candidate], from, today);
+  if (lowest.cents < 0 && !(old && lowest.cents >= lowestBalance(account, recorded, from, today).cents)) {
+    throw new InputError(belowZero(account.name, lowest));
+  }
   return account;
 }
 

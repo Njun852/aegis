@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { cashSheet, EMPTY_HISTORY, historyView } from "@/lib/account-periods";
+import type { ExpenseEntry } from "@/components/finance/expenses-panel";
 import { FinanceWorkspace } from "@/components/finance/finance-workspace";
 import {
   AccountsPanel,
@@ -24,7 +25,7 @@ import { can } from "@/lib/business-roles";
 import { isModuleEnabled } from "@/lib/businesses";
 import { getActiveBusiness } from "@/lib/dal/businesses";
 import { verifySession } from "@/lib/dal/session";
-import { financeActor } from "@/lib/dal/finance";
+import { EXPENSE_HISTORY_MAX, financeActor, listExpenseEvents } from "@/lib/dal/finance";
 import { loadDailySales } from "@/lib/dal/daily-sales";
 import { listAccountSummaries, listCounts, loadAccountHistory } from "@/lib/dal/finance-accounts";
 import { listFeeRules } from "@/lib/dal/finance-fees";
@@ -138,6 +139,17 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     );
   };
 
+  /** What a row of the Expenses tab opens: an expense by its ref or its payment's, else the payment itself. */
+  const expenseEntry = async (ref: string): Promise<ExpenseEntry | null> => {
+    const payment = ref.startsWith("PY-") ? await findPaymentDetail(ref) : null;
+    const bill = bills.find((entry) => entry.ref === (payment?.billRef ?? ref));
+    if (bill) {
+      const paidFrom = bill.payments.map((entry) => entry.accountRef);
+      return { kind: "expense", bill, trail: await loadTrail(bill), accounts: accounts.filter((account) => account.active || paidFrom.includes(account.ref)) };
+    }
+    return payment && { kind: "payment", payment, trail: await loadTrail({ ref: payment.ref, payments: [] }) };
+  };
+
   let panel: ReactNode;
   if (tab === "overview") {
     const { accountNames, ...overview } = await loadOverview(business);
@@ -196,11 +208,18 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     // A link to a section no longer used opens the one its expenses moved to.
     const section = isExpenseSection(params.section) ? openSection(params.section) : null;
     const month = typeof params.month === "string" && isMonthKey(params.month) && params.month <= currentMonth ? params.month : currentMonth;
-    const [expenses, feeRules, petty] = await Promise.all([
+    const [expenses, feeRules, petty, entry, events] = await Promise.all([
       loadExpenses(month, bills),
       listFeeRules(),
       section === "petty-cash" ? pettyCash(month) : Promise.resolve(null),
+      typeof params.entry === "string" ? expenseEntry(params.entry) : Promise.resolve(null),
+      params.history === "1" ? listExpenseEvents() : Promise.resolve(null),
     ]);
+    const history = events && {
+      events,
+      limit: EXPENSE_HISTORY_MAX,
+      names: Object.fromEntries(bills.filter((bill) => events.some((event) => event.ref === bill.ref)).map((bill) => [bill.ref, bill.line])),
+    };
     panel = (
       <ExpensesPanel
         key={`${month}:${section}`}
@@ -216,6 +235,9 @@ export default async function FinancePage(props: PageProps<"/finance">) {
         today={today}
         userName={actor.name}
         sheet={petty}
+        entry={entry}
+        history={history}
+        isAdmin={isAdmin}
       />
     );
   } else if (tab === "accounts") {
