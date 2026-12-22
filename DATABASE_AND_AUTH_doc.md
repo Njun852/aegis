@@ -610,7 +610,7 @@ unknown rather than estimated.
 
 #### `smsMessages` — tenant-owned (Text Blast)
 
-One document per reminder text. Written by the Text Blast sweep, which runs on
+One document per text. Written by the Text Blast sweep, which runs on
 a timer with no session, so `src/lib/dal/text-blast.ts` reaches it by an
 explicit `businessId` (from the list of businesses with the module on, or from
 `requireModule("sms")` for the screen's actions), like `messengerConversations`.
@@ -627,23 +627,38 @@ body               string        the text as rendered from the template
 segments           number        SMS parts, which is what a provider bills
 dueKey             string        "2026-10-02", the due date it is for; a custom
                                  message has none and carries its own ref
-status             "queued" | "sent" | "failed" | "expired"
+status             "scheduled" | "queued" | "sending" | "sent" | "failed" |
+                                 "expired" | "cancelled"
 statusNote         string        why, in words: "No SMS provider connected"
 provider           string|null
 providerMessageId  string|null
 createdAt          Date
 sentAt             Date|null
+sendRef            string?       the send it belongs to, "SB-1001"
+sendAt             Date|null?    when to send it. null: its message is still being
+                                 written. Missing: a reminder or an old text,
+                                 which the dispatcher never touches
+claimedAt          Date?         when a sender took it (status "sending")
+retryable          boolean?      failed, and certain not to have gone out
+recipientName      string?       the name from the file it came from
+fromFile           true?
 ```
 
 Indexes: `{ businessId: 1, ref: 1 }` unique;
 `{ businessId: 1, vehicleRef: 1, dueKey: 1 }` unique, which is the rule that
 makes automatic sending safe (one text per car per due date however often the
-sweep runs); `{ businessId: 1, status: 1, createdAt: -1 }`.
+sweep runs); `{ businessId: 1, status: 1, createdAt: -1 }`;
+`{ status: 1, sendAt: 1 }` for the dispatcher.
 
-No SMS provider is connected, so every message is `queued`. `sent` is written
-only when a provider reports it accepted the text. A queued message older than
-14 days becomes `expired`, so connecting a provider later cannot release stale
-reminders.
+With no SMS provider connected, a text stays `queued`. `sent` is written only
+when a provider reports it accepted the text. A reminder waiting more than 14
+days, or a written message more than 3 hours past its time, becomes `expired`,
+so connecting a provider later cannot release stale texts. A sender moves a
+text to `sending` in one atomic step before calling the provider; that is what
+keeps a text from going out twice.
+
+`smsSends` holds one document per send. A timed message adds `sendAt`,
+and one from a file adds `fileName`.
 
 Settings live on the business as `textBlast: { enabled, template, leadDays,
 updatedAt, lastRunAt, lastRunNote }` (absent means off), and a customer's
@@ -677,6 +692,7 @@ serviceRecords  { businessId: 1, bookingRef: 1 }             unique, partial
 smsMessages     { businessId: 1, ref: 1 }                    unique
 smsMessages     { businessId: 1, vehicleRef: 1, dueKey: 1 }  unique
 smsMessages     { businessId: 1, status: 1, createdAt: -1 }
+smsMessages     { status: 1, sendAt: 1 }
 transactions    { businessId: 1, source: 1, sourceRef: 1 }   unique
 transactions    { businessId: 1, status: 1, occurredAt: 1 }
 inventoryItems  { businessId: 1, sku: 1 }                    unique

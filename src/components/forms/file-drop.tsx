@@ -33,6 +33,7 @@ function describeAccept(accept: string | undefined): string {
   if (image && pdf) return "a photo or PDF";
   if (image) return /image\/\*/.test(accept) ? "a photo or image" : "a PNG, JPEG or WebP image";
   if (pdf) return "a PDF";
+  if (/xlsx/.test(accept)) return "an Excel, Word, CSV or text file";
   return "a supported file";
 }
 

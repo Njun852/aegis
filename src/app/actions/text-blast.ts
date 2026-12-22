@@ -1,12 +1,16 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { requireModule } from "@/lib/dal/businesses";
 import { setCustomerSmsOptOut } from "@/lib/dal/customers";
 import { InputError } from "@/lib/dal/refs";
 import {
+  cancelSend,
+  findTexts,
   listSendRecipients,
   queueManualReminder,
+  retrySend,
   runReminderSweep,
   saveTextBlastSettings,
   sendCustomMessage,
@@ -15,7 +19,9 @@ import {
 import { verifySession } from "@/lib/dal/session";
 import { findUserById } from "@/lib/dal/users";
 import type { IntervalUnit } from "@/lib/fleet";
-import type { SmsSendRecipient, SmsSender } from "@/types";
+import { dispatchBusiness } from "@/lib/sms/timer";
+import { MAX_CUSTOM_RECIPIENTS } from "@/lib/text-blast";
+import type { CustomMessageInput, SmsFound, SmsSendRecipient, SmsSender } from "@/types";
 
 /**
  * Text Blast's actions. Each asserts the module entitlement first, and takes
@@ -103,26 +109,58 @@ export async function setVehicleScheduleAction(
   return result;
 }
 
-/** A message a person wrote, to the customers they picked and any numbers they typed. */
-export async function sendCustomMessageAction(input: {
-  body: string;
-  customerRefs: string[];
-  numbers: string;
-}): Promise<Result> {
+/**
+ * A message a person wrote, to the people they picked, now or at a set time.
+ * Writing the texts is all this waits for. They go out after the answer is
+ * sent, so a list of hundreds never holds the page; if the server stops
+ * partway, its timer carries on from the first text not yet claimed.
+ */
+export async function sendCustomMessageAction(input: CustomMessageInput): Promise<Result> {
   const business = await requireModule("sms");
   const by = await textBlastSender();
-  return attempt(() =>
+  const people = Array.isArray(input.people) ? input.people : [];
+  if (people.length > MAX_CUSTOM_RECIPIENTS) {
+    return { ok: false, error: `One message can go to at most ${MAX_CUSTOM_RECIPIENTS} people. Send it in parts.` };
+  }
+  const result = await attempt(() =>
     sendCustomMessage(
       business.id,
       {
         body: String(input.body ?? ""),
         customerRefs: Array.isArray(input.customerRefs) ? input.customerRefs.map(String) : [],
         numbers: String(input.numbers ?? ""),
+        people: people.map((person) => ({ to: String(person?.to ?? ""), name: String(person?.name ?? "") })),
+        fileName: String(input.fileName ?? ""),
+        sendAt: input.sendAt ? String(input.sendAt) : null,
+        requestId: input.requestId ? String(input.requestId).slice(0, 64) : undefined,
       },
       new Date(),
       by,
     ),
   );
+  if (result.ok && !input.sendAt) after(() => dispatchBusiness(business.id));
+  return result;
+}
+
+/** Stops a timed message, or what is left of one going out. */
+export async function cancelSendAction(sendRef: string): Promise<Result> {
+  const business = await requireModule("sms");
+  const by = await textBlastSender();
+  return attempt(() => cancelSend(business.id, String(sendRef), by));
+}
+
+/** Sends again only those texts of a send that are known never to have gone out. */
+export async function retrySendAction(sendRef: string): Promise<Result> {
+  const business = await requireModule("sms");
+  const result = await attempt(() => retrySend(business.id, String(sendRef)));
+  if (result.ok) after(() => dispatchBusiness(business.id));
+  return result;
+}
+
+/** Every text to one person, by part of their name or number. */
+export async function findTextsAction(term: string): Promise<SmsFound[]> {
+  const business = await requireModule("sms");
+  return findTexts(business.id, String(term));
 }
 
 /**

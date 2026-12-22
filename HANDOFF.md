@@ -361,6 +361,10 @@ Check: `npm run calendar:check`.
 
 ## Text Blast: automatic service reminders by SMS
 
+**Changed since:** Outbox is gone, messages can be timed, and written messages
+go out through a dispatcher. See "Text Blast: one History, timed messages, lists
+from a file" below.
+
 A new optional module (`sms`, "Text Blast", `/text-blast`), outside the frozen
 acceptance checklist like Fleet and CRM. **No SMS provider is connected. Not
 one text has been sent to a phone.** The backend and the screen are built; the
@@ -2013,6 +2017,53 @@ place to change them.
   some day, unless that day was already as low without it.
 
 Check: `npm run finance:check`.
+
+## Text Blast: one History, timed messages, lists from a file (22 Dec 2026)
+
+The screen has three tabs: **New message**, **Reminders** and **History**.
+
+- **History replaces Outbox.** Both showed the same `smsMessages`: Outbox one
+  row per text, History one row per send. Now there is one list of sends. The
+  chips filter by status, a send opens to each person's text with its status and
+  reason, and the search finds every text to one person by name or number. No
+  record was deleted or changed.
+- **Send now or later.** A message can be set for a Manila date and time, up to
+  a year ahead. It waits under "Going out later" and can be cancelled there.
+  One that is going out can be stopped part-way.
+- **Lists from a file.** `.xlsx`, `.docx`, `.csv` and `.txt`, up to 5 MB and
+  5,000 rows. The name and number columns are found by heading or content and
+  can be changed. Every row is shown as Will get it, Wrong number, No number,
+  Repeated or Opted out before anything is sent; a wrong number can be corrected
+  there. Lost leading zeros are put back. A repeated number gets one text, under
+  its first row's name. The file is read on the server and not kept; only the
+  texts and the file's name are. PDF and old `.xls` are refused with a reason:
+  nothing here reads a PDF without sending it to OpenAI, and these lists are
+  customers' numbers.
+- **Limit** for one message: 1,000 people (was 300).
+
+**How a text goes out.** Sending a written message only writes its texts, then
+releases them. `dispatchDueTexts` (`src/lib/dal/text-blast.ts`) sends what is
+due, started right after Send now and by a one-minute timer
+(`src/lib/sms/timer.ts`). `npm run sms:run` does the same pass. About 110 texts
+go out a minute.
+
+**A text is never sent twice.** These rules hold that up; keep them:
+
+- A text is claimed (`sending`) in one database step before the provider is
+  called. Before this, two runs at once could both send a waiting text.
+- One press of Send is one send: `smsSends._id` comes from the press's
+  `requestId`.
+- After an unclear answer (timeout, 5xx, a server stopped mid-send) the text is
+  marked failed and is **not** offered again. "Try again" covers only texts the
+  provider clearly refused (`retryable`).
+- The dispatcher takes only texts with a `sendAt` date. Reminders and texts from
+  before this have none, so deploying releases nothing old.
+
+A text more than 3 hours late (server off, no provider) expires instead of going
+out at a strange hour. The server must be running at the chosen time.
+
+Check: `npm run sms:check` now also covers file reading, times, cancelling,
+several senders at once, late texts and retries.
 
 ## Known issue
 

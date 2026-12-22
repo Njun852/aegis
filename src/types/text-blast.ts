@@ -1,10 +1,17 @@
 /**
- * Text Blast: automatic SMS reminders to customers whose car is due for
- * service. No SMS provider is connected yet, so a message is `queued` and says
- * so; nothing here may read as delivered until a provider reports it.
+ * Text Blast: messages to customers, sent now or at a set time, and automatic
+ * reminders when a car is due for service. Nothing here may read as sent until
+ * the SMS provider reports it accepted the text.
  */
 
-export type SmsStatus = "queued" | "sent" | "failed" | "expired";
+/**
+ * Where a text stands. `scheduled` waits for its time and `queued` for the
+ * next pass. `sending` means one sender has claimed it: from then on no other
+ * may touch it, which is what keeps a text from going out twice. The rest are
+ * final, unless a person presses Try again on a `failed` or `expired` one that
+ * is known never to have gone out.
+ */
+export type SmsStatus = "scheduled" | "queued" | "sending" | "sent" | "failed" | "expired" | "cancelled";
 
 /**
  * Why a text exists: the automatic sweep, a person pressing "Send reminder",
@@ -69,6 +76,21 @@ export interface SmsMessageDocument {
    * before sends were recorded; History groups those by when they were written.
    */
   sendRef?: string;
+  /** The name a file had for this number, on a text to someone from a file. */
+  recipientName?: string;
+  /** From an uploaded file: a customer's wish not to be texted then stops it, which it does not for a number typed by hand. */
+  fromFile?: boolean;
+  /**
+   * When it goes out: the time chosen, or the moment Send was pressed. Null
+   * only while its send is still being written, so half a list never starts
+   * going out. Missing on reminders the sweep writes and on every text from
+   * before timed texts, which the dispatcher therefore never touches.
+   */
+  sendAt?: Date | null;
+  /** When a sender claimed it. */
+  claimedAt?: Date;
+  /** On a failed or expired text: it is certain it never went out, so Try again is safe. */
+  retryable?: boolean;
 }
 
 /** Who pressed Send. Null on a send the automatic sweep made. */
@@ -80,7 +102,7 @@ export interface SmsSender {
 /**
  * Stored shape. One document per send: what History lists. The texts
  * themselves stay in `smsMessages`, each carrying this `ref` as `sendRef`, so
- * a recipient's status is always the one the Outbox shows.
+ * a recipient's status is always the text's own.
  */
 export interface SmsSendDocument {
   businessId: string;
@@ -95,6 +117,10 @@ export interface SmsSendDocument {
   /** Customers picked who could not be texted: opted out or no mobile. */
   leftOut: number;
   createdAt: Date;
+  /** The time chosen for it, or missing when it was sent at once. */
+  sendAt?: Date;
+  /** The file its people came from, by name. The file itself is not kept. */
+  fileName?: string;
 }
 
 /** One send as History lists it. */
@@ -115,19 +141,66 @@ export interface SmsSend {
   statuses: Record<SmsStatus, number>;
   /** SMS parts across every text, which is what a provider bills. */
   segments: number;
+  /** "Wed, Dec 24, 2026 · 9:00 AM", for a send with a chosen time. */
+  sendAt: string | null;
+  /** ISO 8601, to put the next one to go out first. */
+  sendAtIso: string | null;
+  fileName: string | null;
+  /** How many of its texts never went out and can safely be tried again. */
+  retryable: number;
+  /** How many can still be stopped. A reminder waiting on the sweep is not among them. */
+  cancellable: number;
 }
 
 /** One person a send went to, loaded when History opens that send. */
 export interface SmsSendRecipient {
   ref: string;
   to: string;
-  /** The customer's name, or "" for a number typed in by hand. */
+  /** The customer's name, or the file's, or "" for a number typed in by hand. */
   name: string;
   body: string;
   status: SmsStatus;
   statusNote: string;
   /** "Oct 2 · 09:16", or null while not sent. */
   sent: string | null;
+  /** "Oct 2, 2026", the service a reminder is about. Null on a message written by hand. */
+  due: string | null;
+}
+
+/** One text found by name or number, across every send. */
+export interface SmsFound extends SmsSendRecipient {
+  /** The send it belongs to, or null on a text from before sends were recorded. */
+  sendRef: string | null;
+  kind: SmsKind;
+  /** "Oct 2 · 09:15", when it was written. */
+  created: string;
+}
+
+/** How many texts are waiting and have gone out, for the top of the screen. */
+export interface TextBlastCounts {
+  scheduled: number;
+  waiting: number;
+  sentToday: number;
+  sent7: number;
+  sent30: number;
+}
+
+/** A message a person wrote, as the screen sends it. */
+export interface CustomMessageInput {
+  body: string;
+  customerRefs: string[];
+  /** Numbers typed by hand, one per line or separated by commas. */
+  numbers: string;
+  /** People from an uploaded file, already reviewed on screen. */
+  people?: { to: string; name: string }[];
+  fileName?: string;
+  /** Manila wall-clock, "2026-12-24T09:00". Null or missing sends now. */
+  sendAt?: string | null;
+  /**
+   * Made once per message on screen. A second press, or a retry after the
+   * connection dropped, carries the same one and is recognised, not sent again.
+   */
+  requestId?: string;
 }
 
 export interface SmsMessage {

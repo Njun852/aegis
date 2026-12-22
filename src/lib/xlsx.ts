@@ -165,7 +165,7 @@ export function buildXlsx(sheetName: string, columns: XlsxColumn[], rows: XlsxCe
 }
 
 /** The files as one zip archive, which is what an .xlsx is. */
-function zip(files: Record<string, string>): Uint8Array {
+export function zip(files: Record<string, string>): Uint8Array {
   const local: Buffer[] = [];
   const central: Buffer[] = [];
   let offset = 0;

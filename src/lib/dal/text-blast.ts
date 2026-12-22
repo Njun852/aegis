@@ -1,19 +1,27 @@
 import "server-only";
 
-import { manilaDateKey } from "@/lib/booking-slots";
+import { createHash } from "node:crypto";
+import { MongoBulkWriteError, ObjectId } from "mongodb";
+import type { Filter, Sort } from "mongodb";
+import { formatManila, manilaDateKey } from "@/lib/booking-slots";
 import { normalizeModules } from "@/lib/data/businesses";
 import { MAX_INTERVAL, describeSchedule } from "@/lib/fleet";
 import type { IntervalUnit } from "@/lib/fleet";
 import { formatStamp } from "@/lib/format";
 import { vehicleLabel } from "@/lib/fleet";
 import type { SmsProvider, SmsSendResult } from "@/lib/sms/provider";
+import { cleanName } from "@/lib/recipient-file";
 import {
   CUSTOM_PLACEHOLDERS,
+  LATE_LIMIT_MINUTES,
   MAX_CUSTOM_RECIPIENTS,
   MAX_LEAD_DAYS,
   MAX_TEMPLATE_LENGTH,
   QUEUE_EXPIRY_DAYS,
+  STUCK_AFTER_MINUTES,
+  parseSendAt,
   smsSize,
+  startOfManilaDay,
   effectiveTemplate,
   formatKey,
   isSendingHour,
@@ -29,8 +37,10 @@ import { smsProviderFor } from "./sms-sender";
 import type {
   BusinessDocument,
   CustomerDocument,
+  CustomMessageInput,
   ReminderRow,
   ServiceRecordDocument,
+  SmsFound,
   SmsKind,
   SmsMessage,
   SmsMessageDocument,
@@ -40,6 +50,7 @@ import type {
   SmsSender,
   SmsStatus,
   SweepResult,
+  TextBlastCounts,
   TextBlastRecipient,
   TextBlastSettings,
   VehicleDocument,
@@ -56,6 +67,9 @@ import type {
  */
 
 const NO_PROVIDER = "No SMS provider connected";
+
+/** How many texts of one message are saved in a single write. */
+const WRITE_BATCH = 200;
 
 async function messages() {
   const db = await getDb();
@@ -332,9 +346,25 @@ export async function listSmsMessages(businessId: string, limit = 200): Promise<
   return docs.map(toMessage);
 }
 
-export async function countSentSince(businessId: string, since: Date): Promise<number> {
+/** What is waiting and what has gone out, for the top of the screen. */
+export async function countTexts(businessId: string, now = new Date()): Promise<TextBlastCounts> {
   const collection = await messages();
-  return collection.countDocuments({ businessId, status: "sent", sentAt: { $gte: since } });
+  const today = startOfManilaDay(now);
+  // Today and the days before it, so "7 days" is today and the six before.
+  const sentIn = (days: number) =>
+    collection.countDocuments({
+      businessId,
+      status: "sent",
+      sentAt: { $gte: new Date(today.getTime() - (days - 1) * 86_400_000) },
+    });
+  const [scheduled, waiting, sentToday, sent7, sent30] = await Promise.all([
+    collection.countDocuments({ businessId, status: "scheduled" }),
+    collection.countDocuments({ businessId, status: { $in: ["queued", "sending"] } }),
+    sentIn(1),
+    sentIn(7),
+    sentIn(30),
+  ]);
+  return { scheduled, waiting, sentToday, sent7, sent30 };
 }
 
 async function highestRef(businessId: string): Promise<number> {
@@ -347,29 +377,58 @@ async function highestRef(businessId: string): Promise<number> {
 }
 
 /**
- * Hands one queued text to the provider and records exactly what it reported.
- * A text is "sent" only when the provider said it accepted it. Only a text
- * still queued is touched, so two callers cannot send the same one twice.
- * True when accepted, false when refused, null when it was no longer queued.
+ * Takes one waiting text for this caller alone. Finding it and marking it
+ * `sending` is a single database operation, so of any number of timers,
+ * servers and people pressing Send at once, exactly one gets each text. This
+ * is the rule every text goes through and what keeps one from going out twice.
  */
-async function deliver(businessId: string, ref: string, provider: SmsProvider): Promise<boolean | null> {
+async function claim(filter: Filter<SmsMessageDocument>, sort: Sort = {}): Promise<SmsMessageDocument | null> {
   const collection = await messages();
-  const message = await collection.findOne({ businessId, ref, status: "queued" });
-  if (!message) return null;
+  return collection.findOneAndUpdate(
+    filter,
+    { $set: { status: "sending", statusNote: "Being sent", claimedAt: new Date() } },
+    { sort, returnDocument: "after" },
+  );
+}
 
+/** Connection faults that happen before anything reaches the provider. */
+const NEVER_REACHED = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+
+/**
+ * Hands a claimed text to the provider and records exactly what it reported.
+ * A text is "sent" only when the provider said it accepted it. When a failure
+ * leaves any doubt (a timeout, half of it accepted) it is not `retryable`: a
+ * text that may have arrived is never offered to be sent again.
+ */
+async function handOver(message: SmsMessageDocument, provider: SmsProvider): Promise<boolean> {
   let result: SmsSendResult;
   try {
     result = await provider.send(message.to, message.body);
   } catch (error) {
-    result = { ok: false, error: error instanceof Error ? error.message : "The provider failed." };
+    const cause = error instanceof Error ? (error.cause as { code?: string } | undefined) : undefined;
+    result =
+      cause?.code && NEVER_REACHED.has(cause.code)
+        ? { ok: false, error: "Could not reach the SMS provider. Nothing was sent." }
+        : { ok: false, unsure: true, error: "The connection broke while sending. It may have gone out, so it is not tried again." };
   }
+  const collection = await messages();
+  // By the claim itself: what the provider reported belongs to this attempt only.
   await collection.updateOne(
-    { businessId, ref, status: "queued" },
+    { businessId: message.businessId, ref: message.ref, claimedAt: message.claimedAt },
     result.ok
-      ? { $set: { status: "sent", statusNote: `Accepted by ${provider.name}`, provider: provider.name, providerMessageId: result.id, sentAt: new Date() } }
-      : { $set: { status: "failed", statusNote: result.error, provider: provider.name } },
+      ? { $set: { status: "sent", statusNote: `Accepted by ${provider.name}`, provider: provider.name, providerMessageId: result.id, sentAt: new Date(), retryable: false } }
+      : { $set: { status: "failed", statusNote: result.error, provider: provider.name, retryable: !result.unsure } },
   );
   return result.ok;
+}
+
+/**
+ * Sends one queued reminder. True when accepted, false when refused, null when
+ * it was no longer waiting, or someone else had already taken it.
+ */
+async function deliver(businessId: string, ref: string, provider: SmsProvider): Promise<boolean | null> {
+  const message = await claim({ businessId, ref, status: "queued" });
+  return message ? handOver(message, provider) : null;
 }
 
 /** What became of a text a person sent, in words for the toast. */
@@ -423,8 +482,10 @@ async function writeMessage(
       return ref;
     } catch (error) {
       if (isDuplicateKey(error, "vehicleRef")) return null;
-      // A lost race for the ref: take the next number.
+      // A lost race for the ref: take the next number, once a big list being
+      // saved at the same moment has had time to finish.
       if (!isDuplicateKey(error, "ref")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * 50 * (attempt + 1)));
     }
   }
   throw new Error("Could not allocate a message reference; please retry.");
@@ -496,11 +557,17 @@ export async function listTextBlastRecipients(businessId: string): Promise<TextB
  * A message a person wrote, to the customers they ticked and any numbers they
  * typed. Customers who opted out or have no mobile are left out, the same as
  * for reminders; a typed number is taken as the person's say-so. Each
- * recipient gets one text, written first and then sent straight away.
+ * recipient gets one text. People from a file are the reviewed rows, checked
+ * again here; one whose number is a customer who opted out is left out.
+ *
+ * Nothing is sent here. The texts are written with the time they are due, and
+ * `dispatchDueTexts` sends them: at once, in the background, for Send now, and
+ * from the timer for a chosen time. So a list of hundreds never depends on a
+ * page staying open, and both ways go through the one claim.
  */
 export async function sendCustomMessage(
   businessId: string,
-  input: { body: string; customerRefs: string[]; numbers: string },
+  input: CustomMessageInput,
   now = new Date(),
   by: SmsSender | null = null,
 ): Promise<string> {
@@ -521,6 +588,13 @@ export async function sendCustomMessage(
     throw new InputError(`Not a mobile number: ${typed.invalid.slice(0, 3).join(", ")}. Use the 09XX XXX XXXX form.`);
   }
 
+  let sendAt: Date | null = null;
+  if (input.sendAt) {
+    const chosen = parseSendAt(input.sendAt, now);
+    if (!chosen.ok) throw new InputError(chosen.error);
+    sendAt = chosen.at;
+  }
+
   const business = await findBusiness(businessId);
   if (!business) throw new InputError("That business is no longer on file.");
 
@@ -531,7 +605,7 @@ export async function sendCustomMessage(
     : [];
 
   // One text per number: a customer ticked and also typed in gets one, with their name.
-  const recipients = new Map<string, { customerRef: string; name: string }>();
+  const recipients = new Map<string, { customerRef: string; name: string; fromFile?: true }>();
   let left = 0;
   for (const customer of customers) {
     const to = toE164(customer.phone);
@@ -541,6 +615,15 @@ export async function sendCustomMessage(
     }
     if (!recipients.has(to)) recipients.set(to, { customerRef: customer.ref, name: customer.name });
   }
+  const people = input.people ?? [];
+  if (people.length > 0) {
+    const refused = new Set(await listOptedOutNumbers(businessId));
+    for (const person of people) {
+      const to = toE164(person.to);
+      if (!to || refused.has(to)) left += 1;
+      else if (!recipients.has(to)) recipients.set(to, { customerRef: "", name: cleanName(person.name), fromFile: true });
+    }
+  }
   for (const to of typed.valid) {
     if (!recipients.has(to)) recipients.set(to, { customerRef: "", name: "" });
   }
@@ -548,8 +631,8 @@ export async function sendCustomMessage(
   if (recipients.size === 0) {
     throw new InputError(
       left > 0
-        ? "None of the customers picked can be texted: they opted out or have no mobile number."
-        : "Pick at least one customer or type a mobile number.",
+        ? "None of the people picked can be texted: they opted out or have no mobile number."
+        : "Pick at least one customer, add a file, or type a mobile number.",
     );
   }
   if (recipients.size > MAX_CUSTOM_RECIPIENTS) {
@@ -558,80 +641,282 @@ export async function sendCustomMessage(
 
   const collection = await messages();
   const provider = await smsProviderFor(businessId);
-  const sendRef = await openSend(businessId, { kind: "custom", body, sentBy: by, leftOut: left }, now);
-  const refs: string[] = [];
+  const sendRef = await openSend(
+    businessId,
+    {
+      kind: "custom",
+      body,
+      sentBy: by,
+      leftOut: left,
+      ...(sendAt ? { sendAt } : {}),
+      ...(people.length > 0 && input.fileName ? { fileName: input.fileName.slice(0, 120) } : {}),
+    },
+    now,
+    input.requestId,
+  );
+  if (!sendRef) return "This message had already been taken in, so it was not sent a second time.";
+
+  try {
+    await writeCustomTexts(businessId, business.name, body, recipients, sendRef, now);
+  } catch (error) {
+    // Half a list must not go out, and the person must be able to press Send again.
+    await collection.deleteMany({ businessId, sendRef, sendAt: { $type: "null" } });
+    await dropSend(businessId, sendRef);
+    throw error;
+  }
+  // Only now, with every text written, may any of them go out.
+  await collection.updateMany(
+    { businessId, sendRef },
+    { $set: { sendAt: sendAt ?? now, status: sendAt ? "scheduled" : "queued", statusNote: sendAt ? "Waiting for its time" : provider ? "Waiting to send" : NO_PROVIDER } },
+  );
+
+  const count = recipients.size;
+  const texts = `${count} ${count === 1 ? "text" : "texts"}`;
+  const skipped = left > 0 ? ` ${left} left out: opted out or no mobile.` : "";
+  if (sendAt) {
+    const warning = provider ? "" : " No SMS provider is connected yet; without one by then they will not go out.";
+    return `${texts} set for ${formatManila(sendAt)}.${skipped}${warning}`;
+  }
+  if (!provider) return `${count} written, not sent: ${NO_PROVIDER.toLowerCase()}.${skipped}`;
+  return `${texts} going out now through ${provider.name}.${skipped}`;
+}
+
+/** Writes one text per person, held back by a null `sendAt` until all are written. */
+async function writeCustomTexts(
+  businessId: string,
+  businessName: string,
+  body: string,
+  recipients: Map<string, { customerRef: string; name: string; fromFile?: true }>,
+  sendRef: string,
+  now: Date,
+): Promise<void> {
+  const collection = await messages();
+  const people = [...recipients];
+  let written = 0;
+  let stuck = 0;
   let next = (await highestRef(businessId)) + 1;
-  for (const [to, recipient] of recipients) {
-    const text = renderTemplate(body, {
-      name: recipient.name.trim(),
-      business: business.name,
-      vehicle: "",
-      plate: "",
-      due: "",
-      link: "",
+
+  while (written < people.length) {
+    const batch = people.slice(written, written + WRITE_BATCH).map(([to, recipient], index): SmsMessageDocument => {
+      const ref = `SM-${next + index}`;
+      const text = renderTemplate(body, {
+        name: recipient.name.trim(),
+        business: businessName,
+        vehicle: "",
+        plate: "",
+        due: "",
+        link: "",
+      });
+      return {
+        businessId,
+        ref,
+        kind: "custom",
+        vehicleRef: "",
+        customerRef: recipient.customerRef,
+        to,
+        body: text,
+        segments: smsSize(text).segments,
+        dueKey: ref,
+        status: "queued",
+        statusNote: "Being written",
+        provider: null,
+        providerMessageId: null,
+        createdAt: now,
+        sentAt: null,
+        sendRef,
+        sendAt: null,
+        ...(recipient.fromFile ? { fromFile: true, recipientName: recipient.name } : {}),
+      };
     });
 
-    for (let attempt = 0; ; attempt += 1) {
-      const ref = `SM-${next}`;
-      try {
-        await collection.insertOne({
-          businessId,
-          ref,
-          kind: "custom",
-          vehicleRef: "",
-          customerRef: recipient.customerRef,
-          to,
-          body: text,
-          segments: smsSize(text).segments,
-          dueKey: ref,
-          status: "queued",
-          statusNote: provider ? "Waiting to send" : NO_PROVIDER,
-          provider: null,
-          providerMessageId: null,
-          createdAt: now,
-          sentAt: null,
-          sendRef,
-        });
-        refs.push(ref);
-        next += 1;
-        break;
-      } catch (error) {
-        // Someone else took this ref, through either unique index: read the highest again.
-        if (!isDuplicateKey(error) || attempt >= 4) throw error;
-        next = (await highestRef(businessId)) + 1;
-      }
+    try {
+      // In order, so a clash leaves exactly the ones before it written.
+      await collection.insertMany(batch, { ordered: true });
+      written += batch.length;
+      next += batch.length;
+      stuck = 0;
+    } catch (error) {
+      // Someone else took a ref, through either unique index: carry on after
+      // the ones that went in, from the highest ref there is now. The other
+      // one may be part-way through a batch of its own, so give it a moment,
+      // longer each time and never the same for two of them.
+      if (!(error instanceof MongoBulkWriteError) || !isDuplicateKey(error)) throw error;
+      written += error.insertedCount;
+      stuck = error.insertedCount > 0 ? 0 : stuck + 1;
+      if (stuck >= 20) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * 50 * (stuck + 1)));
+      next = (await highestRef(businessId)) + 1;
     }
   }
+}
 
-  const skipped = left > 0 ? ` ${left} left out: opted out or no mobile.` : "";
+/** The numbers of every customer who asked not to be texted, in E.164. */
+export async function listOptedOutNumbers(businessId: string): Promise<string[]> {
+  const db = await getDb();
+  const customers = await db
+    .collection<CustomerDocument>("customers")
+    .find({ businessId, smsOptOut: true }, { projection: { _id: 0, phone: 1 } })
+    .toArray();
+  return customers.map((customer) => toE164(customer.phone)).filter((to): to is string => to !== null);
+}
+
+// ---- Sending what is due ----------------------------------------------------
+
+/** Texts not yet claimed by a sender, whose time was set: timed ones, and Send now's. */
+const HELD: Filter<SmsMessageDocument> = { status: { $in: ["scheduled", "queued"] }, sendAt: { $type: "date" } };
+
+/** Businesses with a text the dispatcher may have to send, or close. */
+export async function listDispatchBusinessIds(): Promise<string[]> {
+  const collection = await messages();
+  return collection.distinct("businessId", {
+    $or: [{ status: { $in: ["scheduled", "queued"] }, sendAt: { $exists: true } }, { status: "sending" }],
+  });
+}
+
+export interface DispatchResult {
+  sent: number;
+  failed: number;
+  /** Closed without being sent: too late, or left behind by a stopped server. */
+  dropped: number;
+}
+
+/**
+ * Sends every text of one business whose time has come, one after another.
+ *
+ * Safe to run any number of times at once, here or on another server: each
+ * text is claimed before it is sent. Whether automatic reminders are on makes
+ * no difference: these are messages a person wrote and pressed Send on.
+ *
+ * `options` is for the check script, which sends through a stand-in.
+ */
+export async function dispatchDueTexts(
+  businessId: string,
+  options: { clock?: () => Date; provider?: SmsProvider | null } = {},
+): Promise<DispatchResult> {
+  const clock = options.clock ?? (() => new Date());
+  const collection = await messages();
+  const minutesAgo = (minutes: number) => new Date(clock().getTime() - minutes * 60_000);
+  const result: DispatchResult = { sent: 0, failed: 0, dropped: 0 };
+  const close = async (filter: Filter<SmsMessageDocument>, status: "failed" | "expired", statusNote: string, retryable: boolean) => {
+    const closed = await collection.updateMany({ businessId, ...filter }, { $set: { status, statusNote, retryable } });
+    result.dropped += closed.modifiedCount;
+  };
+
+  // Claimed long ago and never finished: the server stopped mid-send. It may
+  // have gone out, so it is closed rather than sent again.
+  await close(
+    { status: "sending", claimedAt: { $lt: minutesAgo(STUCK_AFTER_MINUTES) } },
+    "failed",
+    "AEGIS stopped while sending this. It may have gone out, so it is not tried again.",
+    false,
+  );
+  // A list whose writing was cut short. None of it went out.
+  await close(
+    { status: "queued", sendAt: { $type: "null" }, createdAt: { $lt: minutesAgo(STUCK_AFTER_MINUTES) } },
+    "expired",
+    "AEGIS stopped while this message was being written. Nothing was sent.",
+    false,
+  );
+  const provider = options.provider === undefined ? await smsProviderFor(businessId) : options.provider;
+  await close(
+    { ...HELD, sendAt: { $lt: minutesAgo(LATE_LIMIT_MINUTES) } },
+    "expired",
+    `Not sent: ${provider ? "AEGIS was not able to send at its time" : "no SMS provider was connected at its time"}, and it was more than ${LATE_LIMIT_MINUTES / 60} hours late.`,
+    true,
+  );
+
+  const business = await findBusiness(businessId);
+  if (!business || business.status !== "active" || !business.modules.includes("sms")) return result;
   if (!provider) {
-    return `${refs.length} written, not sent: ${NO_PROVIDER.toLowerCase()}.${skipped}`;
+    await collection.updateMany({ businessId, ...HELD, sendAt: { $lte: clock() } }, { $set: { status: "queued", statusNote: NO_PROVIDER } });
+    return result;
   }
-  let sent = 0;
-  let failed = 0;
-  for (const ref of refs) {
-    const ok = await deliver(businessId, ref, provider);
-    if (ok === true) sent += 1;
-    else if (ok === false) failed += 1;
+
+  for (;;) {
+    const due = { businessId, ...HELD, sendAt: { $lte: clock() } };
+    const message = await claim(due, { sendAt: 1, _id: 1 });
+    if (!message) return result;
+    // Asked again for each text: a customer may opt out after a message was timed.
+    if (await hasOptedOut(message)) {
+      await collection.updateOne(
+        { businessId, ref: message.ref, claimedAt: message.claimedAt },
+        { $set: { status: "cancelled", statusNote: "Not sent: the customer asked not to be texted" } },
+      );
+      continue;
+    }
+    if (await handOver(message, provider)) result.sent += 1;
+    else result.failed += 1;
   }
-  return `${sent} sent${failed ? `, ${failed} failed (the reason is in the Outbox)` : ""}.${skipped}`;
+}
+
+/** Whether the person a text is for has since asked not to be texted. A number typed by hand is the sender's own say-so. */
+async function hasOptedOut(message: SmsMessageDocument): Promise<boolean> {
+  if (message.customerRef) {
+    const db = await getDb();
+    const customer = await db
+      .collection<CustomerDocument>("customers")
+      .findOne({ businessId: message.businessId, ref: message.customerRef }, { projection: { smsOptOut: 1 } });
+    return customer?.smsOptOut ?? false;
+  }
+  return message.fromFile ? (await listOptedOutNumbers(message.businessId)).includes(message.to) : false;
+}
+
+/**
+ * Stops what is left of one send: all of a timed one before its time, or the
+ * rest of one going out. A text already claimed by a sender is past stopping.
+ */
+export async function cancelSend(businessId: string, sendRef: string, by: SmsSender | null = null): Promise<string> {
+  const collection = await messages();
+  const { modifiedCount } = await collection.updateMany(
+    { businessId, sendRef, ...HELD },
+    { $set: { status: "cancelled", statusNote: `Cancelled${by ? ` by ${by.name}` : ""}` } },
+  );
+  if (modifiedCount === 0) throw new InputError("There is nothing left to cancel: its texts have already gone out or been cancelled.");
+  const out = await collection.countDocuments({ businessId, sendRef, status: { $in: ["sending", "sent"] } });
+  const cancelled = `${modifiedCount} ${modifiedCount === 1 ? "text" : "texts"} cancelled.`;
+  return out > 0 ? `${cancelled} ${out} had already gone out.` : `${cancelled} Nothing was sent.`;
+}
+
+/**
+ * Puts back in line the texts of one send that are known never to have gone
+ * out: refused by the provider (no credit, say) or missed because AEGIS was
+ * off. Those already sent, and any that may have been, are left alone, so
+ * trying again after credit ran out halfway never texts the first half twice.
+ */
+export async function retrySend(businessId: string, sendRef: string, now = new Date()): Promise<string> {
+  const collection = await messages();
+  const provider = await smsProviderFor(businessId);
+  if (!provider) throw new InputError("No SMS provider is connected, so there is nothing to send through.");
+  const { modifiedCount } = await collection.updateMany(
+    { businessId, sendRef, status: { $in: ["failed", "expired"] }, retryable: true },
+    { $set: { status: "queued", statusNote: "Waiting to send again", sendAt: now, retryable: false } },
+  );
+  if (modifiedCount === 0) throw new InputError("There is nothing here that can safely be tried again.");
+  return `${modifiedCount} ${modifiedCount === 1 ? "text" : "texts"} going out again. Those already sent are not repeated.`;
 }
 
 // ---- History ----------------------------------------------------------------
 
-/** The most sends History lists, newest first. */
-const HISTORY_LIMIT = 100;
+/** The most sends History lists, newest first; anything still to go out is always listed. */
+const HISTORY_LIMIT = 200;
+
+type NewSend = Omit<SmsSendDocument, "businessId" | "ref" | "createdAt">;
 
 /**
  * Records one send before its texts are written, so every text can carry its
  * ref. Refs count per business, like the texts' own.
+ *
+ * With a `requestId` the record's own id is made from it, so the database
+ * itself refuses the same message a second time (a double press, or a retry
+ * after the connection dropped): null then.
  */
-async function openSend(
-  businessId: string,
-  input: Pick<SmsSendDocument, "kind" | "body" | "sentBy" | "leftOut">,
-  now: Date,
-): Promise<string> {
+async function openSend(businessId: string, input: NewSend, now: Date): Promise<string>;
+async function openSend(businessId: string, input: NewSend, now: Date, requestId: string | undefined): Promise<string | null>;
+async function openSend(businessId: string, input: NewSend, now: Date, requestId?: string): Promise<string | null> {
   const collection = await sends();
+  const _id = requestId
+    ? new ObjectId(createHash("sha256").update(`${businessId}:${requestId}`).digest("hex").slice(0, 24))
+    : new ObjectId();
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const refs = await collection.find({ businessId }, { projection: { _id: 0, ref: 1 } }).toArray();
     const highest = refs.reduce((max, doc) => {
@@ -640,9 +925,10 @@ async function openSend(
     }, 1000);
     const ref = `SB-${highest + 1}`;
     try {
-      await collection.insertOne({ businessId, ref, ...input, createdAt: now });
+      await collection.insertOne({ _id, businessId, ref, ...input, createdAt: now });
       return ref;
     } catch (error) {
+      if (requestId && isDuplicateKey(error, "_id")) return null;
       // A lost race for the ref: take the next number.
       if (!isDuplicateKey(error, "ref")) throw error;
     }
@@ -660,7 +946,7 @@ async function dropSend(businessId: string, ref: string): Promise<void> {
 const LEGACY_KEY = /^at:(\d+):(service-due|manual|custom)$/;
 const legacyKey = (createdAt: Date, kind: SmsKind) => `at:${createdAt.getTime()}:${kind}`;
 
-const NO_STATUSES = (): Record<SmsStatus, number> => ({ queued: 0, sent: 0, failed: 0, expired: 0 });
+const NO_STATUSES = (): Record<SmsStatus, number> => ({ scheduled: 0, queued: 0, sending: 0, sent: 0, failed: 0, expired: 0, cancelled: 0 });
 
 function tally(statuses: SmsStatus[]): Record<SmsStatus, number> {
   const counts = NO_STATUSES();
@@ -675,18 +961,30 @@ function tally(statuses: SmsStatus[]): Record<SmsStatus, number> {
  */
 export async function listSmsSends(businessId: string, limit = HISTORY_LIMIT): Promise<SmsSend[]> {
   const [sendCollection, messageCollection] = await Promise.all([sends(), messages()]);
-  const recorded = await sendCollection.find({ businessId }).sort({ createdAt: -1 }).limit(limit).toArray();
+  // One timed weeks ahead would otherwise slip off the end of the list before it goes out.
+  const pending = await messageCollection.distinct("sendRef", { businessId, status: { $in: ["scheduled", "queued", "sending"] } });
+  const [newest, waiting] = await Promise.all([
+    sendCollection.find({ businessId }).sort({ createdAt: -1 }).limit(limit).toArray(),
+    sendCollection.find({ businessId, ref: { $in: pending.filter((ref) => ref !== undefined) } }).toArray(),
+  ]);
+  const recorded = [...new Map([...waiting, ...newest].map((send) => [send.ref, send])).values()];
 
-  type Group = { statuses: SmsStatus[]; segments: number; count: number };
+  type Group = { statuses: SmsStatus[]; segments: number; count: number; retryable: number; cancellable: number };
+  const RETRYABLE = {
+    $sum: { $cond: [{ $and: [{ $eq: ["$retryable", true] }, { $in: ["$status", ["failed", "expired"]] }] }, 1, 0] },
+  };
+  const CANCELLABLE = {
+    $sum: { $cond: [{ $and: [{ $eq: [{ $type: "$sendAt" }, "date"] }, { $in: ["$status", ["scheduled", "queued"]] }] }, 1, 0] },
+  };
   const [byRef, legacy] = await Promise.all([
     messageCollection
       .aggregate<Group & { _id: string }>([
         { $match: { businessId, sendRef: { $in: recorded.map((send) => send.ref) } } },
-        { $group: { _id: "$sendRef", statuses: { $push: "$status" }, segments: { $sum: "$segments" }, count: { $sum: 1 } } },
+        { $group: { _id: "$sendRef", statuses: { $push: "$status" }, segments: { $sum: "$segments" }, count: { $sum: 1 }, retryable: RETRYABLE, cancellable: CANCELLABLE } },
       ])
       .toArray(),
     messageCollection
-      .aggregate<Group & { _id: { at: Date; kind: SmsKind }; body: string }>([
+      .aggregate<Omit<Group, "retryable" | "cancellable"> & { _id: { at: Date; kind: SmsKind }; body: string }>([
         { $match: { businessId, sendRef: { $exists: false } } },
         { $sort: { ref: 1 } },
         {
@@ -721,6 +1019,11 @@ export async function listSmsSends(businessId: string, limit = HISTORY_LIMIT): P
           leftOut: send.leftOut,
           statuses: tally(group?.statuses ?? []),
           segments: group?.segments ?? 0,
+          sendAt: send.sendAt ? formatManila(send.sendAt) : null,
+          sendAtIso: send.sendAt ? send.sendAt.toISOString() : null,
+          fileName: send.fileName ?? null,
+          retryable: group?.retryable ?? 0,
+          cancellable: group?.cancellable ?? 0,
         },
       };
     }),
@@ -738,13 +1041,19 @@ export async function listSmsSends(businessId: string, limit = HISTORY_LIMIT): P
         leftOut: 0,
         statuses: tally(group.statuses),
         segments: group.segments,
+        sendAt: null,
+        sendAtIso: null,
+        fileName: null,
+        retryable: 0,
+        cancellable: 0,
       },
     })),
   ];
 
+  const isPending = (send: SmsSend) => send.statuses.scheduled + send.statuses.queued + send.statuses.sending > 0;
   return listed
     .sort((a, b) => b.time - a.time)
-    .slice(0, limit)
+    .filter((entry, index) => index < limit || isPending(entry.send))
     .map((entry) => entry.send);
 }
 
@@ -763,6 +1072,13 @@ export async function listSendRecipients(businessId: string, key: string): Promi
     .limit(MAX_CUSTOM_RECIPIENTS)
     .toArray();
 
+  const names = await customerNames(businessId, docs);
+  const number = (ref: string) => Number.parseInt(ref.replace("SM-", ""), 10) || 0;
+  return docs.sort((a, b) => number(a.ref) - number(b.ref)).map((doc) => toRecipient(doc, names));
+}
+
+/** The names, by ref, of the customers a set of texts went to. */
+async function customerNames(businessId: string, docs: SmsMessageDocument[]): Promise<Map<string, string>> {
   const refs = [...new Set(docs.map((doc) => doc.customerRef).filter(Boolean))];
   const db = await getDb();
   const customers = refs.length
@@ -771,20 +1087,61 @@ export async function listSendRecipients(businessId: string, key: string): Promi
         .find({ businessId, ref: { $in: refs } }, { projection: { _id: 0, ref: 1, name: 1 } })
         .toArray()
     : [];
-  const names = new Map(customers.map((customer) => [customer.ref, customer.name]));
-  const number = (ref: string) => Number.parseInt(ref.replace("SM-", ""), 10) || 0;
+  return new Map(customers.map((customer) => [customer.ref, customer.name]));
+}
 
-  return docs
-    .sort((a, b) => number(a.ref) - number(b.ref))
-    .map((doc) => ({
-      ref: doc.ref,
-      to: doc.to,
-      name: names.get(doc.customerRef) ?? "",
-      body: doc.body,
-      status: doc.status,
-      statusNote: doc.statusNote,
-      sent: doc.sentAt ? formatStamp(doc.sentAt) : null,
-    }));
+function toRecipient(doc: SmsMessageDocument, names: Map<string, string>): SmsSendRecipient {
+  return {
+    ref: doc.ref,
+    to: doc.to,
+    name: names.get(doc.customerRef) ?? doc.recipientName ?? "",
+    body: doc.body,
+    status: doc.status,
+    statusNote: doc.statusNote,
+    sent: doc.sentAt ? formatStamp(doc.sentAt) : null,
+    due: doc.kind === "custom" ? null : formatKey(doc.dueKey),
+  };
+}
+
+const FOUND_LIMIT = 100;
+
+/**
+ * Texts to one person, by part of a name or number, newest first: "did we text
+ * them, and did it go?" across every send, however old.
+ */
+export async function findTexts(businessId: string, term: string): Promise<SmsFound[]> {
+  const wanted = term.trim().slice(0, 60);
+  if (wanted.length < 3) return [];
+  const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const byName = { $regex: literal(wanted), $options: "i" };
+  const db = await getDb();
+  const customers = await db
+    .collection<CustomerDocument>("customers")
+    .find({ businessId, name: byName }, { projection: { _id: 0, ref: 1 } })
+    .limit(500)
+    .toArray();
+  // Stored as +639…, looked for as 09…, 639… or any run of digits in it.
+  const digits = /^[\d\s+()-]+$/.test(wanted) ? wanted.replace(/\D/g, "").replace(/^0+/, "") : "";
+  const collection = await messages();
+  const docs = await collection
+    .find({
+      businessId,
+      $or: [
+        { recipientName: byName },
+        ...(customers.length > 0 ? [{ customerRef: { $in: customers.map((customer) => customer.ref) } }] : []),
+        ...(digits.length >= 3 ? [{ to: { $regex: digits } }] : []),
+      ],
+    })
+    .sort({ createdAt: -1 })
+    .limit(FOUND_LIMIT)
+    .toArray();
+  const names = await customerNames(businessId, docs);
+  return docs.map((doc) => ({
+    ...toRecipient(doc, names),
+    sendRef: doc.sendRef ?? null,
+    kind: doc.kind,
+    created: formatStamp(doc.createdAt),
+  }));
 }
 
 // ---- The sweep --------------------------------------------------------------
@@ -820,10 +1177,12 @@ export async function runReminderSweep(businessId: string, now = new Date()): Pr
 
   // Retired before anything is sent, so connecting a provider later can never
   // release reminders that went stale while there was none.
+  // Texts with a `sendAt` are the dispatcher's, here and below: a message timed
+  // for next month must not go out, or expire, with today's reminders.
   const cutoff = new Date(now.getTime() - QUEUE_EXPIRY_DAYS * 86_400_000);
   const expired = (
     await collection.updateMany(
-      { businessId, status: "queued", createdAt: { $lt: cutoff } },
+      { businessId, status: "queued", sendAt: { $exists: false }, createdAt: { $lt: cutoff } },
       { $set: { status: "expired", statusNote: `Not sent within ${QUEUE_EXPIRY_DAYS} days` } },
     )
   ).modifiedCount;
@@ -859,7 +1218,7 @@ export async function runReminderSweep(businessId: string, now = new Date()): Pr
     const provider = await smsProviderFor(businessId);
     if (provider) {
       const queued = await collection
-        .find({ businessId, status: "queued" }, { projection: { _id: 0, ref: 1 } })
+        .find({ businessId, status: "queued", sendAt: { $exists: false } }, { projection: { _id: 0, ref: 1 } })
         .sort({ createdAt: 1 })
         .toArray();
       for (const message of queued) {
@@ -869,7 +1228,7 @@ export async function runReminderSweep(businessId: string, now = new Date()): Pr
       }
       note = `${created} written, ${sent} sent, ${failed} failed.`;
     } else {
-      const waiting = await collection.countDocuments({ businessId, status: "queued" });
+      const waiting = await collection.countDocuments({ businessId, status: "queued", sendAt: { $exists: false } });
       note = `${created} written. ${waiting} queued, not sent: no SMS provider is connected.`;
     }
   }

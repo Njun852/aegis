@@ -1,6 +1,7 @@
 import { isPhilippineMobile, manilaDateKey } from "@/lib/booking-slots";
 import { phoneKey } from "@/lib/crm";
 import { nextServiceAt } from "@/lib/fleet";
+import { readMobile } from "@/lib/recipient-file";
 import type { ReminderOutcome, SkipReason } from "@/types";
 
 /**
@@ -32,8 +33,41 @@ export type Placeholder = (typeof PLACEHOLDERS)[number];
 
 /** What a message written by hand may use: it is about a customer, not a car. */
 export const CUSTOM_PLACEHOLDERS = ["name", "business"] as const satisfies readonly Placeholder[];
-/** The most people one hand-written message goes to in one press. */
-export const MAX_CUSTOM_RECIPIENTS = 300;
+/**
+ * The most people one hand-written message goes to in one press. The shop's own
+ * list is about 700; at two a second a full 1,000 takes some nine minutes, sent
+ * in the background.
+ */
+export const MAX_CUSTOM_RECIPIENTS = 1000;
+/** About how many texts go out in a minute, for saying how long a list takes. */
+export const TEXTS_PER_MINUTE = 110;
+
+/** The furthest ahead a message can be timed. */
+export const MAX_SCHEDULE_DAYS = 365;
+/**
+ * How late a text may still go out when AEGIS was not running, or had no SMS
+ * provider, at its time. Past it the text is dropped and says so: a morning
+ * greeting must not arrive at night.
+ */
+export const LATE_LIMIT_MINUTES = 180;
+/**
+ * A text claimed this long ago was being sent when the server stopped. Whether
+ * it went out cannot be known, so it is closed and never sent again.
+ */
+export const STUCK_AFTER_MINUTES = 10;
+
+/**
+ * "2026-12-24T09:00", as typed on screen, read as Manila time. The error is
+ * worded for the person.
+ */
+export function parseSendAt(value: string, now: Date): { ok: true; at: Date } | { ok: false; error: string } {
+  const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) ? new Date(`${value}:00+08:00`) : new Date(Number.NaN);
+  // A day that does not exist, such as Feb 30, would roll over to another one.
+  if (Number.isNaN(at.getTime()) || manilaDateKey(at) !== value.slice(0, 10)) return { ok: false, error: "Choose the date and time to send." };
+  if (at.getTime() <= now.getTime()) return { ok: false, error: "That time has already passed. Choose a later one, or send now." };
+  if (at.getTime() > now.getTime() + MAX_SCHEDULE_DAYS * 86_400_000) return { ok: false, error: "Choose a time within the next year." };
+  return { ok: true, at };
+}
 
 export const DEFAULT_TEMPLATE_WITH_LINK =
   "Hi {name}, your {vehicle} ({plate}) is due for service. Book at {link} or call us. {business}";
@@ -64,8 +98,9 @@ export function parseNumbers(text: string): { valid: string[]; invalid: string[]
   for (const part of text.split(/[\n,;]+/)) {
     const typed = part.trim();
     if (!typed) continue;
-    const e164 = toE164(typed);
-    if (e164) valid.add(e164);
+    // Read as a file's cell is, so a number copied from Excel without its first 0 works too.
+    const reading = readMobile(typed);
+    if (reading.ok) valid.add(reading.to);
     else invalid.push(typed);
   }
   return { valid: [...valid], invalid };
@@ -371,8 +406,13 @@ export function describeReminder(
           icon: "clock",
           canSendByHand: false,
         };
+      case "scheduled":
+      case "sending":
+        return { label: "Sending", detail: "The text is on its way to the provider.", tone: "accent", icon: "send", canSendByHand: false };
       case "failed":
-        return { label: "Failed to send", detail: "The provider refused it. The reason is in the Outbox.", tone: "negative", icon: "circle-alert", canSendByHand: false };
+        return { label: "Failed to send", detail: "The provider refused it. The reason is in History.", tone: "negative", icon: "circle-alert", canSendByHand: false };
+      case "cancelled":
+        return { label: "Cancelled", detail: `The text for ${service} was cancelled before it went out.`, tone: "neutral", icon: "minus", canSendByHand: false };
       case "expired":
         return { label: "Never sent", detail: `The text for ${service} waited more than ${QUEUE_EXPIRY_DAYS} days and was dropped.`, tone: "neutral", icon: "minus", canSendByHand: false };
     }

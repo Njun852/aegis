@@ -31,7 +31,12 @@ export interface SmsProvider {
 export type SmsSendResult =
   /** `id` is the provider's message id; a long text sent in parts has theirs joined with commas. */
   | { ok: true; id: string }
-  | { ok: false; error: string };
+  /**
+   * `unsure` marks a failure after which some or all of the text may still have
+   * reached the phone: only part of it was accepted, or the provider broke off
+   * without a clear answer. Such a text is never offered to be tried again.
+   */
+  | { ok: false; error: string; unsure?: true };
 
 /**
  * The server-wide account from the environment. A business with its own
@@ -187,7 +192,7 @@ export function semaphoreProvider(apiKey: string, senderName: string | null): Sm
         if (!result.ok) {
           if (index === 0) return result;
           // The earlier parts went out and cannot be called back: say so, so it is not sent again whole.
-          return { ok: false, error: `Only ${index} of ${parts.length} parts went out. Part ${index + 1}: ${result.error}` };
+          return { ok: false, unsure: true, error: `Only ${index} of ${parts.length} parts went out. Part ${index + 1}: ${result.error}` };
         }
         ids.push(result.id);
       }
@@ -232,9 +237,8 @@ export function semaphoreProvider(apiKey: string, senderName: string | null): Sm
     }
 
     const reason = errorText(payload);
-    return {
-      ok: false,
-      error: reason ? `Semaphore: ${reason}` : `Semaphore did not accept the text (HTTP ${response.status}).`,
-    };
+    const error = reason ? `Semaphore: ${reason}` : `Semaphore did not accept the text (HTTP ${response.status}).`;
+    // A server fault, or an answer that says nothing, leaves open whether the text was taken first.
+    return response.status >= 500 || (response.ok && !reason) ? { ok: false, unsure: true, error } : { ok: false, error };
   }
 }

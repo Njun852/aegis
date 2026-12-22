@@ -15,13 +15,21 @@
  * opted out, and that with no provider connected a text is `queued` and never
  * `sent`. Everything it writes is removed.
  *
- * No text is sent to anyone: there is no provider to send through.
+ * Then messages people write: lists read from files, timed sending, and the rule
+ * that a text never goes out twice, sent through a stand-in that only counts.
+ *
+ * No text is sent to anyone: there is no provider to send through, and any
+ * attempt to reach the internet stops the check.
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { MongoClient } from "mongodb";
 import { TEXT_BLAST_INDEXES } from "@/lib/data/text-blast";
 import {
+  cancelSend,
+  dispatchDueTexts,
+  findTexts,
+  listDispatchBusinessIds,
   listReminderRows,
   listSendRecipients,
   listSmsMessages,
@@ -30,13 +38,17 @@ import {
   runReminderSweep,
   saveTextBlastSettings,
   retireRemindersForServicedCar,
+  retrySend,
   sendCustomMessage,
   setVehicleSchedule,
 } from "@/lib/dal/text-blast";
 import { InputError } from "@/lib/dal/refs";
 import clientPromise from "@/lib/db/mongodb";
 import { describeSchedule, scheduleParts } from "@/lib/fleet";
-import { getSmsProvider } from "@/lib/sms/provider";
+import { cleanName, findColumns, readMobile, readPeople, reviewPeople } from "@/lib/recipient-file";
+import { FileReadError, readRecipientFile } from "@/lib/recipient-file-read";
+import { getSmsProvider, type SmsProvider } from "@/lib/sms/provider";
+import { buildXlsx, zip } from "@/lib/xlsx";
 import {
   CUSTOM_PLACEHOLDERS,
   DEFAULT_TEMPLATE,
@@ -52,6 +64,7 @@ import {
   isSendingHour,
   nextReminderKey,
   parseNumbers,
+  parseSendAt,
   plainSms,
   reminderDecision,
   startOfManilaDay,
@@ -62,6 +75,10 @@ import {
   toE164,
   unknownPlaceholders,
 } from "@/lib/text-blast";
+
+globalThis.fetch = (() => {
+  throw new Error("This check must never reach the internet.");
+}) as typeof fetch;
 
 // ---- Part one: the rules ----------------------------------------------------
 
@@ -238,6 +255,96 @@ assert.equal(cleanSmsSuggestion("- Hi {name}, oil change is ₱1,500 on [date]."
 assert.equal(countSegments(cleanSmsSuggestion("Salamat po 🙏 {business}")).unicode, false, "never a 70-character part");
 console.log("✓ AI suggestions: plain GSM text, no markdown, blanks kept for a person to fill");
 
+// ---- A list from a file: made-up people, in the shape of the shop's own list --
+
+const good = (raw: string) => {
+  const reading = readMobile(raw);
+  return reading.ok ? reading.to : null;
+};
+for (const written of ["0917 123 4567", "9171234567", "+63 917 123 4567", "639171234567", "+63 0917-123-4567", "0917/123/4567", "0917.123.4567"]) {
+  assert.equal(good(written), "+639171234567", written);
+}
+assert.deepEqual(readMobile("0917 123 4567 / 0918 765 4321"), { ok: true, to: "+639171234567", others: 1 }, "two numbers in a cell: the first");
+assert.equal(good("(082) 221 0000 / 0918 765 4321"), "+639187654321", "a landline beside a mobile is passed over");
+for (const wrong of ["1234567", "917123456", "96312345678", "9.17E+09", "none", "(082) 221 0000"]) assert.equal(good(wrong), null, wrong);
+assert.match((readMobile("9.17E+09") as { problem: string }).problem, /shortened/, "a number Excel cut short is not guessed at");
+assert.deepEqual(parseNumbers("9171234567").valid, ["+639171234567"], "a number pasted from Excel works typed in too");
+assert.equal(cleanName("PE帽A CRUZ /"), "PEÑA CRUZ", "ñ broken by a wrong encoding is put right");
+assert.equal(cleanName("  Maria   Pe帽a "), "Maria Peña");
+assert.equal(cleanName("{name}"), "name", "a name cannot become a placeholder");
+
+const listRows: (string | number | null)[][] = [
+  ["Ana Reyes", 9170000101],
+  ["Ben Santos", "0917 000 0102"],
+  ["ANA REYES", 9170000101],
+  ["Carla Peña", 9170000101],
+  ["Dino Lim", 9170001],
+  ["Ella Tan", null],
+  ["Fe & Gil <Co>", 9170000104],
+];
+const sheet = buildXlsx("text", [{ header: "NAME", width: 24 }, { header: "CONTACT#", width: 20 }], listRows);
+const [table] = readRecipientFile("list.xlsx", sheet);
+const columns = findColumns(table.rows);
+assert.deepEqual(columns, { numberColumn: 1, nameColumn: 0, headingRow: 0 }, "the columns are found by themselves");
+const reviewed = reviewPeople(readPeople(table, columns!), ["+639170000104"]);
+assert.deepEqual(
+  reviewed.map((person) => [person.row, person.state, person.note]),
+  [
+    [2, "ok", ""],
+    [3, "ok", ""],
+    [4, "duplicate", "Same number as row 2"],
+    [5, "duplicate", "Same number as row 2 (Ana Reyes)"],
+    [6, "invalid", "7 digits; a mobile has 11"],
+    [7, "missing", "No number"],
+    [8, "opted-out", "Asked not to be texted"],
+  ],
+  "every row is accounted for, with the row number Excel shows",
+);
+assert.equal(reviewed[6].name, "Fe & Gil <Co>");
+assert.equal(reviewPeople(readPeople(table, columns!), [], { 6: "0917 000 0105" })[4].state, "ok", "a number put right on screen counts");
+assert.equal(reviewPeople(readPeople(table, columns!), [], { 6: "0917 000 0102" })[4].state, "duplicate", "…unless someone already has it");
+
+const csv = (text: string) => readRecipientFile("list.csv", new TextEncoder().encode(text))[0].rows;
+assert.deepEqual(csv('NAME,CONTACT#\r\n"Cruz, Ana",0917 000 0101\r\n'), [{ row: 1, cells: ["NAME", "CONTACT#"] }, { row: 2, cells: ["Cruz, Ana", "0917 000 0101"] }]);
+const ansi = readRecipientFile("list.csv", Uint8Array.from(Buffer.from("Pe\u00f1a,09170000101", "latin1")))[0].rows;
+assert.equal(ansi[0].cells[0], "Peña", "Excel's plain CSV keeps its ñ");
+const swapped = findColumns(csv("Plate,Phone No.,Customer\nABC 1234,09170000101,Ana\nXYZ 9876,09170000102,Ben"));
+assert.deepEqual(swapped, { numberColumn: 1, nameColumn: 2, headingRow: 0 }, "other columns and another order");
+const bare = csv("09170000101,Ana\n09170000102,Ben");
+assert.deepEqual(findColumns(bare), { numberColumn: 0, nameColumn: 1, headingRow: -1 }, "no headings: the first row is a person");
+const notes = readRecipientFile("list.txt", new TextEncoder().encode("Please text these people\n1. Ana Reyes - 0917 000 0101\nBen: 09170000102\nDino 0917000"))[0];
+assert.deepEqual(notes.rows, [
+  { row: 2, cells: ["Ana Reyes", "0917 000 0101"] },
+  { row: 3, cells: ["Ben", "09170000102"] },
+  { row: 4, cells: ["Dino", "0917000"] },
+]);
+const wordCell = (text: string) => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+const wordRow = (...cells: string[]) => `<w:tr>${cells.map(wordCell).join("")}</w:tr>`;
+const word = readRecipientFile(
+  "list.docx",
+  zip({
+    "word/document.xml": `<w:document><w:body><w:p><w:r><w:t>For December</w:t></w:r></w:p><w:tbl>${wordRow("Customer", "Mobile No.")}${wordRow("Ana", "0917 000 0101")}${wordRow("Ben", "0917 000")}</w:tbl><w:p><w:r><w:t>Carla</w:t></w:r><w:r><w:tab/><w:t>0917 000 0103</w:t></w:r></w:p></w:body></w:document>`,
+  }),
+);
+assert.deepEqual(word.map((part) => [part.name, part.rows.map((row) => row.cells)]), [
+  ["Table 1", [["Customer", "Mobile No."], ["Ana", "0917 000 0101"], ["Ben", "0917 000"]]],
+  ["Text", [["Carla", "0917 000 0103"]]],
+], "a Word table, and the lines outside it");
+assert.throws(() => readRecipientFile("a.pdf", new TextEncoder().encode("%PDF-1.7")), FileReadError);
+assert.throws(() => readRecipientFile("a.xls", Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0, 0])), /older Excel/);
+assert.throws(() => readRecipientFile("a.xlsx", new TextEncoder().encode("PK damaged")), FileReadError);
+assert.throws(() => readRecipientFile("a.xlsx", new TextEncoder().encode("0917 000 0101")), /damaged/);
+assert.throws(() => readRecipientFile("photo.jpg", new TextEncoder().encode("0917 000 0101")), /Use .xlsx/);
+assert.throws(() => readRecipientFile("a.xlsx", sheet.slice(0, 900)), FileReadError, "a file cut short is refused, not half read");
+assert.equal(findColumns(csv("Item,Price\nOil,1500")), null, "a file with no mobiles in it");
+console.log("✓ lists from files: Excel, Word, CSV and text; lost zeros, repeats, wrong and missing numbers");
+
+const noon = at("2026-12-22T12:00:00+08:00");
+assert.deepEqual(parseSendAt("2026-12-24T09:00", noon), { ok: true, at: at("2026-12-24T01:00:00Z") }, "read as Manila time whatever this computer is set to");
+for (const refused of ["2026-12-22T11:59", "2026-12-22T12:00", "2028-01-01T09:00", "2027-02-30T09:00", "tomorrow", ""]) {
+  assert.equal(parseSendAt(refused, noon).ok, false, refused);
+}
+
 // ---- Part two: the real sweep, on a throwaway business -----------------------
 
 assert.equal(getSmsProvider(), null, "this rehearsal expects no provider; with one connected it would send real texts");
@@ -321,7 +428,9 @@ try {
   assert.equal(sweepSend.by, "Automatic");
   assert.equal(sweepSend.body, DEFAULT_TEMPLATE, "an automatic send records the template it used");
   assert.equal(sweepSend.recipients, 1);
-  assert.deepEqual(sweepSend.statuses, { queued: 1, sent: 0, failed: 0, expired: 0 });
+  const none = { scheduled: 0, queued: 0, sending: 0, sent: 0, failed: 0, expired: 0, cancelled: 0 };
+  assert.deepEqual(sweepSend.statuses, { ...none, queued: 1 });
+  assert.equal(sweepSend.cancellable, 0, "a reminder waiting on the sweep is not a message to cancel");
 
   const [message] = await listSmsMessages(businessId);
   assert.equal(message.vehicleRef, "VH-1");
@@ -440,9 +549,136 @@ try {
   assert.ok(older, "texts from before sends were recorded still show in History");
   assert.equal(older.by, "Not recorded");
   assert.equal(older.recipients, 2);
-  assert.deepEqual(older.statuses, { queued: 1, sent: 0, failed: 0, expired: 1 });
+  assert.deepEqual(older.statuses, { ...none, queued: 1, expired: 1 });
   assert.deepEqual((await listSendRecipients(businessId, older.key)).map((recipient) => recipient.ref), ["SM-9001", "SM-9002"]);
   console.log("✓ History: each send with who, what, how many and every recipient's status");
+
+  // ---- Messages people write, sent through a stand-in -------------------------
+
+  /** Counts every text handed to it, takes a moment like a real provider, and can be told to fail. */
+  const outbox: string[] = [];
+  let answer: () => Awaited<ReturnType<SmsProvider["send"]>> = () => ({ ok: true, id: "stand-in" });
+  const standIn: SmsProvider = {
+    name: "stand-in",
+    async send(to) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const result = answer();
+      if (result.ok) outbox.push(to);
+      return result;
+    },
+  };
+  const dispatch = (iso: string) => dispatchDueTexts(businessId, { clock: () => at(iso), provider: standIn });
+  const texts = (filter: object) => db.collection("smsMessages").find({ ...scoped, ...filter }).toArray();
+  const newest = async () => (await listSmsSends(businessId))[0];
+
+  // Earlier parts left texts waiting with no provider. They are retired, not let loose.
+  const strays = await dispatch("2026-12-22T09:00:00+08:00");
+  assert.equal(strays.sent, 0);
+  assert.equal(outbox.length, 0, "texts that waited too long for a provider never go out");
+  assert.equal(await count({ ref: "SM-9002", status: "queued" }), 1, "texts from before timed messages are left alone");
+
+  const people = Array.from({ length: 12 }, (_, i) => ({ to: `+6391700002${String(i).padStart(2, "0")}`, name: `Person ${i}` }));
+  const morningOf = at("2026-12-22T09:00:00+08:00");
+  const timed = { body: "Hi {name}, see you. {business}", customerRefs: ["CU-1"], numbers: "", people, fileName: "list.xlsx", sendAt: "2026-12-24T09:00", requestId: "one" };
+  assert.match(await sendCustomMessage(businessId, timed, morningOf, checker), /13 texts set for Thu, Dec 24, 2026 · 9:00 AM/);
+  assert.match(await sendCustomMessage(businessId, timed, morningOf, checker), /not sent a second time/, "the same press twice is one message");
+  assert.equal(await count({ status: "scheduled" }), 13);
+  const plan = await newest();
+  assert.deepEqual([plan.sendAt, plan.fileName, plan.cancellable, plan.statuses.scheduled], ["Thu, Dec 24, 2026 · 9:00 AM", "list.xlsx", 13, 13]);
+  assert.ok((await listDispatchBusinessIds()).includes(businessId));
+
+  await dispatch("2026-12-24T08:59:00+08:00");
+  await runReminderSweep(businessId, at("2026-12-24T08:59:59+08:00"));
+  await runReminderSweep(businessId, at("2027-01-20T10:00:00+08:00"));
+  assert.equal(outbox.length, 0, "nothing goes out early");
+  assert.equal(await count({ status: "scheduled" }), 13, "…and the reminder sweep neither sends nor expires it");
+
+  await db.collection("customers").updateOne({ ...scoped, ref: "CU-1" }, { $set: { smsOptOut: true } });
+  await Promise.all(Array.from({ length: 6 }, () => dispatch("2026-12-24T09:00:00+08:00")));
+  assert.equal(outbox.length, 12, "six senders at once, and each text goes out once");
+  assert.equal(new Set(outbox).size, 12, "nobody is texted twice");
+  assert.ok(!outbox.includes("+639170000001"), "someone who opted out after it was timed is not texted");
+  await db.collection("customers").updateOne({ ...scoped, ref: "CU-1" }, { $set: { smsOptOut: false } });
+  await dispatch("2026-12-24T09:05:00+08:00");
+  assert.equal(outbox.length, 12, "a later turn sends nothing again");
+  assert.deepEqual((await newest()).statuses, { ...none, sent: 12, cancelled: 1 });
+  assert.equal((await listSendRecipients(businessId, plan.key))[1].name, "Person 0", "History shows the name the file had");
+  assert.equal((await findTexts(businessId, "person 3")).length, 1, "a person is found by name…");
+  assert.equal((await findTexts(businessId, "0917 000 0203"))[0].name, "Person 3", "…or by number");
+  assert.deepEqual(await findTexts(businessId, ".*"), [], "a search is taken as written");
+  console.log("✓ timed messages: Manila time, never early, once each however many senders run, opt-outs honoured");
+
+  const one = (over: object = {}) => ({ body: "Hi {name}", customerRefs: [], numbers: "0918 555 0001, 0918 555 0002, 0918 555 0003", sendAt: "2026-12-26T09:00", ...over });
+  await sendCustomMessage(businessId, one(), at("2026-12-25T09:00:00+08:00"), checker);
+  const doomed = await newest();
+  assert.match(await cancelSend(businessId, doomed.key, checker), /3 texts cancelled\. Nothing was sent/);
+  await dispatch("2026-12-26T09:00:00+08:00");
+  assert.equal(outbox.length, 12, "a cancelled message never goes out");
+  await assert.rejects(cancelSend(businessId, doomed.key, checker), InputError, "nothing left to cancel");
+  await assert.rejects(cancelSend("SOMEONE-ELSE", plan.key, checker), InputError, "never another business's");
+
+  await sendCustomMessage(businessId, one(), at("2026-12-25T10:00:00+08:00"), checker);
+  const late = await dispatch("2026-12-26T12:01:00+08:00");
+  assert.deepEqual([late.sent, late.dropped], [0, 3], "over three hours late is dropped, not sent at the wrong time");
+  assert.equal((await newest()).retryable, 3, "…and can be tried again, since it never went out");
+  console.log("✓ cancelling before it goes out; a message missed by hours is not sent late");
+
+  // Credit runs out after the first text, and the last answer is unclear.
+  await sendCustomMessage(businessId, one({ sendAt: null }), at("2026-12-27T09:00:00+08:00"), checker);
+  const answers: (typeof answer)[] = [
+    () => ({ ok: true, id: "1" }),
+    () => ({ ok: false, error: "No credit" }),
+    () => {
+      throw new Error("The operation timed out");
+    },
+  ];
+  answer = () => answers.shift()!();
+  const mixed = await dispatch("2026-12-27T09:00:00+08:00");
+  assert.deepEqual([mixed.sent, mixed.failed], [1, 2]);
+  const half = await newest();
+  assert.equal(half.retryable, 1, "only the clear refusal may be tried again; a timeout may have gone out");
+  await assert.rejects(retrySend(businessId, half.key), InputError, "with no provider there is nothing to try through");
+
+  // A server that stopped mid-send leaves a claimed text: closed, never resent.
+  await db.collection("smsMessages").updateOne({ ...scoped, sendRef: half.key, status: "sent" }, { $set: { status: "sending", claimedAt: at("2026-12-27T09:00:00+08:00") } });
+  answer = () => ({ ok: true, id: "again" });
+  const before2 = outbox.length;
+  await dispatch("2026-12-27T09:09:00+08:00");
+  assert.equal((await texts({ sendRef: half.key, status: "sending" })).length, 1, "a text being sent right now is left to its sender");
+  await dispatch("2026-12-27T09:11:00+08:00");
+  assert.equal(outbox.length, before2, "a text left mid-send is not sent again");
+  const stuck = (await texts({ sendRef: half.key, statusNote: { $regex: "stopped while sending" } }))[0];
+  assert.deepEqual([stuck?.status, stuck?.retryable], ["failed", false]);
+
+  // A list whose writing was cut short is closed too.
+  await db.collection("smsMessages").insertOne({ ...waiting("half-written", "SM-9100"), vehicleRef: "", kind: "custom", sendRef: half.key, sendAt: null, createdAt: at("2026-12-27T09:00:00+08:00") });
+  await dispatch("2026-12-27T09:11:00+08:00");
+  assert.equal(await count({ ref: "SM-9100", status: "expired" }), 1);
+  assert.equal(outbox.length, before2);
+
+  // Big lists are saved in batches. Two at the same moment fight over text
+  // numbers, and each still has to end up whole.
+  const crowd = (prefix: string) => Array.from({ length: 450 }, (_, i) => ({ to: `+6391${prefix}${String(i).padStart(4, "0")}`, name: `P${i}` }));
+  await Promise.all(
+    ["8001", "8002", "8003"].map((prefix) =>
+      sendCustomMessage(businessId, { body: `List ${prefix}`, customerRefs: [], numbers: "", people: crowd(prefix), sendAt: "2026-12-30T09:00", requestId: prefix }, at("2026-12-28T08:00:00+08:00"), checker),
+    ),
+  );
+  for (const prefix of ["8001", "8002", "8003"]) {
+    const list = await texts({ body: `List ${prefix}` });
+    assert.equal(list.length, 450);
+    assert.equal(new Set(list.map((text) => text.to)).size, 450, "each person once");
+    assert.equal(new Set(list.map((text) => text.sendRef)).size, 1);
+    assert.ok(list.every((text) => text.status === "scheduled" && text.sendAt instanceof Date), "none left half-written");
+  }
+  await db.collection("smsMessages").deleteMany({ ...scoped, body: { $regex: "^List 800" } });
+  console.log("✓ big lists: three saved at once, 450 people each, none missing, repeated or mixed up");
+
+  await db.collection("businesses").updateOne(scoped, { $set: { modules: ["bookings", "fleet"] } });
+  await sendCustomMessage(businessId, one({ sendAt: null }), at("2026-12-28T09:00:00+08:00"), checker);
+  await dispatch("2026-12-28T09:00:00+08:00");
+  assert.equal(outbox.length, before2, "with Text Blast switched off for the business, nothing goes out");
+  console.log("✓ failures: a refusal can be tried again, anything unclear never is; a stopped server resends nothing");
 } finally {
   for (const name of ["smsMessages", "smsSends", "serviceRecords", "vehicles", "customers", "businesses"]) {
     await db.collection(name).deleteMany(scoped);

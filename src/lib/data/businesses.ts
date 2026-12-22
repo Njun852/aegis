@@ -73,7 +73,7 @@ export const OPTIONAL_MODULES: ModuleDefinition[] = [
     key: "sms",
     name: "Text Blast",
     icon: "send",
-    desc: "Automatic text reminders to customers when their car is due for service.",
+    desc: "Text customers now or at a set time, and remind them when their car is due for service.",
     href: "/text-blast",
   },
   {
