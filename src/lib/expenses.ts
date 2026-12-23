@@ -3,6 +3,7 @@ import { monthLabel } from "@/lib/finance-periods";
 import type {
   BillDocument,
   BillSummary,
+  DateKey,
   ExpenseCategory,
   ExpenseRecord,
   ExpenseSection,
@@ -324,10 +325,30 @@ export function statementFigures(
   };
 }
 
+/**
+ * What the history keeps as the reason an expense was deleted. Giving one is
+ * optional, and a word or two will do, while the voids it is made of ask for
+ * at least five characters.
+ */
+export function deleteReason(typed: string): string {
+  const why = typed.trim();
+  if (!why) return "No reason given";
+  return why.length < 5 ? `Reason: ${why}` : why;
+}
+
+/** Where an expense opens: on the Expenses tab, in the month it is dated, beside its section's sheet when that is known. */
+export function expenseHref(ref: string, day: DateKey, section?: ExpenseSection): string {
+  const query = new URLSearchParams({ tab: "expenses" });
+  if (section) query.set("section", openSection(section));
+  query.set("month", day.slice(0, 7));
+  query.set("entry", ref);
+  return `/finance?${query}`;
+}
+
 /** The parts of the total expenses, for its drill-down: every line of every section. */
-export function expenseParts(statement: StatementFigures): { label: string; figure: Figure }[] {
+export function expenseParts(statement: StatementFigures): { label: string; section: ExpenseSection; figure: Figure }[] {
   return statement.sections.flatMap((section) =>
-    section.lines.map((line) => ({ label: `${expenseSection(openSection(section.key)).heading}: ${line.label}`, figure: line.figure })),
+    section.lines.map((line) => ({ label: `${expenseSection(openSection(section.key)).heading}: ${line.label}`, section: section.key, figure: line.figure })),
   );
 }
 

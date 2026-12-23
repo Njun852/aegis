@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useState, useTransition } from "react";
 import { createBillAction, updateExpenseAction } from "@/app/actions/finance";
 import { Field, INPUT, Modal, Notice, SELECT } from "@/components/forms/form-kit";
@@ -68,6 +68,7 @@ export function ExpenseModal({
   onClose: () => void;
 }) {
   const router = useRouter();
+  const params = useSearchParams();
   const toast = useToast();
   // What was paid on the one being edited: `paid` when one payment covers it all, and so follows the edit.
   const payments = expense?.payments.filter((payment) => payment.status === "recorded") ?? [];
@@ -211,8 +212,10 @@ export function ExpenseModal({
         key: "finance-expense",
       });
       onClose();
-      // Shown where it landed, which may be another section or month than the one open.
-      router.push(`/finance?tab=expenses&section=${place.section}&month=${date.slice(0, 7)}`, { scroll: false });
+      // Shown where it landed, which may be another section or month than the one open. Days picked that include it stay picked.
+      const [from, to] = [params.get("from"), params.get("to")];
+      const days = from && to && from <= date && date <= to ? `from=${from}&to=${to}` : `month=${date.slice(0, 7)}`;
+      router.push(`/finance?tab=expenses&section=${place.section}&${days}`, { scroll: false });
     });
   };
 

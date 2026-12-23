@@ -46,8 +46,8 @@ export function ExpenseDrawer({
 }) {
   const [editing, setEditing] = useState(false);
   const [paying, setPaying] = useState(false);
-  const remove = useVoid(deleteExpenseAction, "It is out of the sheets and totals, and stays in the expense history with the reason.", {
-    words: { ask: "Why is this being deleted?", confirm: "Delete", busy: "Deleting…", done: "deleted", failed: "Not deleted" },
+  const remove = useVoid(deleteExpenseAction, "It is out of the sheets and totals, and stays in the expense history.", {
+    words: { ask: "Reason (optional)", confirm: "Delete", busy: "Deleting…", done: "deleted", failed: "Not deleted" },
     onDone: onClose,
   });
   const deleted = bill.state === "Void";

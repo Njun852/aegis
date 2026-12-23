@@ -4,7 +4,7 @@ import { Fragment, type CSSProperties, type ReactNode } from "react";
 import { expenseParts, statementBlocks, statementPeriod, statementTitle, type StatementBlock } from "@/lib/expenses";
 import { formatAmount } from "@/lib/quotations";
 import { FigureButton, type DrillRequest } from "./drill-down";
-import type { Figure, StatementFigures } from "@/types";
+import type { ExpenseSection, Figure, StatementFigures } from "@/types";
 
 /**
  * The cash flow statement on screen, row for row the owner's spreadsheet:
@@ -19,8 +19,8 @@ export function StatementSheet({ statement, onDrill }: { statement: StatementFig
   const title = statementTitle(statement.period);
   const parts = expenseParts(statement);
 
-  const one = (label: string, figure: Figure) =>
-    onDrill({ title: `${label}, ${title}`, sections: [{ label, figure, sign: 1 }], shownCents: figure.cents });
+  const one = (label: string, figure: Figure, section?: ExpenseSection) =>
+    onDrill({ title: `${label}, ${title}`, sections: [{ label, figure, sign: 1, section }], shownCents: figure.cents });
   const openExpenses = () =>
     onDrill({
       title: `Total expenses, ${title}`,
@@ -53,7 +53,7 @@ export function StatementSheet({ statement, onDrill }: { statement: StatementFig
       onClick={() =>
         onDrill({
           title: `${block.heading}, ${title}`,
-          sections: block.lines.map((line) => ({ label: line.label, figure: line.figure, sign: 1 as const })),
+          sections: block.lines.map((line) => ({ label: line.label, figure: line.figure, sign: 1 as const, section: line.section })),
           shownCents: block.cents,
         })
       }
@@ -93,7 +93,7 @@ export function StatementSheet({ statement, onDrill }: { statement: StatementFig
               {block.lines.map((line, index) => (
                 <tr key={`${line.section}:${line.label}`}>
                   <td style={{ ...CELL, textTransform: "uppercase" }}>{line.label}</td>
-                  <td style={AMOUNT}>{amount(line.label, line.figure.cents, () => one(line.label, line.figure))}</td>
+                  <td style={AMOUNT}>{amount(line.label, line.figure.cents, () => one(line.label, line.figure, line.section))}</td>
                   <td style={TOTAL}>{index === block.lines.length - 1 && total(block)}</td>
                 </tr>
               ))}

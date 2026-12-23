@@ -9,9 +9,10 @@ import { Button } from "@/components/ui";
 const VOID = { ask: "Why is this being voided?", confirm: "Void it", busy: "Voiding…", done: "voided", failed: "Not voided" };
 
 /**
- * A small inline "why" form, so nothing in Finance is voided without a
- * reason on record. `target` is the ref being voided, or null when closed.
- * `words` says it another way, such as Delete for an expense.
+ * A small inline "why" form, so a void has its reason on record. The action
+ * decides whether one is needed: deleting an expense goes without. `target`
+ * is the ref being voided, or null when closed. `words` says it another way,
+ * such as Delete for an expense.
  */
 export function useVoid(
   action: (ref: string, reason: string) => Promise<{ ok: true } | { ok: false; error: string }>,
@@ -40,7 +41,7 @@ export function useVoid(
   };
   const form = (
     <div className="flex flex-wrap items-center gap-2" style={{ marginTop: 8 }}>
-      <input style={{ ...INPUT, flex: 1, minWidth: 180 }} value={reason} maxLength={300} placeholder={words.ask} onChange={(event) => setReason(event.target.value)} />
+      <input style={{ ...INPUT, flex: 1, minWidth: 180 }} value={reason} maxLength={300} placeholder={words.ask} aria-label={words.ask} onChange={(event) => setReason(event.target.value)} />
       <Button size="sm" variant="secondary" onClick={confirm} disabled={pending}>
         {pending ? words.busy : words.confirm}
       </Button>

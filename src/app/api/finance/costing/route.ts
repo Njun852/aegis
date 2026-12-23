@@ -1,17 +1,17 @@
 import { filterRecords } from "@/lib/costing";
-import { sheetFilename } from "@/lib/costing-sheets";
+import { rangeProblem, sheetFilename } from "@/lib/costing-sheets";
 import { renderPurchasesPdf } from "@/lib/costing-sheets-pdf";
 import { purchasesXlsx } from "@/lib/costing-sheets-xlsx";
 import { getActiveBusiness } from "@/lib/dal/businesses";
 import { listBills } from "@/lib/dal/finance-bills";
 import { loadExpenses } from "@/lib/dal/finance-expenses";
-import { isMonthKey, monthDays } from "@/lib/finance-periods";
+import { isMonthKey, monthDays, type DayRange } from "@/lib/finance-periods";
 import { formatStamp } from "@/lib/format";
 import { manilaDateKey } from "@/lib/quotations";
 
 /**
- * A month of the costing sheet, as shown under Expenses: `?month=2026-12`,
- * narrowed by `q` as there. A PDF to view, or `&format=xlsx` to save. For
+ * The costing sheet, as shown under Expenses, for a month (`?month=2026-12`)
+ * or some days (`?from=2026-12-21&to=2026-12-23`), narrowed by `q` as there. A PDF to view, or `&format=xlsx` to save. For
  * anyone who can see Finance, and only within the signed-in business.
  */
 export async function GET(request: Request) {
@@ -22,12 +22,18 @@ export async function GET(request: Request) {
   }
   const params = new URL(request.url).searchParams;
   const month = params.get("month") ?? "";
-  if (!isMonthKey(month)) return new Response("Choose a month to export.", { status: 400 });
+  let days: DayRange = { from: params.get("from") ?? "", to: params.get("to") ?? "" };
+  if (isMonthKey(month)) {
+    const { first, last } = monthDays(month);
+    days = { from: first, to: last };
+  }
+  const { from, to } = days;
+  const problem = rangeProblem(from, to);
+  if (problem) return new Response(problem, { status: 400 });
   const pdf = params.get("format") !== "xlsx";
 
-  const { costSheet } = await loadExpenses(month, await listBills(manilaDateKey(new Date())));
+  const { costSheet } = await loadExpenses(days, await listBills(manilaDateKey(new Date())));
   const records = filterRecords(costSheet, { use: "all", search: params.get("q") ?? "" });
-  const { first: from, last: to } = monthDays(month);
   const file: Uint8Array = pdf
     ? await renderPurchasesPdf({ from, to, businessName: business.name, printedAt: formatStamp(new Date()), records })
     : purchasesXlsx(records);

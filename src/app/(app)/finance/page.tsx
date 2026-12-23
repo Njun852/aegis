@@ -10,7 +10,6 @@ import {
   IntakePanel,
   OverviewPanel,
   PayablesPanel,
-  PettyCashPanel,
   ReceivablesPanel,
   SavedReports,
   StandingPanel,
@@ -41,7 +40,7 @@ import {
 import { loadOverview, loadReport, loadStatement } from "@/lib/dal/finance-reports";
 import { loadExpenses } from "@/lib/dal/finance-expenses";
 import { isExpenseSection, openSection } from "@/lib/expenses";
-import { isMonthKey, isYearKey, monthDays, monthKeyOf } from "@/lib/finance-periods";
+import { isMonthKey, isYearKey, monthDays, monthKeyOf, monthLabel, monthOfDay, monthOfRange, rangeLabel, type DayRange } from "@/lib/finance-periods";
 import type { FinanceReportKind } from "@/types";
 import { billDocRecords, clientKey, clientPath, invoiceDocRecords, resolveDocTypes } from "@/lib/finance-clients";
 import { listClientDocTypes } from "@/lib/dal/finance-clients";
@@ -111,32 +110,17 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     payables: bills.filter((bill) => bill.group === "overdue" || bill.group === "critical-overdue").length + receipts.length,
   };
 
-  /** The petty cash sheet under its sub-tab: the days asked for, else the whole month shown. */
-  const pettyCash = async (month: string) => {
-    const asked = { from: String(params.from ?? ""), to: String(params.to ?? "") };
-    const days = monthDays(month);
-    const range = rangeProblem(asked.from, asked.to) ? { from: days.first, to: days.last > today ? today : days.last } : asked;
-    // The account asked for, else the one named petty cash, else the first cash account.
+  /** The petty cash sheet under its sub-tab, for the days the tab shows. */
+  const pettyCash = async (range: DayRange) => {
+    // The cash account named petty cash, else the first cash account.
     const usable = accounts.filter((account) => account.active);
     const account =
-      usable.find((entry) => entry.ref === params.account) ??
       usable.find((entry) => entry.type === "cash" && /petty/i.test(entry.name)) ??
       usable.find((entry) => entry.type === "cash") ??
-      usable[0] ??
       null;
-    const sheet = account
-      ? cashSheet(await loadAccountHistory(account.ref, range.to > today ? today : range.to), range.from, range.to)
-      : null;
-    return (
-      <PettyCashPanel
-        accounts={usable.map((entry) => ({ ref: entry.ref, name: entry.name, type: entry.type }))}
-        accountRef={account?.ref ?? null}
-        sheet={sheet}
-        {...range}
-        month={month}
-        today={today}
-      />
-    );
+    if (!account) return null;
+    const history = await loadAccountHistory(account.ref, range.to > today ? today : range.to);
+    return { accountRef: account.ref, accountName: account.name, sheet: cashSheet(history, range.from, range.to) };
   };
 
   /** What a row of the Expenses tab opens: an expense by its ref or its payment's, else the payment itself. */
@@ -207,11 +191,21 @@ export default async function FinancePage(props: PageProps<"/finance">) {
   } else if (tab === "expenses") {
     // A link to a section no longer used opens the one its expenses moved to.
     const section = isExpenseSection(params.section) ? openSection(params.section) : null;
-    const month = typeof params.month === "string" && isMonthKey(params.month) && params.month <= currentMonth ? params.month : currentMonth;
+    // The days asked for (?from=…&to=…), else a month. Days that make a month are shown as that month.
+    const asked = { from: String(params.from ?? ""), to: String(params.to ?? "") };
+    const picked = rangeProblem(asked.from, asked.to) ? null : asked;
+    const askedMonth = typeof params.month === "string" && isMonthKey(params.month) && params.month <= currentMonth ? params.month : currentMonth;
+    const wholeMonth = picked ? monthOfRange(picked, today) : askedMonth;
+    const month = wholeMonth ?? monthOfDay(asked.from);
+    const { first, last } = monthDays(month);
+    const days = wholeMonth ? { from: first, to: last } : asked;
+    // As the date boxes show them: a month still running, up to today.
+    const range = wholeMonth && last > today ? { from: first, to: today } : days;
+    const period = wholeMonth ? monthLabel(wholeMonth) : rangeLabel(days);
     const [expenses, feeRules, petty, entry, events] = await Promise.all([
-      loadExpenses(month, bills),
+      loadExpenses(days, bills),
       listFeeRules(),
-      section === "petty-cash" ? pettyCash(month) : Promise.resolve(null),
+      section === "petty-cash" ? pettyCash(range) : Promise.resolve(null),
       typeof params.entry === "string" ? expenseEntry(params.entry) : Promise.resolve(null),
       params.history === "1" ? listExpenseEvents() : Promise.resolve(null),
     ]);
@@ -222,19 +216,22 @@ export default async function FinancePage(props: PageProps<"/finance">) {
     };
     panel = (
       <ExpensesPanel
-        key={`${month}:${section}`}
+        key={section ?? "all"}
         {...expenses}
         // Only its own sub-tab shows the sheet's rows.
         costSheet={section === "costing" ? expenses.costSheet : []}
         costingEnabled={business.modules.includes("costing")}
         section={section}
+        {...range}
+        period={period}
         month={month}
+        wholeMonth={wholeMonth !== null}
         currentMonth={currentMonth}
         accounts={accounts.filter((account) => account.active)}
         feeRules={feeRules}
         today={today}
         userName={actor.name}
-        sheet={petty}
+        petty={petty}
         entry={entry}
         history={history}
         isAdmin={isAdmin}

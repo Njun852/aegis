@@ -2004,7 +2004,8 @@ place to change them.
   a reason. An expense paid in one payment keeps that payment's number; its
   amount, date, account, voucher and fee follow. One paid in parts keeps its
   payments: the amount cannot go below what was paid.
-- **Delete** (`deleteExpense`) voids the payments, then the bill, with a reason.
+- **Delete** (`deleteExpense`) voids the payments, then the bill. A reason is
+  optional (`deleteReason`); voids elsewhere in Finance still need one.
   The money goes back to the account and the record is kept, marked Deleted.
 - **Who:** owner, accounting and the AEGIS admin (`financeBooks`). Other
   Finance users can edit a paid expense's name, remarks and numbers, not its
@@ -2064,6 +2065,46 @@ out at a strange hour. The server must be running at the chosen time.
 
 Check: `npm run sms:check` now also covers file reading, times, cancelling,
 several senders at once, late texts and retries.
+
+## Printing Standing and the expense sheets (23 Dec 2026)
+
+Finance > Standing and every sheet under Expenses (All, each section, Petty
+Cash, Costing) have a **Print** button. It opens the browser's print window on
+that sheet alone, under the business's name, the month or days and when it was
+printed; the same window saves it as a PDF.
+
+- One component, `print-button.tsx`, given the table that is on screen, so paper
+  and screen cannot differ. Its rules are `.aegis-print-sheet` in
+  `src/styles/globals.css`.
+- Costing prints the rows its search shows. The PDF and Excel files on Petty Cash
+  and Costing are unchanged.
+- A closed month's official report is still the PDF under Saved reports; Print on
+  Standing prints the live figures.
+
+## Expenses over any days (23 Dec 2026)
+
+The Expenses tab has From and To, with Today, This week (from Monday), This
+month and Last month (`date-range-filter.tsx`). One filter for every section,
+kept when changing section, in each sheet's heading beside Print.
+
+- **Petty Cash is one account:** the cash account named petty cash, else the first
+  cash account. There is no account to choose. A PCV paid from another cash
+  account is listed under "Not on the petty cash sheet".
+
+- **Address:** `?tab=expenses&from=…&to=…`, 366 days at most. Days that make a
+  whole month, or the month so far, are shown as that month (`monthOfRange`) and
+  `?month=` works as before.
+- **Same costs as Standing:** `costRowsIn` (`src/lib/finance.ts`) takes the rows
+  of `incomeOver` for the months touched and keeps the days picked, so the days
+  of a month always add up to its statement.
+- **From a figure:** an expense in a figure's list of records opens on the Expenses
+  tab (`expenseHref`), not in Payables. Only a list of what is owed (`owed` on its
+  `DrillSection`, Overview's accounts payable) opens Payables.
+- Print, and the PDF and Excel files, follow the days shown. An expense added
+  while days are picked keeps them if it is dated in them; otherwise its month
+  opens.
+
+Check: `npm run finance:check`.
 
 ## Known issue
 

@@ -25,7 +25,7 @@ import {
   termsDays,
   type DuplicateCandidate,
 } from "@/lib/finance";
-import { defaultSection, editedCategory, expenseSection, openSection, placeExpense, printedLine, tidyLine } from "@/lib/expenses";
+import { defaultSection, deleteReason, editedCategory, expenseSection, openSection, placeExpense, printedLine, tidyLine } from "@/lib/expenses";
 import { billDocRecords } from "@/lib/finance-clients";
 import { receiptRecords } from "@/lib/purchase-records";
 import { lineTotal } from "@/lib/purchasing";
@@ -697,11 +697,10 @@ async function editedFee(paid: Pick<PaymentDocument, "fee">, input: ExpenseEdit)
 /**
  * Deletes an expense from the Expenses tab: its payments go back to the
  * accounts that made them and it leaves the costs. Like every void it stays on
- * record with its reason, so the history can still open it.
+ * record, with a reason if one was given, so the history can still open it.
  */
 export async function deleteExpense(ref: string, reason: string, actor: FinanceActor): Promise<void> {
-  const why = reason.trim();
-  if (why.length < 5) throw new InputError("Say why this expense is being deleted.");
+  const why = deleteReason(reason);
   const bill = await findBill(ref);
   if (!bill) throw new InputError("That expense is no longer on record.");
   if (bill.state === "Void") throw new InputError("This expense is already deleted.");

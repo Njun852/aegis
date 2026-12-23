@@ -1,4 +1,4 @@
-import { addMonths, daysBetween, inMonth, monthLabel, monthToClose } from "@/lib/finance-periods";
+import { addMonths, daysBetween, inMonth, monthLabel, monthsOfRange, monthToClose, type DayRange } from "@/lib/finance-periods";
 import { formatMoney } from "@/lib/format";
 import type {
   AnnualIncomeFigures,
@@ -153,6 +153,13 @@ function feeRows(payments: IncomePayment[], dated: (day: DateKey) => boolean): S
     });
   }
   return rows;
+}
+
+/** The costs dated in some days: the rows of their months' income, so the days always add up to the month. */
+export function costRowsIn(days: DayRange, bills: IncomeBill[], payments: IncomePayment[], purchases: IncomePurchase[] = []): SourceRow[] {
+  return monthsOfRange(days)
+    .flatMap((month) => incomeOver(month, [], bills, payments, purchases).costs.rows)
+    .filter((row) => row.dateKey >= days.from && row.dateKey <= days.to);
 }
 
 /**

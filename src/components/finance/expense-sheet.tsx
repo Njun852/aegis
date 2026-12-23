@@ -19,7 +19,7 @@ const COLUMNS: [name: string, width?: number][] = [
 ];
 
 /**
- * One kind of expense for a month, laid out as the petty cash sheet: each day
+ * One kind of expense for the days shown, laid out as the petty cash sheet: each day
  * opens with its date in red, then its expenses, then a ruled line with the
  * day's total and the total so far. These are not paid from one cash box, so
  * the account that paid and the running total stand where the sheet has its
@@ -161,7 +161,7 @@ function EmptyRow({ columns }: { columns: number }) {
   return (
     <tr>
       <td colSpan={columns} style={{ ...SHEET_CELL, padding: "30px 10px", color: "#666", whiteSpace: "normal" }}>
-        No expenses in this month. Use Add expense to enter one.
+        No expenses in these days. Use Add expense to enter one.
       </td>
     </tr>
   );

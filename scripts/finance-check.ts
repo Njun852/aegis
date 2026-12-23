@@ -50,6 +50,8 @@ import {
   categoryFor,
   defaultSection,
   editedCategory,
+  deleteReason,
+  expenseHref,
   expenseParts,
   placeExpense,
   printedLine,
@@ -85,6 +87,7 @@ import {
   accountIdentity,
   accountInputProblem,
   accountRows,
+  costRowsIn,
   figureOf,
   lowestBalance,
   transferProblem,
@@ -128,6 +131,9 @@ import {
   monthDays,
   monthKeyOf,
   monthLabel,
+  monthOfRange,
+  monthsOfRange,
+  rangeLabel,
   monthToClose,
   monthWindow,
   monthsOfYear,
@@ -735,6 +741,13 @@ for (const section of blocks) {
   assert.ok(section.lines.every((line) => figureAddsUp(line.figure)));
 }
 assert.equal(expenseParts(july).reduce((sum, part) => sum + part.figure.cents, 0), july.expensesCents);
+assert.equal(deleteReason("  "), "No reason given", "deleting an expense needs no reason");
+assert.equal(deleteReason(" dup "), "Reason: dup");
+assert.equal(deleteReason(" Entered twice "), "Entered twice");
+for (const typed of ["", "x", "dup", "twice"]) assert.ok(deleteReason(typed).length >= 5, "long enough for the voids it is made of");
+assert.equal(expenseHref("BL-1003", "2026-12-22", "petty-cash"), "/finance?tab=expenses&section=petty-cash&month=2026-12&entry=BL-1003", "an expense opens in Expenses, never Payables");
+assert.equal(expenseHref("BL-1", "2026-07-02", "payroll"), "/finance?tab=expenses&section=check&month=2026-07&entry=BL-1", "a section no longer used opens the one it moved to");
+assert.equal(expenseHref("BL-1", "2026-07-02"), "/finance?tab=expenses&month=2026-07&entry=BL-1");
 assert.equal(new Set(expenseParts(july).map((part) => part.label)).size, expenseParts(july).length, "each drill-down part has its own name");
 
 // Pay typed another way is the one Salaries & wages line; a person's or an advance is not.
@@ -886,9 +899,28 @@ assert.ok(figureAddsUp(blockFigure(costing)));
 const entered = settled.bills.filter((entry) => entry.status !== "void" && !entry.opening && entry.billDate.startsWith("2026-07")).map((entry) => ({
   kind: "bill" as const, ref: entry.ref, dateKey: entry.billDate, payee: entry.payee, reference: entry.reference, remarks: "", section: "costing" as const, line: "Purchases", amountCents: entry.amountCents, state: "Unpaid" as const, paidFrom: "", voucher: "", checks: "",
 }));
-const sheetRows = costSheetRows(settled.purchases, entered, "2026-07");
+const allJuly = { from: "2026-07-01", to: "2026-07-31" };
+const sheetRows = costSheetRows(settled.purchases, entered, allJuly);
 assert.equal(sheetRows.reduce((sum, row) => sum + (row.totalCents ?? 0), 0), costing.cents, "the sheet's total is the statement's cost of sales");
 assert.ok(sheetRows.every((row, index) => index === 0 || sheetRows[index - 1].date >= row.date), "newest first");
+// Any days picked on Expenses are part of the same costs: the month's days, one by one, are the month.
+const costsIn = (from: string, to: string) => costRowsIn({ from, to }, settled.bills, [], settled.purchases).reduce((sum, row) => sum + row.amountCents, 0);
+assert.equal(costsIn(allJuly.from, allJuly.to), cost.expensesCents, "a month's days are the statement's expenses");
+const julyDays = Array.from({ length: 31 }, (_, index) => `2026-07-${String(index + 1).padStart(2, "0")}`);
+assert.equal(julyDays.reduce((sum, day) => sum + costsIn(day, day), 0), cost.expensesCents, "day by day adds up to the month");
+assert.equal(costsIn("2026-07-01", "2026-07-15") + costsIn("2026-07-16", "2026-08-31"), costsIn("2026-07-01", "2026-08-31"), "days may cross months");
+assert.equal(
+  julyDays.flatMap((day) => costSheetRows(settled.purchases, entered.filter((entry) => entry.dateKey === day), { from: day, to: day })).length,
+  sheetRows.length,
+  "each costing row is on one day",
+);
+assert.equal(monthOfRange({ from: "2026-12-01", to: "2026-12-23" }, "2026-12-23"), "2026-12", "the month so far is the month");
+assert.equal(monthOfRange({ from: "2026-11-01", to: "2026-11-30" }, "2026-12-23"), "2026-11");
+assert.equal(monthOfRange({ from: "2026-11-01", to: "2026-11-23" }, "2026-12-23"), null, "part of a past month is only those days");
+assert.equal(monthOfRange({ from: "2026-12-21", to: "2026-12-23" }, "2026-12-23"), null);
+assert.equal(monthOfRange({ from: "2026-11-01", to: "2026-12-23" }, "2026-12-23"), null);
+assert.deepEqual(monthsOfRange({ from: "2026-11-30", to: "2027-01-02" }), ["2026-11", "2026-12", "2027-01"]);
+assert.equal(rangeLabel({ from: "2026-12-23", to: "2026-12-23" }), "Dec 23, 2026");
 // Entering the quotation part's invoice moves it to its receipt; it is never in twice.
 const poBought = receiptOf("GR-8", "2026-07-12", "SP-1", "4851", [], { lines: [{ ...forTheJob.lines[0], id: "y", description: "po", purpose: { use: "job", jobOrderRef: "JO-1", jobLineId: "po" } }] });
 assert.ok(!settleCosts(allPurchases([...boughtDocs, forTheJob, poBought], [jobDoc], supplierNames), [], []).purchases.some((entry) => entry.ref === "JO-1"));

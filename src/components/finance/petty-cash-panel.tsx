@@ -1,17 +1,21 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { Fragment, useState, useTransition, type CSSProperties } from "react";
-import { CARD, Chip } from "@/components/costing/records-panel";
-import { INPUT, SELECT } from "@/components/forms/form-kit";
+import { Fragment, type ReactNode } from "react";
+import { CARD } from "@/components/costing/records-panel";
 import { Button } from "@/components/ui";
-import { quickRanges, sheetDay, type CashSheet } from "@/lib/account-periods";
-import { rangeProblem } from "@/lib/costing-sheets";
+import { sheetDay, type CashSheet } from "@/lib/account-periods";
 import { formatAmount, formatPeso } from "@/lib/quotations";
 import { EntryName, EntryRow } from "./entry-row";
+import { PrintButton } from "./print-button";
 import { SHEET_AMOUNT, SHEET_CELL, SHEET_HEAD, SHEET_RED, SHEET_RULED, SHEET_TABLE, SHEET_TEXT } from "./sheet-style";
-import { useExpenseView } from "./use-expense-view";
-import type { DateKey, MoneyAccountType, MonthKey } from "@/types";
+import type { DateKey } from "@/types";
+
+/** The petty cash account and its sheet for the days shown. */
+export interface PettyCash {
+  accountRef: string;
+  accountName: string;
+  sheet: CashSheet;
+}
 
 /**
  * The shop's petty cash sheet, on screen, in the columns of its spreadsheet:
@@ -22,52 +26,32 @@ import type { DateKey, MoneyAccountType, MonthKey } from "@/types";
  * such as a refund or a replenishment, reads in red in the Beginning Balance
  * column. Money out of the account, recorded in Finance, puts itself here, and
  * a row opens its entry beside the sheet to read, edit or delete. The same
- * sheet prints from the PDF button.
+ * sheet prints from the Print and PDF buttons.
  */
 export function PettyCashPanel({
-  accounts,
-  accountRef,
-  sheet,
+  petty,
   from,
   to,
-  month,
-  today,
+  period,
+  filter,
+  loading,
+  onOpen,
 }: {
-  accounts: { ref: string; name: string; type: MoneyAccountType }[];
-  accountRef: string | null;
-  sheet: CashSheet | null;
+  /** Null while there is no cash account. */
+  petty: PettyCash | null;
   from: DateKey;
   to: DateKey;
-  /** The month the Expenses tab is on, kept as the days change. */
-  month: MonthKey;
-  today: DateKey;
+  /** Those days in words, for the printed sheet. */
+  period: string;
+  /** The date filter, beside Print. */
+  filter: ReactNode;
+  loading: boolean;
+  onOpen: (ref: string) => void;
 }) {
-  const router = useRouter();
-  const [loading, startLoading] = useTransition();
-  const { opening, openEntry } = useExpenseView();
-  // The days as typed, which may not make a range yet.
-  const [typed, setTyped] = useState({ from, to });
-  const [seen, setSeen] = useState({ from, to });
-  if (seen.from !== from || seen.to !== to) {
-    setSeen({ from, to });
-    setTyped({ from, to });
-  }
-  const problem = rangeProblem(typed.from, typed.to);
-
-  const go = (next: { from: string; to: string; account: string | null }) => {
-    const query = new URLSearchParams({ tab: "expenses", section: "petty-cash", month, from: next.from, to: next.to });
-    if (next.account) query.set("account", next.account);
-    startLoading(() => router.replace(`/finance?${query}`, { scroll: false }));
-  };
-  const setDays = (next: { from: string; to: string }) => {
-    setTyped(next);
-    if (rangeProblem(next.from, next.to)) return;
-    go({ ...next, account: accountRef });
-  };
-
-  if (!accountRef || !sheet) {
+  if (!petty) {
     return (
       <section style={CARD}>
+        {filter}
         <span style={{ fontSize: "12.5px", color: "var(--text-muted)" }}>
           Add a cash account named Petty cash in Finance, on the Accounts tab, and its vouchers show here as the petty cash sheet.
         </span>
@@ -75,138 +59,115 @@ export function PettyCashPanel({
     );
   }
 
-  const anyIn = sheet.inCents > 0;
+  const { accountRef, accountName, sheet } = petty;
   const vouchers = sheet.days.reduce((sum, day) => sum + day.rows.length, 0);
   const pdf = `/api/finance/accounts/${encodeURIComponent(accountRef)}/sheet?from=${from}&to=${to}`;
 
+  const table = (
+    <table style={SHEET_TABLE}>
+      <colgroup>
+        <col style={{ width: 96 }} />
+        <col style={{ width: 150 }} />
+        <col />
+        <col style={{ width: 120 }} />
+        <col style={{ width: 120 }} />
+        <col style={{ width: 120 }} />
+      </colgroup>
+      <thead>
+        <tr>
+          {COLUMNS.map((column) => (
+            <th key={column} scope="col" style={SHEET_HEAD}>
+              {column}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {sheet.days.map((day) => {
+          // What the account held going into the day, then what came in on it.
+          const beginningCents = day.endCents - day.inCents + day.outCents;
+          return (
+            <Fragment key={day.dateKey}>
+              <tr>
+                <td style={{ ...SHEET_CELL, color: SHEET_RED, fontWeight: 700 }}>{sheetDay(day.dateKey)}</td>
+                <td style={SHEET_CELL} />
+                <td style={{ ...SHEET_CELL, textAlign: "right", fontWeight: 700 }}>BALANCE</td>
+                <td style={SHEET_CELL} />
+                <td style={{ ...SHEET_AMOUNT, fontWeight: 700, fontSize: "13.5px" }}>{formatAmount(beginningCents)}</td>
+                <td style={SHEET_CELL} />
+              </tr>
+              {day.rows.map((row, index) => {
+                // Money in (a refund, a replenishment) reads in red and adds to the beginning balance.
+                const received = row.inCents > 0;
+                return (
+                  <EntryRow key={`${row.voucher}-${index}`} entryRef={row.entryRef} onOpen={onOpen}>
+                    <td style={SHEET_CELL} />
+                    <td style={{ ...SHEET_CELL, fontWeight: 700 }}>{row.voucher}</td>
+                    <td style={{ ...SHEET_TEXT, ...(received ? { color: SHEET_RED } : {}) }}>
+                      <EntryName entryRef={row.entryRef}>{row.particulars.toUpperCase()}</EntryName>
+                    </td>
+                    <td style={SHEET_AMOUNT}>{row.outCents ? formatAmount(row.outCents) : ""}</td>
+                    <td style={{ ...SHEET_AMOUNT, color: SHEET_RED }}>{received ? formatAmount(row.inCents) : ""}</td>
+                    <td style={SHEET_CELL} />
+                  </EntryRow>
+                );
+              })}
+              {/* The day's expenses, what there was to spend, and what is left. */}
+              <tr>
+                <td style={SHEET_CELL} />
+                <td style={SHEET_CELL} />
+                <td style={SHEET_CELL} />
+                <td style={SHEET_RULED}>{formatAmount(day.outCents)}</td>
+                <td style={SHEET_RULED}>{formatAmount(beginningCents + day.inCents)}</td>
+                <td style={{ ...SHEET_RULED, fontWeight: 700 }}>{formatAmount(day.endCents)}</td>
+              </tr>
+            </Fragment>
+          );
+        })}
+        {sheet.days.length === 0 && (
+          <tr>
+            <td colSpan={COLUMNS.length} style={{ ...SHEET_CELL, padding: "30px 10px", color: "#666" }}>
+              Nothing in or out of this account in these days.
+            </td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  );
+
   return (
     <section style={CARD}>
-      <h3 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "14px", fontWeight: 700 }}>Petty cash sheet</h3>
-      <div className="flex flex-wrap items-end gap-x-4 gap-y-2.5">
-        <label className="flex flex-col gap-1" style={LABEL}>
-          Account
-          <select
-            style={{ ...SELECT, width: 190, padding: "5px 30px 5px 9px" }}
-            value={accountRef}
-            onChange={(event) => go({ from, to, account: event.target.value })}
-          >
-            {accounts.map((entry) => (
-              <option key={entry.ref} value={entry.ref}>
-                {entry.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex flex-col gap-1" style={LABEL}>
-          From
-          <input style={{ ...INPUT, width: 145, padding: "5px 9px" }} type="date" value={typed.from} max={typed.to || today} onChange={(event) => setDays({ ...typed, from: event.target.value })} />
-        </label>
-        <label className="flex flex-col gap-1" style={LABEL}>
-          To
-          <input style={{ ...INPUT, width: 145, padding: "5px 9px" }} type="date" value={typed.to} min={typed.from} max={today} onChange={(event) => setDays({ ...typed, to: event.target.value })} />
-        </label>
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Quick ranges">
-          {quickRanges(today).map((range) => (
-            <Chip
-              key={range.label}
-              label={range.label}
-              active={range.from === typed.from && range.to === typed.to}
-              onClick={() => setDays({ from: range.from, to: range.to })}
-            />
-          ))}
-        </div>
-        <span className="ml-auto flex flex-wrap items-center gap-3">
-          <span role="status" style={{ fontSize: "12px", color: problem ? "var(--status-negative)" : "var(--text-muted)" }}>
-            {problem ?? (loading ? "Loading…" : `${vouchers} ${vouchers === 1 ? "voucher" : "vouchers"} · ${formatPeso(sheet.outCents)} out`)}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h3 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "14px", fontWeight: 700 }}>Petty cash sheet</h3>
+          <span role="status" style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+            {loading ? "Loading…" : `${vouchers} ${vouchers === 1 ? "voucher" : "vouchers"} · ${formatPeso(sheet.outCents)} out`}
           </span>
-          <Button size="sm" variant="secondary" icon="file-text" disabled={loading} onClick={() => window.open(pdf, "_blank", "noopener")}>
-            PDF
-          </Button>
-        </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          {filter}
+          <span className="flex items-center gap-2">
+            <PrintButton
+              title={`${accountName} sheet`}
+              period={period}
+              landscape
+              disabled={loading || sheet.days.length === 0}
+            >
+              {table}
+            </PrintButton>
+            <Button size="sm" variant="secondary" icon="file-text" disabled={loading} onClick={() => window.open(pdf, "_blank", "noopener")}>
+              PDF
+            </Button>
+          </span>
+        </div>
       </div>
 
-      <div className="overflow-x-auto" aria-busy={loading || opening} style={{ opacity: loading || opening ? 0.6 : 1 }}>
-        <table style={SHEET_TABLE}>
-          <colgroup>
-            <col style={{ width: 96 }} />
-            <col style={{ width: 150 }} />
-            <col />
-            <col style={{ width: 120 }} />
-            <col style={{ width: 120 }} />
-            <col style={{ width: 120 }} />
-          </colgroup>
-          <thead>
-            <tr>
-              {COLUMNS.map((column) => (
-                <th key={column} scope="col" style={SHEET_HEAD}>
-                  {column}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {sheet.days.map((day) => {
-              // What the account held going into the day, then what came in on it.
-              const beginningCents = day.endCents - day.inCents + day.outCents;
-              return (
-                <Fragment key={day.dateKey}>
-                  <tr>
-                    <td style={{ ...SHEET_CELL, color: SHEET_RED, fontWeight: 700 }}>{sheetDay(day.dateKey)}</td>
-                    <td style={SHEET_CELL} />
-                    <td style={{ ...SHEET_CELL, textAlign: "right", fontWeight: 700 }}>BALANCE</td>
-                    <td style={SHEET_CELL} />
-                    <td style={{ ...SHEET_AMOUNT, fontWeight: 700, fontSize: "13.5px" }}>{formatAmount(beginningCents)}</td>
-                    <td style={SHEET_CELL} />
-                  </tr>
-                  {day.rows.map((row, index) => {
-                    // Money in (a refund, a replenishment) reads in red and adds to the beginning balance.
-                    const received = row.inCents > 0;
-                    return (
-                      <EntryRow key={`${row.voucher}-${index}`} entryRef={row.entryRef} onOpen={openEntry}>
-                        <td style={SHEET_CELL} />
-                        <td style={{ ...SHEET_CELL, fontWeight: 700 }}>{row.voucher}</td>
-                        <td style={{ ...SHEET_TEXT, ...(received ? { color: SHEET_RED } : {}) }}>
-                          <EntryName entryRef={row.entryRef}>{row.particulars.toUpperCase()}</EntryName>
-                        </td>
-                        <td style={SHEET_AMOUNT}>{row.outCents ? formatAmount(row.outCents) : ""}</td>
-                        <td style={{ ...SHEET_AMOUNT, color: SHEET_RED }}>{received ? formatAmount(row.inCents) : ""}</td>
-                        <td style={SHEET_CELL} />
-                      </EntryRow>
-                    );
-                  })}
-                  {/* The day's expenses, what there was to spend, and what is left. */}
-                  <tr>
-                    <td style={SHEET_CELL} />
-                    <td style={SHEET_CELL} />
-                    <td style={SHEET_CELL} />
-                    <td style={SHEET_RULED}>{formatAmount(day.outCents)}</td>
-                    <td style={SHEET_RULED}>{formatAmount(beginningCents + day.inCents)}</td>
-                    <td style={{ ...SHEET_RULED, fontWeight: 700 }}>{formatAmount(day.endCents)}</td>
-                  </tr>
-                </Fragment>
-              );
-            })}
-            {sheet.days.length === 0 && (
-              <tr>
-                <td colSpan={COLUMNS.length} style={{ ...SHEET_CELL, padding: "30px 10px", color: "#666" }}>
-                  Nothing in or out of this account in these days.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+      <div className="overflow-x-auto" aria-busy={loading} style={{ opacity: loading ? 0.6 : 1 }}>
+        {table}
       </div>
-
-      <span style={{ fontSize: "11px", color: "var(--text-muted)", textWrap: "pretty" }}>
-        Every expense paid out of this account in Finance, on its day, with its PCV No. Click a row to see, edit or delete it. Balance is what the account holds after the day:{" "}
-        {formatPeso(sheet.startCents)} going in{anyIn ? `, ${formatPeso(sheet.inCents)} received` : ""}, {formatPeso(sheet.outCents)} out,{" "}
-        {formatPeso(sheet.endCents)} left.
-      </span>
     </section>
   );
 }
 
 /** As the shop's sheet names them. */
 const COLUMNS = ["DATE", "PCV NO.", "REQST.", "AMOUNT EXPENSE", "BEGINNING BALANCE", "RUNNING BALANCE"];
-
-const LABEL: CSSProperties = { fontSize: "11px", color: "var(--text-muted)" };

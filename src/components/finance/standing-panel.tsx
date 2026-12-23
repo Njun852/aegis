@@ -9,6 +9,7 @@ import { monthLabel } from "@/lib/finance-periods";
 import { DrillModal, type DrillRequest } from "./drill-down";
 import { MonthStepper } from "./month-stepper";
 import { OfficialNotice } from "./official-notice";
+import { PrintButton } from "./print-button";
 import { StatementSheet } from "./statement-sheet";
 import type { MonthKey, OfficialReport, StatementFigures } from "@/types";
 
@@ -43,6 +44,7 @@ export function StandingPanel({
   const month = statement.period;
   const go = (next: MonthKey) =>
     startNavigation(() => router.replace(next === currentMonth ? "/finance?tab=standing" : `/finance?tab=standing&month=${next}`, { scroll: false }));
+  const sheet = <StatementSheet statement={statement} onDrill={setDrill} />;
 
   return (
     <>
@@ -62,8 +64,17 @@ export function StandingPanel({
         )}
 
         <section style={{ ...CARD, opacity: loading ? 0.6 : 1 }}>
-          <h3 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "14px", fontWeight: 700 }}>Financial Standing Report</h3>
-          <StatementSheet statement={statement} onDrill={setDrill} />
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <h3 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "14px", fontWeight: 700 }}>Financial Standing Report</h3>
+            <PrintButton
+              title="Financial Standing Report"
+              period={`${monthLabel(month)}${month === currentMonth ? " (month still running)" : ""}`}
+              disabled={loading}
+            >
+              {sheet}
+            </PrintButton>
+          </div>
+          {sheet}
           <span style={{ fontSize: "11.5px", color: "var(--text-muted)", textWrap: "pretty" }}>
             Net Income = Sales - Total Expenses dated in {monthLabel(month)}, paid or not. Purchases / cost of sales is the costing sheet,
             filled by job orders and purchase orders. Receivables, payables and account balances are not

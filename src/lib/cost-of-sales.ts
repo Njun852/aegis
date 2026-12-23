@@ -1,3 +1,4 @@
+import type { DayRange } from "@/lib/finance-periods";
 import { bareDocNumber, sameName } from "@/lib/finance-clients";
 import { lineTotal } from "@/lib/purchasing";
 import type { BillDocument, CostingRecord, DateKey, ExpenseCategory, ExpenseRecord, JobBill, ReceiptDocument } from "@/types";
@@ -218,12 +219,12 @@ export function jobBills(
 }
 
 /**
- * A month of the costing sheet as Finance shows it, newest first: the month's
+ * Some days of the costing sheet as Finance shows it, newest first: the days'
  * purchases line by line, then each cost of sales entered as an expense,
  * such as work sent out. It adds up to the statement's cost of sales.
  */
-export function costSheetRows(purchases: CountedPurchase[], expenses: ExpenseRecord[], month: string): CostingRecord[] {
-  const bought = purchases.filter((purchase) => purchase.dateKey.startsWith(`${month}-`)).flatMap((purchase) => purchase.records);
+export function costSheetRows(purchases: CountedPurchase[], expenses: ExpenseRecord[], days: DayRange): CostingRecord[] {
+  const bought = purchases.filter((purchase) => purchase.dateKey >= days.from && purchase.dateKey <= days.to).flatMap((purchase) => purchase.records);
   const entered = expenses
     .filter((record) => record.kind === "bill" && record.section === "costing")
     .map((record): CostingRecord => ({

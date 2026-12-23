@@ -85,7 +85,7 @@ export function OverviewPanel({ overview, accountNames }: { overview: FinanceOve
       label: "Total accounts payable",
       sub: `${rowCount(standing.payable)} ${rowCount(standing.payable) === 1 ? "bill" : "bills"} still to pay, due or not`,
       cents: standing.payable.cents,
-      drill: { title: "Accounts payable", subtitle: "What is still owed on each bill today, due or not.", sections: [{ label: "Payable", figure: standing.payable, sign: 1 }], shownCents: standing.payable.cents },
+      drill: { title: "Accounts payable", subtitle: "What is still owed on each bill today, due or not.", sections: [{ label: "Payable", figure: standing.payable, sign: 1, owed: true }], shownCents: standing.payable.cents },
     },
   ];
 

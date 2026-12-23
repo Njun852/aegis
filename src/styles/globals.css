@@ -247,6 +247,13 @@ body {
   max-width: none;
 }
 
+/* A sheet waiting for the print window; it is for paper only. */
+@media not print {
+  .aegis-print-sheet {
+    display: none;
+  }
+}
+
 /*
  * Printing. On screen the app shell is a fixed-height box whose main region
  * scrolls; printed as-is, that clips every page to one screenful and prints the
@@ -257,6 +264,41 @@ body {
 @media print {
   .aegis-no-print {
     display: none !important;
+  }
+
+  /* One finance sheet printed by itself (print-button.tsx): nothing else on the
+     page prints, and the sheet takes the paper's width, not the screen's. */
+  body:has(> .aegis-print-sheet) > :not(.aegis-print-sheet) {
+    display: none !important;
+  }
+  .aegis-print-sheet {
+    /* The paper's margin, repeated on every page: @page has none. */
+    padding: 10mm;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+    color: #111;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .aegis-print-sheet table {
+    min-width: 0 !important;
+    max-width: none !important;
+  }
+  .aegis-print-sheet th {
+    position: static !important;
+  }
+  .aegis-print-sheet tr {
+    break-inside: avoid;
+  }
+  .aegis-print-sheet td {
+    line-height: 1.25;
+  }
+  .aegis-print-sheet .overflow-x-auto {
+    overflow: visible;
+  }
+  /* The dotted lines say an amount opens; on paper nothing does. */
+  .aegis-print-sheet button {
+    text-decoration: none !important;
   }
 
   .aegis-shell,

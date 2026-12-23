@@ -5,10 +5,11 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { figureRowsAction } from "@/app/actions/finance";
 import { Modal } from "@/components/forms/form-kit";
 import { Button, Icon } from "@/components/ui";
+import { expenseHref } from "@/lib/expenses";
 import { formatMoney, formatSignedMoney } from "@/lib/format";
 import { formatQuoteDay } from "@/lib/quotations";
 import { rowCount } from "@/lib/figure-rows";
-import type { Figure, SourceRow } from "@/types";
+import type { ExpenseSection, Figure, SourceRow } from "@/types";
 
 /** Rows drawn at a time in one section; a bank balance can be thousands. */
 const SHOW_STEP = 200;
@@ -21,6 +22,10 @@ export interface DrillSection {
   label: string;
   figure: Figure;
   sign: 1 | -1;
+  /** For expenses: the section they are in, so a row opens beside its own sheet. */
+  section?: ExpenseSection;
+  /** The rows are bills still owed, which open in Payables. Any other bill is an expense, and opens in Expenses. */
+  owed?: boolean;
 }
 
 export interface DrillRequest {
@@ -32,9 +37,9 @@ export interface DrillRequest {
 }
 
 /** Where a row's record lives, so every line opens the record itself. */
-export function rowHref(row: SourceRow): string | null {
+export function rowHref(row: SourceRow, { section, owed = false }: Pick<DrillSection, "section" | "owed"> = {}): string | null {
   if (row.kind === "invoice") return `/finance?tab=receivables&invoice=${encodeURIComponent(row.ref)}`;
-  if (row.kind === "bill") return `/finance?tab=payables&bill=${encodeURIComponent(row.ref)}`;
+  if (row.kind === "bill") return owed ? `/finance?tab=payables&bill=${encodeURIComponent(row.ref)}` : expenseHref(row.ref, row.dateKey, section);
   if (row.kind === "purchase") {
     return row.ref.startsWith("GR-") ? `/suppliers/receipts/${encodeURIComponent(row.ref)}` : `/quotations/jobs/${encodeURIComponent(row.ref.split(" ")[0])}`;
   }
@@ -126,7 +131,7 @@ export function DrillModal({
               <div style={{ padding: "10px 12px", fontSize: "12px", color: "var(--text-muted)" }}>No records.</div>
             )}
             {(rowsOf(section.figure) ?? []).slice(0, shown[section.label] ?? SHOW_STEP).map((row) => {
-              const href = rowHref(row);
+              const href = rowHref(row, section);
               const account = row.accountRef ? accountNames[row.accountRef] : undefined;
               const label = (
                 <span className="flex min-w-0 flex-1 flex-col leading-tight">

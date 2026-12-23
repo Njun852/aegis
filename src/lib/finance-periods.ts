@@ -1,5 +1,5 @@
 import { manilaDateKey } from "@/lib/booking-slots";
-import { isDateKey } from "@/lib/quotations";
+import { formatQuoteDay, isDateKey } from "@/lib/quotations";
 import type { DateKey, MonthKey } from "@/types";
 
 /**
@@ -47,6 +47,31 @@ export function monthDays(month: MonthKey): { first: DateKey; last: DateKey } {
   const [year, index] = month.split("-").map(Number);
   const last = new Date(Date.UTC(year, index, 0)).getUTCDate();
   return { first: `${month}-01`, last: `${month}-${String(last).padStart(2, "0")}` };
+}
+
+/** Some days, both ends included. */
+export interface DayRange {
+  from: DateKey;
+  to: DateKey;
+}
+
+/** The month these days are all of, or all of so far while it runs; null for any other days. */
+export function monthOfRange({ from, to }: DayRange, today: DateKey): MonthKey | null {
+  const month = monthOfDay(from);
+  if (from !== monthDays(month).first) return null;
+  return to === monthDays(month).last || (to === today && inMonth(to, month)) ? month : null;
+}
+
+/** Every month the days touch, in order. */
+export function monthsOfRange({ from, to }: DayRange): MonthKey[] {
+  const months: MonthKey[] = [];
+  for (let month = monthOfDay(from); month <= monthOfDay(to); month = addMonths(month, 1)) months.push(month);
+  return months;
+}
+
+/** "Dec 23, 2026", "Dec 21, 2026 to Dec 23, 2026". */
+export function rangeLabel({ from, to }: DayRange): string {
+  return from === to ? formatQuoteDay(from) : `${formatQuoteDay(from)} to ${formatQuoteDay(to)}`;
 }
 
 /**

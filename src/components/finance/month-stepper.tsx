@@ -9,11 +9,14 @@ export function MonthStepper({
   month,
   firstMonth,
   currentMonth,
+  label = monthLabel(month),
   onGo,
 }: {
   month: MonthKey;
   firstMonth: MonthKey;
   currentMonth: MonthKey;
+  /** What is shown, when it is not the whole month. */
+  label?: string;
   onGo: (month: MonthKey) => void;
 }) {
   return (
@@ -23,7 +26,7 @@ export function MonthStepper({
       </Button>
       {/* On a phone the month takes its own line, so its buttons stay together. */}
       <strong className="order-first w-full sm:order-none sm:w-auto sm:text-center" style={{ fontFamily: "var(--font-display)", fontSize: "16px", minWidth: 150 }}>
-        {monthLabel(month)}
+        {label}
       </strong>
       <Button size="sm" variant="secondary" iconRight="arrow-right" disabled={month >= currentMonth} onClick={() => onGo(addMonths(month, 1))}>
         Later
