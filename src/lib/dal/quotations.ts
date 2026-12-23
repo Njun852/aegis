@@ -742,12 +742,18 @@ export async function clearQuoteResponse(ref: string, reason: string): Promise<v
 /** A quotation the email reader can match a purchase order to. */
 export interface OpenQuoteForPo {
   ref: string;
+  /** The number the shop typed in, which is the one printed on the customer's copy. "" when none. */
+  quoteNumber: string;
   customer: string;
   company: string;
   email: string;
   plate: string;
   makeModel: string;
   totalCents: number;
+  partsCents: number;
+  laborCents: number;
+  /** What the customer was quoted, line by line. Selling prices only: these go to the AI. */
+  lines: Pick<QuoteLine, "section" | "description" | "qty" | "unitPriceCents">[];
   /** "2026-11-20" */
   quoteDate: string;
   createdAt: Date;
@@ -763,17 +769,26 @@ export async function listQuotationsAwaitingAnswer(limit = 60): Promise<OpenQuot
     .sort({ updatedAt: -1 })
     .limit(limit)
     .toArray();
-  return docs.map((doc) => ({
-    ref: doc.ref,
-    customer: doc.billTo.name,
-    company: doc.billTo.company,
-    email: doc.billTo.email,
-    plate: doc.vehicle.plate,
-    makeModel: doc.vehicle.makeModel,
-    totalCents: quoteTotals(doc.lines, doc.discountCents).totalCents,
-    quoteDate: doc.quoteDate,
-    createdAt: doc.createdAt,
-  }));
+  return docs.map((doc) => {
+    const totals = quoteTotals(doc.lines, doc.discountCents);
+    return {
+      ref: doc.ref,
+      quoteNumber: doc.quoteNumber?.trim() ?? "",
+      customer: doc.billTo.name,
+      company: doc.billTo.company,
+      email: doc.billTo.email,
+      plate: doc.vehicle.plate,
+      makeModel: doc.vehicle.makeModel,
+      totalCents: totals.totalCents,
+      partsCents: totals.partsCents,
+      laborCents: totals.laborCents,
+      lines: doc.lines
+        .filter((line) => !isBlankLine(line))
+        .map(({ section, description, qty, unitPriceCents }) => ({ section, description, qty, unitPriceCents })),
+      quoteDate: doc.quoteDate,
+      createdAt: doc.createdAt,
+    };
+  });
 }
 
 // ---- Revisions -------------------------------------------------------------------

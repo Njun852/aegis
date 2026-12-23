@@ -2106,6 +2106,28 @@ kept when changing section, in each sheet's heading beside Print.
 
 Check: `npm run finance:check`.
 
+## Approvals by email with no quotation number (23 Dec 2026)
+
+Customers rarely give the quotation number, so the email reader
+(`src/lib/ai/po-approval.ts`, prompt and rules in `po-approval-prompt.ts`) also
+matches on what the email or its attached PO describes: the unit, the prices,
+and the parts and labor. Only quotations waiting for an answer are considered.
+
+- **The AI suggests, the text decides** (`matchQuotations`): in order, a quotation
+  number (the QT ref, or the shop's own number printed on the customer's copy);
+  the content (`matchContent`, `po-content-match.ts`); then the sender.
+- **Content** needs two kinds of evidence that agree, and a clear lead over every
+  other waiting quotation. A plate alone or a total alone is not enough from an
+  unknown address. A sender with several quotations waiting needs the content too.
+- **Left for a person,** with the likely quotations named on the email: two that
+  fit alike, another plate or total than the quotation's, or only part of the work
+  or another price agreed to (even when the quotation number is given).
+- The quotation's answer and the email both say what it was matched on.
+- Version 3 of the prompt reads the last 14 days' mail once more, except mail that
+  already approved a quotation. Mail read before is never approved on its sender alone.
+
+Check: `npm run po:check`.
+
 ## Known issue
 
 The booking drawer's timeline (`bookingTimeline`, `src/lib/bookings.ts`) shows

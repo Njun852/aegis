@@ -524,6 +524,10 @@ export async function applyTriage(
  * newest first. Only mail received in the last `days` days: an approval older
  * than that is not news, and reading the backlog on first switch-on would
  * spend the budget on nothing.
+ *
+ * Mail that already approved a quotation is never read again, whatever the
+ * version: its quotation is no longer waiting, so a second reading could only
+ * pin the same approval on another one.
  */
 export async function listPoScanCandidates(
   version: number,
@@ -536,6 +540,7 @@ export async function listPoScanCandidates(
       aiPromptVersion: { $ne: null },
       category: { $nin: ["Spam", "Marketing"] },
       "poScan.version": { $ne: version },
+      "poScan.outcome": { $ne: "applied" },
       receivedAt: { $gte: new Date(Date.now() - days * 86_400_000) },
     })
     .sort({ receivedAt: -1 })

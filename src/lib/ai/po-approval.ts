@@ -10,7 +10,6 @@ import {
 } from "@/lib/dal/quotations";
 import { InputError } from "@/lib/dal/refs";
 import { quoteAnsweredText } from "@/lib/owner-alerts";
-import { formatPeso } from "@/lib/quotations";
 import { createHash } from "node:crypto";
 import { tokensUsedThisMonth } from "@/lib/dal/ai";
 import { readMailAttachment } from "@/lib/mail/ingest";
@@ -30,7 +29,8 @@ import {
   PO_ATTACHMENT_PAGES,
   PO_ATTACHMENT_SCHEMA,
   PO_ATTACHMENTS_PER_RUN,
-  confirmedRefs,
+  matchQuotations,
+  mentionsOpenQuote,
   mergePoReads,
   mightBeApproval,
   parsePoAttachment,
@@ -38,6 +38,7 @@ import {
   pickPoAttachment,
   shouldReadPoAttachment,
   toPoMessageInput,
+  toPoQuoteInput,
   type PoAttachmentRead,
   type PoMessageInput,
   type PoQuoteInput,
@@ -50,13 +51,16 @@ import type { AiFailure, MailAttachmentInfo, MailMessageDocument, MailPoScan } f
  * purchase order) and records those quotations as Approved.
  *
  * It never makes a job order: an Approved quotation waits for staff to
- * decide. An approval the reader cannot tie to one open quotation with
- * certainty is marked on the email for a person to record by hand.
+ * decide. Customers often give no quotation number, so the email is also
+ * matched on the unit, the prices and the parts and labor it lists
+ * (`matchQuotations`). An approval that cannot be tied to one open quotation
+ * with certainty is marked on the email for a person to record by hand.
  *
  * Spend: runs after triage, once per email ever (`poScan.version`), only on
  * mail from the last two weeks, only while some quotation is waiting for an
  * answer, and only on mail whose words (or attachment names) suggest an
- * approval. Everything else is marked read without a model call.
+ * approval or that names a waiting quotation's plate, number or total.
+ * Everything else is marked read without a model call.
  *
  * Attachments: the filenames always go with the text. The file itself (one
  * PDF or photo per email, the first pages of a PDF) is opened only when the
@@ -99,21 +103,16 @@ export async function scanPurchaseOrders(businessName: string): Promise<PoScanRe
   const toRead: MailMessageDocument[] = [];
   for (const doc of candidates) {
     const filenames = (doc.attachments ?? []).filter((file) => !file.inline).map((file) => file.filename);
-    if (mightBeApproval(doc.subject, doc.body.join("\n"), filenames)) toRead.push(doc);
+    const body = doc.body.join("\n");
+    const worthReading =
+      mightBeApproval(doc.subject, body, filenames) ||
+      mentionsOpenQuote(`${doc.subject}\n${body.slice(0, 4_000)}`, open);
+    if (worthReading) toRead.push(doc);
     else await mark(doc, NOT_APPROVAL);
   }
   if (toRead.length === 0) return IDLE;
 
-  const quotes: PoQuoteInput[] = open.map((quote) => ({
-    ref: quote.ref,
-    customer: quote.customer,
-    company: quote.company,
-    email: quote.email,
-    plate: quote.plate,
-    vehicle: quote.makeModel,
-    total: formatPeso(quote.totalCents),
-    date: quote.quoteDate,
-  }));
+  const quotes: PoQuoteInput[] = open.map(toPoQuoteInput);
   const report: PoScanReport = { approved: [], review: 0, stoppedBecause: null };
   let attachmentsRead = 0;
 
@@ -147,8 +146,8 @@ export async function scanPurchaseOrders(businessName: string): Promise<PoScanRe
     for (const doc of batch) {
       const input = toPoMessageInput(doc);
       let read: PoRead | null = result.data.find((entry) => entry.id === doc.messageId) ?? null;
-      // Where a quotation number may be found: the text, the filenames, and
-      // what was copied off an attachment if one is opened.
+      // Where a quotation number, unit, price or part may be found: the text,
+      // the filenames, and what was copied off an attachment if one is opened.
       let evidence = `${input.body}\n${input.attachments.join("\n")}`;
       let fromFile = false;
 
@@ -173,7 +172,12 @@ export async function scanPurchaseOrders(businessName: string): Promise<PoScanRe
         await mark(doc, NOT_APPROVAL);
         continue;
       }
-      const refs = confirmedRefs({ ...input, body: evidence, receivedAt: doc.receivedAt }, read, open);
+      const { refs, basis, closest } = matchQuotations(
+        { ...input, body: evidence, receivedAt: doc.receivedAt, reread: Boolean(doc.poScan) },
+        read,
+        open,
+      );
+      const matchedOn = basis ? ` No quotation number was given; matched on ${basis}.` : "";
       const applied: string[] = [];
       for (const ref of refs) {
         const quote = open.find((entry) => entry.ref === ref);
@@ -186,7 +190,7 @@ export async function scanPurchaseOrders(businessName: string): Promise<PoScanRe
               at: doc.receivedAt,
               customerName,
               method: "Purchase order",
-              note: fromFile ? `${read.reason} (read from the attached ${file?.filename ?? "file"})` : read.reason,
+              note: `${read.reason}${fromFile ? ` (read from the attached ${file?.filename ?? "file"})` : ""}${matchedOn}`,
               approvedLineIds: [],
               approvedDiscountCents: 0,
               poNumber: read.poNumber || undefined,
@@ -218,7 +222,7 @@ export async function scanPurchaseOrders(businessName: string): Promise<PoScanRe
           poNumber: read.poNumber,
           company: read.company,
           quotationRefs: applied,
-          note: `${po}${read.company ? ` from ${read.company}` : ""}: ${applied.join(", ")} marked Approved. Make the job order from the quotation when ready.`,
+          note: `${po}${read.company ? ` from ${read.company}` : ""}: ${applied.join(", ")} marked Approved.${matchedOn} Make the job order from the quotation when ready.`,
         });
       } else {
         report.review += 1;
@@ -227,9 +231,11 @@ export async function scanPurchaseOrders(businessName: string): Promise<PoScanRe
           poNumber: read.poNumber,
           company: read.company,
           quotationRefs: [],
-          note: `${po}${read.company ? ` from ${read.company}` : ""} could not be matched to one quotation waiting for an answer. Open the quotation and record the approval by hand${
-            read.quotationRefs.length ? ` (the AI thought: ${read.quotationRefs.join(", ")})` : ""
-          }.`,
+          note: `${po}${read.company ? ` from ${read.company}` : ""} ${
+            read.wholeQuotation
+              ? "could not be matched to one quotation waiting for an answer"
+              : "seems to agree to only part of a quotation, or to a different price"
+          }. Open the quotation and record the approval by hand${closest.length ? ` (it may be ${closest.join(", ")})` : ""}.`,
         });
       }
     }
@@ -279,7 +285,7 @@ async function readPoAttachment(
     input: JSON.stringify({ openQuotations: quotes, email: input, attachment: filename }),
     ...(isPdf ? { files: [{ filename, dataUrl }] } : { images: [dataUrl] }),
     timeoutMs: ATTACHMENT_TIMEOUT_MS,
-    maxOutputTokens: 700,
+    maxOutputTokens: 1_000,
     schemaName: "po_attachment",
     schema: PO_ATTACHMENT_SCHEMA as unknown as Record<string, unknown>,
     parse: (raw) => parsePoAttachment(raw, doc.messageId),

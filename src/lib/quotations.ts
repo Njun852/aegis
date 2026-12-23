@@ -506,6 +506,16 @@ function stemMatch(a: string, b: string): boolean {
   return short.length >= 4 && long.startsWith(short) && long.length - short.length <= 3;
 }
 
+/** The words that say what a line is, for finding it in a customer's own text. */
+export function descriptionWords(description: string): Set<string> {
+  return words(descriptionKey(description));
+}
+
+/** The same word, allowing for its ending: "injector" and "injectors". */
+export function sameWord(a: string, b: string): boolean {
+  return a === b || stemMatch(a, b);
+}
+
 let lineCounter = 0;
 
 /** A key for a new editor row. Unique within a session, which is all a row key needs. */

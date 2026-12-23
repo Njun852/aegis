@@ -1,5 +1,15 @@
 import { clip } from "@/lib/format";
+import { plateKey } from "@/lib/fleet";
+import { formatPeso } from "@/lib/quotations";
 import type { MailAttachmentInfo } from "@/types";
+import {
+  CLEAR_LEAD,
+  amountsIn,
+  matchContent,
+  mentionsPlate,
+  statedAmount,
+  type QuoteContentForMatch,
+} from "./po-content-match";
 
 /**
  * What the purchase-order reader asks the model, and the checks its answer
@@ -19,14 +29,16 @@ import type { MailAttachmentInfo } from "@/types";
  * Bump when the prompt or the rules change: every recent email is read again.
  * v2: attachment filenames go with the text, and a PO attached as a PDF or
  * photo is opened when the text leaves the approval unclear.
+ * v3: an email that gives no quotation number is matched on the unit, the
+ * prices and the parts and labor it lists.
  */
-export const PO_PROMPT_VERSION = 2;
+export const PO_PROMPT_VERSION = 3;
 
 /** Emails per request. */
 export const PO_BATCH_SIZE = 5;
 
-/** Characters of each email's text sent to the model. POs put the number near the top. */
-export const PO_BODY_BUDGET = 1_200;
+/** Characters of each email's text sent to the model: room for a list of parts and labor with prices. */
+export const PO_BODY_BUDGET = 2_500;
 
 /** Open quotations listed to the model per request, newest first. */
 export const PO_MAX_QUOTES = 40;
@@ -34,7 +46,10 @@ export const PO_MAX_QUOTES = 40;
 /** Only mail this recent is read; older approvals are not news. */
 export const PO_LOOKBACK_DAYS = 14;
 
-export const PO_TOKENS_PER_MESSAGE = 160;
+/** Lines of each open quotation shown to the model. All of them are compared in `matchContent`. */
+export const PO_MAX_QUOTE_LINES = 10;
+
+export const PO_TOKENS_PER_MESSAGE = 200;
 
 export type PoConfidence = "high" | "medium" | "low";
 
@@ -45,6 +60,12 @@ export interface PoRead {
   poNumber: string;
   company: string;
   quotationRefs: string[];
+  /** The plate the approved work is for, as written, or "". */
+  plate: string;
+  /** The total approved, as written, or "". */
+  total: string;
+  /** False when only some of the work, or another price, is agreed to. */
+  wholeQuotation: boolean;
   confidence: PoConfidence;
   reason: string;
 }
@@ -63,32 +84,62 @@ export interface PoMessageInput {
 /** What the model is shown of one open quotation. */
 export interface PoQuoteInput {
   ref: string;
+  quoteNumber: string;
   customer: string;
   company: string;
   email: string;
   plate: string;
   vehicle: string;
+  parts: string;
+  labor: string;
   total: string;
+  /** "Brake pads x2 @ ₱ 1,750.00" */
+  lines: string[];
   date: string;
+}
+
+export function toPoQuoteInput(quote: PoQuoteCandidate & { quoteDate: string }): PoQuoteInput {
+  return {
+    ref: quote.ref,
+    quoteNumber: quote.quoteNumber,
+    customer: quote.customer,
+    company: quote.company,
+    email: quote.email,
+    plate: quote.plate,
+    vehicle: quote.makeModel,
+    parts: formatPeso(quote.partsCents),
+    labor: formatPeso(quote.laborCents),
+    total: formatPeso(quote.totalCents),
+    lines: quote.lines
+      .slice(0, PO_MAX_QUOTE_LINES)
+      .map(
+        (line) =>
+          `${clip(line.description, 60)} x${line.qty}${line.unitPriceCents === null ? "" : ` @ ${formatPeso(line.unitPriceCents)}`}`,
+      ),
+    date: quote.quoteDate,
+  };
 }
 
 export const PO_INSTRUCTIONS = `You read emails sent to a car-service shop and decide whether each one is a customer approving one of the shop's quotations.
 
 Each email lists its attachment filenames; a filename such as "PO_2026-0145.pdf" or "Purchase Order 4500012.pdf" is part of what the email says. The files themselves are read separately.
 
-An approval is: the customer sends or attaches a purchase order (PO) for the work, or clearly says the quotation is approved / accepted / "go signal" / "please proceed" with the work quoted. A PO number on its own, in reply to a quotation, counts.
+An approval is: the customer sends or attaches a purchase order (PO) for the work, or clearly says the quotation is approved / accepted / "go signal" / "please proceed" with the work quoted. A PO number on its own, in reply to a quotation, counts. Telling the shop to go ahead with only part of the work ("approve only the brake pads for now") is still an approval, with those words in limits.
 
 NOT an approval: asking a question about a quotation, asking for a discount or a new quote, a supplier's quotation or PO to the shop, an invoice or payment notice, a decline, "we will get back to you", newsletters, or anything uncertain.
 
 For each email return:
-- isApproval: true only for a clear approval as described.
+- isApproval: true only for a clear approval as described, of all or part of the work.
 - poNumber: the purchase order number exactly as written in the text or an attachment's filename (e.g. "PO-2026-0145", "4500012345"), or "" if none is given.
 - company: the customer company or person approving, as written, or "".
-- quotationRefs: refs from the OPEN QUOTATIONS list that this email approves. Use only refs in that list. Match on a ref written in the email, or on the sender's email address / company name / plate / vehicle / amount matching exactly one open quotation. If it could be more than one quotation and nothing in the email singles it out, return [].
-- confidence: "high" when a quotation ref or PO for an exact listed quotation is written; "medium" when matched only by sender, company, plate or amount; "low" when unsure.
+- quotationRefs: refs from the OPEN QUOTATIONS list that this email approves. Use only refs in that list. Customers often give no quotation number. Then compare what the email does say with each open quotation: the unit (plate, make and model), the prices (total, parts, labor, line prices) and the parts and labor listed, as well as the sender and company. Wording may differ ("brake pad replacement" and "Replace brake pads"). Return the one quotation that fits. If it could be more than one and nothing singles one out, return [].
+- plate: the plate number of the unit the approved work is for, as written in the email, or "" if none or several.
+- total: the total amount the customer is approving, as written in the email, or "" if no total is written. Never add prices up yourself.
+- limits: the customer's own words, copied from the email, that hold some of the quoted work back or change its price: "only the brake pads", "rotor next month", "except the labor", "approved at 12,000" when 14,000 was quoted. "" when there are none, which is usual. A customer listing the parts, labor and prices they approve is not a limit, even if worded differently or without a total.
+- confidence: how sure you are that this is an approval and of the quotation: "high" when a quotation number is written, or the unit and the prices or work match exactly one quotation; "medium" when matched on less; "low" only when unsure it is an approval at all. Being unsure which quotation is not "low": return [] for quotationRefs.
 - reason: one short sentence on what you read.
 
-Never invent a ref, PO number or company. Answer for every email id you were given.`;
+Never invent a ref, PO number, company, plate or amount, and never copy a plate or total from the OPEN QUOTATIONS list that the email does not contain. Answer for every email id you were given.`;
 
 export const PO_SCHEMA = {
   type: "object",
@@ -103,10 +154,24 @@ export const PO_SCHEMA = {
           poNumber: { type: "string" },
           company: { type: "string" },
           quotationRefs: { type: "array", items: { type: "string" } },
+          plate: { type: "string" },
+          total: { type: "string" },
+          limits: { type: "string" },
           confidence: { type: "string", enum: ["high", "medium", "low"] },
           reason: { type: "string" },
         },
-        required: ["id", "isApproval", "poNumber", "company", "quotationRefs", "confidence", "reason"],
+        required: [
+          "id",
+          "isApproval",
+          "poNumber",
+          "company",
+          "quotationRefs",
+          "plate",
+          "total",
+          "limits",
+          "confidence",
+          "reason",
+        ],
         additionalProperties: false,
       },
     },
@@ -121,7 +186,7 @@ export const PO_SCHEMA = {
  * not about a quotation.
  */
 const APPROVAL_HINT =
-  /\b(purchase\s+order|approv\w*|accept\w*|go\s+signal|proceed|confirm\w*|qt[-\s]?\d{3,}|quot\w*|estimate)\b/i;
+  /\b(purchase\s+order|approv\w*|accept\w*|go\s+signal|go\s+ahead|push\s+through|i?tuloy|proceed|confirm\w*|qt[-\s]?\d{3,}|quot\w*|estimate)\b/i;
 
 /**
  * "PO" as a purchase order: written in capitals ("Our PO is attached"), or
@@ -188,6 +253,12 @@ export function parsePoBatch(raw: unknown, sent: Set<string>): PoRead[] | null {
       quotationRefs: Array.isArray(entry.quotationRefs)
         ? [...new Set(entry.quotationRefs.map((ref) => text(ref, 20).toUpperCase()).filter(Boolean))].slice(0, 5)
         : [],
+      plate: text(entry.plate, 20),
+      total: text(entry.total, 40),
+      // The model quotes what limits the approval rather than judging whether
+      // it is whole: asked for a verdict, it doubted plain itemised approvals.
+      // Missing reads as limited, so a person looks.
+      wholeQuotation: typeof entry.limits === "string" && /^\W*(none|n\/a)?\W*$/i.test(entry.limits),
       confidence,
       reason: text(entry.reason, 240),
     });
@@ -231,8 +302,30 @@ function mentionsRef(haystack: string, ref: string): boolean {
   return new RegExp(`\\bqt[-\\s#]?${digits}\\b`, "i").test(haystack);
 }
 
-export interface PoQuoteCandidate {
+/** Letters and digits with whatever is typed between them, as a pattern: "AB-014" also finds "AB 014". */
+function loosely(value: string): string {
+  return (value.match(/[a-z]+|\d+/gi) ?? []).join("[\\s./#-]*");
+}
+
+/**
+ * The shop's own quotation number, the one on the customer's copy. It is free
+ * form, so a bare number ("1023") counts only when it follows "quotation" or
+ * the like, and one that is really the plate does not count at all.
+ */
+function mentionsQuoteNumber(haystack: string, quote: Pick<PoQuoteCandidate, "quoteNumber" | "plate">): boolean {
+  const compact = plateKey(quote.quoteNumber);
+  if (compact.length < 3 || !/\d/.test(compact) || compact === plateKey(quote.plate)) return false;
+  const lead =
+    /^\d+$/.test(compact) || compact.length < 5
+      ? "\\b(?:quot(?:e|ation)s?|qtn|estimate)\\s*(?:no\\b|number|ref)?[\\s.:#-]*"
+      : "(?<![a-z0-9])";
+  return new RegExp(`${lead}${loosely(quote.quoteNumber)}(?![a-z0-9]|[/-][a-z0-9])`, "i").test(haystack);
+}
+
+export interface PoQuoteCandidate extends QuoteContentForMatch {
   ref: string;
+  /** The number on the customer's copy, or "". */
+  quoteNumber: string;
   customer: string;
   company: string;
   email: string;
@@ -241,47 +334,125 @@ export interface PoQuoteCandidate {
 }
 
 /**
- * The quotations an email may be recorded against: the model's picks, each
- * confirmed by something checkable in the email itself, so a model that
- * guesses cannot approve a quotation on its own say-so.
- *
- * A pick stands when the email names its ref, or comes from the quotation's
- * own address, or from the same company domain, or names the quotation's
- * company. Refs the email names outright stand even if the model missed them.
+ * Whether an email with none of the usual approval words is still worth
+ * reading, because it names the plate, the number or the total of a waiting
+ * quotation ("Paki gawa na po ABC 1234").
  */
-export function confirmedRefs(
-  message: PoMessageInput & { receivedAt: Date },
+export function mentionsOpenQuote(text: string, open: PoQuoteCandidate[]): boolean {
+  const amounts = amountsIn(text);
+  return open.some(
+    (quote) =>
+      mentionsPlate(text, quote.plate) ||
+      mentionsRef(text, quote.ref) ||
+      mentionsQuoteNumber(text, quote) ||
+      amounts.has(quote.totalCents),
+  );
+}
+
+export interface PoMatch {
+  /** The quotations to record as Approved. */
+  refs: string[];
+  /** What tied the email to the quotation when it gave no number, for staff to check. "" when it did. */
+  basis: string;
+  /** When nothing is to be recorded: the quotations it may be about, best first. */
+  closest: string[];
+}
+
+/**
+ * The quotations an email may be recorded against. The model says whether it
+ * is an approval; which quotation it approves has to be borne out by
+ * something checkable in the email itself, so a model that guesses cannot
+ * approve a quotation on its own say-so. In order:
+ *
+ * 1. The email gives a quotation number (AEGIS's ref or the shop's own).
+ * 2. It describes one: the unit, the prices, the parts and labor
+ *    (`matchContent`), clearly better than any other waiting quotation.
+ * 3. It comes from the quotation's own address, the same company domain, or
+ *    names its company, and the model picked that one.
+ *
+ * Nothing is recorded when the email agrees to only part of the work or to
+ * another price, or (without a quotation number) gives a plate or total that
+ * is not the quotation's.
+ *
+ * `reread` is an email an earlier version already looked at. Staff may have
+ * recorded it by hand since, which leaves the sender's *other* quotation the
+ * only one waiting, so who sent it is no longer enough.
+ */
+export function matchQuotations(
+  message: PoMessageInput & { receivedAt: Date; reread?: boolean },
   read: PoRead,
   open: PoQuoteCandidate[],
-): string[] {
-  if (!read.isApproval || read.confidence === "low") return [];
+): PoMatch {
+  const none = (closest: string[]): PoMatch => ({ refs: [], basis: "", closest: [...new Set(closest)].slice(0, 3) });
+  if (!read.isApproval) return none([]);
   const haystack = `${message.subject}\n${message.body}`;
-  const sender = message.email.trim().toLowerCase();
-  const senderDomain = domainOf(sender);
-  const senderText = fold(`${message.from} ${haystack}`);
   const eligible = open.filter((quote) => quote.createdAt.getTime() <= message.receivedAt.getTime());
+  const picked = (quote: PoQuoteCandidate) => read.quotationRefs.includes(quote.ref);
 
   // The email names quotations: only those count. Where it names several, only
   // the ones the model read as approved ("QT-1004 approved, QT-1005 still
   // under review"); one named on its own stands even if the model missed it.
-  const mentioned = eligible.filter((quote) => mentionsRef(haystack, quote.ref)).map((quote) => quote.ref);
+  const mentioned = eligible.filter((quote) => mentionsRef(haystack, quote.ref) || mentionsQuoteNumber(haystack, quote));
   if (mentioned.length > 0) {
-    const agreed = mentioned.filter((ref) => read.quotationRefs.includes(ref));
-    if (agreed.length > 0) return agreed;
-    return mentioned.length === 1 ? mentioned : [];
+    const refs = mentioned.map((quote) => quote.ref);
+    if (read.confidence === "low" || !read.wholeQuotation) return none(refs);
+    const agreed = mentioned.filter(picked).map((quote) => quote.ref);
+    if (agreed.length > 0) return { refs: agreed, basis: "", closest: [] };
+    return mentioned.length === 1 ? { refs, basis: "", closest: [] } : none(refs);
   }
 
-  const picks = eligible.filter((quote) => read.quotationRefs.includes(quote.ref));
-  // Matched on who sent it, not a ref: it must point at exactly one quotation.
-  if (picks.length !== 1) return [];
-  const quote = picks[0];
-  const quoteEmail = quote.email.trim().toLowerCase();
-  const company = fold(quote.company);
-  const vouched =
-    (quoteEmail !== "" && quoteEmail === sender) ||
-    (quoteEmail !== "" && senderDomain !== "" && !SHARED_DOMAINS.has(senderDomain) && domainOf(quoteEmail) === senderDomain) ||
-    (company.length >= 4 && ` ${senderText} `.includes(` ${company} `));
-  return vouched ? [quote.ref] : [];
+  const scored = eligible
+    .map((quote) => ({ quote, match: matchContent(haystack, quote) }))
+    .sort((a, b) => b.match.score - a.match.score);
+  const picks = scored.filter(({ quote }) => picked(quote));
+  const review = none([...picks, ...scored.filter(({ match }) => match.score >= 3)].map(({ quote }) => quote.ref));
+  if (read.confidence === "low" || !read.wholeQuotation || picks.length > 1) return review;
+
+  // Another car, or another amount, is another quotation or another deal.
+  // Only as far as the email really says so: the model sometimes fills these
+  // in from the quotation it has in mind.
+  const statedPlate = mentionsPlate(haystack, read.plate) ? plateKey(read.plate) : "";
+  const readTotal = statedAmount(read.total);
+  const statedTotal = readTotal !== null && amountsIn(haystack).has(readTotal) ? readTotal : null;
+  const possible = scored.filter(({ quote, match }) => {
+    const otherPlate = statedPlate !== "" && plateKey(quote.plate) !== "" && statedPlate !== plateKey(quote.plate);
+    const otherTotal = statedTotal !== null && Math.abs(statedTotal - quote.totalCents) >= 100;
+    return !(otherPlate && !match.plateSeen) && !otherTotal;
+  });
+  const pick = possible.find(({ quote }) => picked(quote));
+  if (picks.length === 1 && !pick) return review;
+
+  const [best, next] = possible;
+  if (best?.match.strong && best.match.score - (next?.match.score ?? 0) >= CLEAR_LEAD) {
+    // The words point at one quotation and the model at another: a person decides.
+    if (pick && pick !== best) return review;
+    return { refs: [best.quote.ref], basis: best.match.basis, closest: [] };
+  }
+  // Two units described alike ("ABC 1234 approved, XYZ 5678 to follow"): the
+  // model read which one is approved, and that one's plate is there.
+  if (pick?.match.strong && pick.match.plateSeen) {
+    return { refs: [pick.quote.ref], basis: pick.match.basis, closest: [] };
+  }
+
+  if (!pick || message.reread) return review;
+  const sender = message.email.trim().toLowerCase();
+  const senderDomain = domainOf(sender);
+  const senderText = ` ${fold(`${message.from} ${haystack}`)} `;
+  const vouched = (quote: PoQuoteCandidate) => {
+    const quoteEmail = quote.email.trim().toLowerCase();
+    const company = fold(quote.company);
+    return (
+      (quoteEmail !== "" && quoteEmail === sender) ||
+      (quoteEmail !== "" && senderDomain !== "" && !SHARED_DOMAINS.has(senderDomain) && domainOf(quoteEmail) === senderDomain) ||
+      (company.length >= 4 && senderText.includes(` ${company} `))
+    );
+  };
+  if (!vouched(pick.quote)) return review;
+  // A customer with several quotations waiting: who sent it does not say
+  // which, so what the email describes has to.
+  const rivals = possible.filter((entry) => entry !== pick && vouched(entry.quote));
+  if (rivals.some((rival) => pick.match.score - rival.match.score < CLEAR_LEAD)) return review;
+  return { refs: [pick.quote.ref], basis: ["the sender", pick.match.basis].filter(Boolean).join(", "), closest: [] };
 }
 
 // ---- Attachments -------------------------------------------------------------------
@@ -352,10 +523,13 @@ Return:
 - isApproval: true only for a clear approval.
 - poNumber: the purchase order number exactly as printed, or "".
 - company: the buyer's company or name as printed, or "".
-- quotationRefs: refs from the OPEN QUOTATIONS list the document approves: one printed on it, or the single quotation whose customer, plate, vehicle and amount match it. [] if unsure or if more than one could match.
-- confidence: "high" when a listed quotation ref, or the exact customer and amount, are printed; "medium" when matched on customer or plate only; "low" when unsure.
+- quotationRefs: refs from the OPEN QUOTATIONS list the document approves: one printed on it or, when none is printed, the single quotation that the unit (plate, make and model), the prices and the parts and labor on the document match. [] if unsure or if more than one could match.
+- plate: the plate number of the unit the work is for, as printed, or "" if none or several.
+- total: the total amount as printed, or "".
+- limits: the words, copied from the document or the email, that hold some of the quoted work back or change its price ("only the brake pads", "the rest later"). "" when there are none, which is usual. A PO listing the parts, labor and prices is not a limit; one that leaves out a quoted part or labor line is: then write "leaves out" and the line.
+- confidence: "high" when a quotation number is printed, or the unit and the prices or work match exactly one quotation; "medium" when matched on less; "low" only when unsure it is an approval at all.
 - reason: one short sentence on what the document is.
-- documentText: copy, word for word, the lines of the document that carry the PO number, the buyer, any quotation number referred to, and the total. At most 600 characters. "" if the file is not a document.
+- documentText: copy, word for word, the lines of the document that carry the PO number, the buyer, any quotation number referred to, the unit and its plate, each part and labor line with its price, and the total. At most 1500 characters. "" if the file is not a document.
 
 Never invent a ref, number or name that is not printed.`;
 
@@ -366,17 +540,31 @@ export const PO_ATTACHMENT_SCHEMA = {
     poNumber: { type: "string" },
     company: { type: "string" },
     quotationRefs: { type: "array", items: { type: "string" } },
+    plate: { type: "string" },
+    total: { type: "string" },
+    limits: { type: "string" },
     confidence: { type: "string", enum: ["high", "medium", "low"] },
     reason: { type: "string" },
     documentText: { type: "string" },
   },
-  required: ["isApproval", "poNumber", "company", "quotationRefs", "confidence", "reason", "documentText"],
+  required: [
+    "isApproval",
+    "poNumber",
+    "company",
+    "quotationRefs",
+    "plate",
+    "total",
+    "limits",
+    "confidence",
+    "reason",
+    "documentText",
+  ],
   additionalProperties: false,
 } as const;
 
 export interface PoAttachmentRead {
   read: PoRead;
-  /** What the model copied off the document: where a quotation number printed on it is looked for. */
+  /** What the model copied off the document: where a number, unit, price or part printed on it is looked for. */
   documentText: string;
 }
 
@@ -385,7 +573,7 @@ export function parsePoAttachment(raw: unknown, messageId: string): PoAttachment
   const entry = raw as Record<string, unknown>;
   const [read] = parsePoBatch({ messages: [{ ...entry, id: messageId }] }, new Set([messageId])) ?? [];
   if (!read) return null;
-  return { read, documentText: text(entry.documentText, 800) };
+  return { read, documentText: text(entry.documentText, 2_000) };
 }
 
 /**
@@ -402,6 +590,10 @@ export function mergePoReads(fromText: PoRead | null, fromFile: PoRead): PoRead 
     poNumber: fromFile.poNumber || fromText?.poNumber || "",
     company: fromFile.company || fromText?.company || "",
     quotationRefs: fromFile.quotationRefs.length ? fromFile.quotationRefs : (fromText?.quotationRefs ?? []),
+    plate: fromFile.plate || fromText?.plate || "",
+    total: fromFile.total || fromText?.total || "",
+    // "Only the brake pads, PO attached": either can say it is not the whole.
+    wholeQuotation: fromFile.wholeQuotation && (!fromText?.isApproval || fromText.wholeQuotation),
     confidence:
       fromText?.isApproval && rank[fromText.confidence] > rank[fromFile.confidence] ? fromText.confidence : fromFile.confidence,
     reason: fromFile.reason || fromText?.reason || "",
